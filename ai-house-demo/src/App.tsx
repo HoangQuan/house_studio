@@ -912,7 +912,12 @@ export default function App() {
   const handleShareDesign = async () => {
     const rawSnap = viewerRef.current?.captureSnapshot(false) || undefined;
     const thumb = rawSnap ? await createCompactThumbnail(rawSnap) : undefined;
-    const designTitle = concept?.title || `Nhà ${config.landWidth}×${config.landDepth}m (${config.floors} tầng)`;
+    const savedLocalName = savedDesigns.find((d) => d.id === currentDesignId)?.name?.trim();
+    const designTitle =
+      savedLocalName ||
+      saveNameInput.trim() ||
+      concept?.title ||
+      `Nhà ${config.landWidth}×${config.landDepth}m (${config.floors} tầng)`;
 
     // 1. Save to PostgreSQL backend (works for BOTH logged-in users AND guests via guest_session_id!)
     const serverSaved = await syncDesignToBackend({
@@ -1733,7 +1738,7 @@ export default function App() {
                   </div>
                   <h2 className="text-base sm:text-lg font-bold tracking-tight text-white">{concept.title}</h2>
                   <p className="text-xs text-stone-300 leading-relaxed">{concept.tagline}</p>
-                  {concept.siteAnalysis && (
+                  {hasCustomLandPhoto && concept.siteAnalysis && (
                     <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 bg-amber-500/20 border border-amber-400/40 text-amber-200 px-2.5 py-1 rounded-lg text-[11px]">
                       <span className="font-bold">📍 AI đọc ảnh đất: {concept.siteAnalysis.siteType}</span>
                       {concept.siteAnalysis.neighborNotes && (
@@ -2135,15 +2140,17 @@ export default function App() {
                                 Ghép 3D giữ 100% ảnh gốc
                               </button>
                             )}
-                            <button
-                              onMouseDown={() => setShowBeforeLand(true)}
-                              onMouseUp={() => setShowBeforeLand(false)}
-                              onMouseLeave={() => setShowBeforeLand(false)}
-                              onClick={() => setShowBeforeLand((v) => !v)}
-                              className="bg-white/95 text-stone-900 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md cursor-pointer"
-                            >
-                              {showBeforeLand ? 'Đang xem: Đất gốc' : 'So sánh đất gốc'}
-                            </button>
+                            {hasCustomLandPhoto && (
+                              <button
+                                onMouseDown={() => setShowBeforeLand(true)}
+                                onMouseUp={() => setShowBeforeLand(false)}
+                                onMouseLeave={() => setShowBeforeLand(false)}
+                                onClick={() => setShowBeforeLand((v) => !v)}
+                                className="bg-white/95 text-stone-900 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md cursor-pointer"
+                              >
+                                {showBeforeLand ? 'Đang xem: Đất gốc' : 'So sánh đất gốc'}
+                              </button>
+                            )}
                           </div>
                         </div>
                       </>

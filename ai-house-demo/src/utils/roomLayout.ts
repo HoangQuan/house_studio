@@ -1,7 +1,10 @@
 import {
   ExplicitRoomSpec,
+  FloorDoor,
+  FloorGraphValidation,
   FloorLayout,
   FloorWallOverride,
+  FloorWindow,
   HouseConfig,
   RoomAction,
   RoomRect,
@@ -96,8 +99,9 @@ export function buildDefaultRoomSpecsByFloor(config: HouseConfig): Record<number
     const list: ExplicitRoomSpec[] = [];
 
     if (f === 0) {
-      list.push({ id: 'f1-living', type: 'living', label: 'Phòng khách', weight: 1.28 });
-      list.push({ id: 'f1-kitchen', type: 'kitchen', label: 'Bếp & Phòng ăn', weight: 0.94 });
+      const isNarrow = config.landWidth < 7.5;
+      list.push({ id: 'f1-living', type: 'living', label: 'Phòng khách', weight: isNarrow ? 0.95 : 1.2 });
+      list.push({ id: 'f1-kitchen', type: 'kitchen', label: 'Bếp & Phòng ăn', weight: isNarrow ? 1.12 : 1.0 });
       for (let i = 0; i < floorBedroomCounts[0]; i++) {
         bedCounter++;
         list.push({ id: `f1-bed-${bedCounter}`, type: 'bedroom', label: `Phòng ngủ ${bedCounter}`, weight: 0.95 });
@@ -282,14 +286,438 @@ export function applyRoomActionsWithValidation(
 }
 
 /**
+ * Generates exact architectural doors (Main entrance, interior doors onto Corridor/Living, open arches)
+ * and exterior windows / ventilation louvers for a computed floor layout, then validates connectivity via BFS!
+ */
+function buildFloorDoorsWindowsAndValidate(
+  config: HouseConfig,
+  floorNum: number,
+  bounds: FloorLayout['bounds'],
+  rooms: RoomRect[],
+  corridor: FloorLayout['corridor'],
+  stairwell: FloorLayout['stairwell']
+): { doors: FloorDoor[]; windows: FloorWindow[]; graphValidation: FloorGraphValidation } {
+  const doors: FloorDoor[] = [];
+  const windows: FloorWindow[] = [];
+  const wallT = 0.18;
+  const innerLeft = bounds.minX + wallT;
+  const innerRight = bounds.maxX - wallT;
+  const innerBackZ = bounds.minZ + wallT;
+  const innerFrontZ = bounds.maxZ - wallT;
+  const eps = 0.36;
+
+  // 1. MAIN ENTRANCE DOOR on Floor 1 Front Facade (Sân trước -> Phòng khách / phòng mặt tiền)
+  if (floorNum === 1 && rooms.length > 0) {
+    const frontTouching = rooms
+      .filter((r) => Math.abs((r.cz + r.depth / 2) - innerFrontZ) < eps)
+      .sort((a, b) => (a.type === 'living' ? -1 : b.type === 'living' ? 1 : b.areaM2 - a.areaM2));
+    const entryRoom = frontTouching[0] || rooms[0];
+    const mainW = Math.min(2.2, Math.max(1.2, entryRoom.width * 0.42));
+    doors.push({
+      id: `door-main-f1`,
+      kind: 'main',
+      fromId: 'front-yard',
+      toId: entryRoom.id,
+      axis: 'x',
+      x: entryRoom.cx,
+      z: bounds.maxZ,
+      width: round1(mainW),
+      swingDir: -1,
+    });
+  }
+
+  // Helper to check overlap between 2 segments [a1, a2] and [b1, b2]
+  const segOverlap = (a1: number, a2: number, b1: number, b2: number) => {
+    const lo = Math.max(a1, b1);
+    const hi = Math.min(a2, b2);
+    return hi - lo > 0.45 ? { lo, hi, mid: (lo + hi) / 2, len: hi - lo } : null;
+  };
+
+  // Public / circulation zones that any private room is allowed to open onto
+  const publicZones: Array<{ id: string; minX: number; maxX: number; minZ: number; maxZ: number; priority: number }> = [];
+  if (corridor) {
+    publicZones.push({
+      id: 'corridor',
+      minX: corridor.cx - corridor.width / 2,
+      maxX: corridor.cx + corridor.width / 2,
+      minZ: corridor.cz - corridor.depth / 2,
+      maxZ: corridor.cz + corridor.depth / 2,
+      priority: 1,
+    });
+  }
+  rooms.forEach((r) => {
+    if (r.type === 'living' || r.type === 'altar' || r.type === 'kitchen') {
+      publicZones.push({
+        id: r.id,
+        minX: r.cx - r.width / 2,
+        maxX: r.cx + r.width / 2,
+        minZ: r.cz - r.depth / 2,
+        maxZ: r.cz + r.depth / 2,
+        priority: r.type === 'living' ? 2 : 3,
+      });
+    }
+  });
+  publicZones.sort((a, b) => a.priority - b.priority);
+
+  // Connect Living <-> Corridor (open arch) on Floor 1 if both exist and touch
+  if (corridor) {
+    rooms.forEach((r) => {
+      if (r.type !== 'living' && r.type !== 'kitchen') return;
+      const rMinX = r.cx - r.width / 2;
+      const rMaxX = r.cx + r.width / 2;
+      const rMinZ = r.cz - r.depth / 2;
+      const rMaxZ = r.cz + r.depth / 2;
+      const cMinX = corridor.cx - corridor.width / 2;
+      const cMaxX = corridor.cx + corridor.width / 2;
+      const cMinZ = corridor.cz - corridor.depth / 2;
+      const cMaxZ = corridor.cz + corridor.depth / 2;
+
+      if (Math.abs(rMinZ - cMaxZ) < eps || Math.abs(rMaxZ - cMinZ) < eps) {
+        const ov = segOverlap(rMinX, rMaxX, cMinX, cMaxX);
+        if (ov) {
+          doors.push({
+            id: `arch-${r.id}-corr`,
+            kind: 'open-arch',
+            fromId: 'corridor',
+            toId: r.id,
+            axis: 'x',
+            x: ov.mid,
+            z: Math.abs(rMinZ - cMaxZ) < eps ? rMinZ : rMaxZ,
+            width: round1(Math.min(2.2, Math.max(1.0, ov.len * 0.7))),
+            swingDir: 1,
+          });
+        }
+      } else if (Math.abs(rMinX - cMaxX) < eps || Math.abs(rMaxX - cMinX) < eps) {
+        const ov = segOverlap(rMinZ, rMaxZ, cMinZ, cMaxZ);
+        if (ov) {
+          doors.push({
+            id: `arch-${r.id}-corr`,
+            kind: 'open-arch',
+            fromId: 'corridor',
+            toId: r.id,
+            axis: 'z',
+            x: Math.abs(rMinX - cMaxX) < eps ? rMinX : rMaxX,
+            z: ov.mid,
+            width: round1(Math.min(1.8, Math.max(1.0, ov.len * 0.65))),
+            swingDir: 1,
+          });
+        }
+      }
+    });
+  }
+
+  // Open connection between Living and Kitchen when they share a wall (never funnel kitchen through a single tiny door!)
+  const livingRoom = rooms.find((r) => r.type === 'living');
+  const kitchenRoom = rooms.find((r) => r.type === 'kitchen');
+  if (livingRoom && kitchenRoom) {
+    const lMinX = livingRoom.cx - livingRoom.width / 2;
+    const lMaxX = livingRoom.cx + livingRoom.width / 2;
+    const lMinZ = livingRoom.cz - livingRoom.depth / 2;
+    const lMaxZ = livingRoom.cz + livingRoom.depth / 2;
+    const kMinX = kitchenRoom.cx - kitchenRoom.width / 2;
+    const kMaxX = kitchenRoom.cx + kitchenRoom.width / 2;
+    const kMinZ = kitchenRoom.cz - kitchenRoom.depth / 2;
+    const kMaxZ = kitchenRoom.cz + kitchenRoom.depth / 2;
+
+    if (Math.abs(lMaxX - kMinX) < eps || Math.abs(lMinX - kMaxX) < eps) {
+      const ov = segOverlap(lMinZ, lMaxZ, kMinZ, kMaxZ);
+      if (ov) {
+        doors.push({
+          id: `arch-living-kitchen`,
+          kind: 'open-arch',
+          fromId: livingRoom.id,
+          toId: kitchenRoom.id,
+          axis: 'z',
+          x: Math.abs(lMaxX - kMinX) < eps ? lMaxX : lMinX,
+          z: ov.mid,
+          width: round1(Math.min(2.4, Math.max(1.3, ov.len * 0.65))),
+          swingDir: 1,
+        });
+      }
+    } else if (Math.abs(lMinZ - kMaxZ) < eps || Math.abs(lMaxZ - kMinZ) < eps) {
+      const ov = segOverlap(lMinX, lMaxX, kMinX, kMaxX);
+      if (ov) {
+        doors.push({
+          id: `arch-living-kitchen`,
+          kind: 'open-arch',
+          fromId: livingRoom.id,
+          toId: kitchenRoom.id,
+          axis: 'x',
+          x: ov.mid,
+          z: Math.abs(lMinZ - kMaxZ) < eps ? lMinZ : lMaxZ,
+          width: round1(Math.min(2.4, Math.max(1.3, ov.len * 0.65))),
+          swingDir: 1,
+        });
+      }
+    }
+  }
+
+  // 2. INTERIOR DOORS for EVERY private room (bedroom, bathroom, study, gym, storage, etc.)
+  // STRICT RULE: Must lie on an INTERIOR wall bordering Corridor / Living / Hall (NEVER on exterior front/side/back wall!)
+  rooms.forEach((r) => {
+    if (r.type === 'living') return;
+    if (r.type === 'kitchen' && doors.some((d) => d.toId === r.id || d.fromId === r.id)) return;
+
+    const rMinX = r.cx - r.width / 2;
+    const rMaxX = r.cx + r.width / 2;
+    const rMinZ = r.cz - r.depth / 2;
+    const rMaxZ = r.cz + r.depth / 2;
+    const doorW = r.type === 'bathroom' ? 0.78 : 0.9;
+
+    let placed = false;
+    for (const pz of publicZones) {
+      if (pz.id === r.id) continue;
+      // Check bottom/back wall (rMinZ) touching pz.maxZ
+      if (Math.abs(rMinZ - pz.maxZ) < eps && rMinZ > innerBackZ + 0.25) {
+        const ov = segOverlap(rMinX, rMaxX, pz.minX, pz.maxX);
+        if (ov) {
+          doors.push({
+            id: `door-${r.id}`,
+            kind: 'interior',
+            fromId: pz.id,
+            toId: r.id,
+            axis: 'x',
+            x: ov.mid,
+            z: rMinZ,
+            width: Math.min(doorW, round1(ov.len - 0.16)),
+            swingDir: 1,
+          });
+          placed = true;
+          break;
+        }
+      }
+      // Check top/front wall (rMaxZ) touching pz.minZ
+      if (Math.abs(rMaxZ - pz.minZ) < eps && rMaxZ < innerFrontZ - 0.25) {
+        const ov = segOverlap(rMinX, rMaxX, pz.minX, pz.maxX);
+        if (ov) {
+          doors.push({
+            id: `door-${r.id}`,
+            kind: 'interior',
+            fromId: pz.id,
+            toId: r.id,
+            axis: 'x',
+            x: ov.mid,
+            z: rMaxZ,
+            width: Math.min(doorW, round1(ov.len - 0.16)),
+            swingDir: -1,
+          });
+          placed = true;
+          break;
+        }
+      }
+      // Check left wall (rMinX) touching pz.maxX
+      if (Math.abs(rMinX - pz.maxX) < eps && rMinX > innerLeft + 0.25) {
+        const ov = segOverlap(rMinZ, rMaxZ, pz.minZ, pz.maxZ);
+        if (ov) {
+          doors.push({
+            id: `door-${r.id}`,
+            kind: 'interior',
+            fromId: pz.id,
+            toId: r.id,
+            axis: 'z',
+            x: rMinX,
+            z: ov.mid,
+            width: Math.min(doorW, round1(ov.len - 0.16)),
+            swingDir: 1,
+          });
+          placed = true;
+          break;
+        }
+      }
+      // Check right wall (rMaxX) touching pz.minX
+      if (Math.abs(rMaxX - pz.minX) < eps && rMaxX < innerRight - 0.25) {
+        const ov = segOverlap(rMinZ, rMaxZ, pz.minZ, pz.maxZ);
+        if (ov) {
+          doors.push({
+            id: `door-${r.id}`,
+            kind: 'interior',
+            fromId: pz.id,
+            toId: r.id,
+            axis: 'z',
+            x: rMaxX,
+            z: ov.mid,
+            width: Math.min(doorW, round1(ov.len - 0.16)),
+            swingDir: -1,
+          });
+          placed = true;
+          break;
+        }
+      }
+    }
+
+    // Fallback: if room is adjacent to stairwell (stair landing), open toward stair
+    if (!placed && stairwell) {
+      const sMinX = stairwell.cx - stairwell.width / 2;
+      const sMaxX = stairwell.cx + stairwell.width / 2;
+      const sMinZ = stairwell.cz - stairwell.depth / 2;
+      const sMaxZ = stairwell.cz + stairwell.depth / 2;
+      if (Math.abs(rMinX - sMaxX) < eps || Math.abs(rMaxX - sMinX) < eps) {
+        const ov = segOverlap(rMinZ, rMaxZ, sMinZ, sMaxZ);
+        if (ov) {
+          doors.push({
+            id: `door-${r.id}`,
+            kind: 'interior',
+            fromId: 'stair',
+            toId: r.id,
+            axis: 'z',
+            x: Math.abs(rMinX - sMaxX) < eps ? rMinX : rMaxX,
+            z: ov.mid,
+            width: Math.min(doorW, round1(ov.len - 0.16)),
+            swingDir: Math.abs(rMinX - sMaxX) < eps ? 1 : -1,
+          });
+        }
+      } else if (Math.abs(rMinZ - sMaxZ) < eps || Math.abs(rMaxZ - sMinZ) < eps) {
+        const ov = segOverlap(rMinX, rMaxX, sMinX, sMaxX);
+        if (ov) {
+          doors.push({
+            id: `door-${r.id}`,
+            kind: 'interior',
+            fromId: 'stair',
+            toId: r.id,
+            axis: 'x',
+            x: ov.mid,
+            z: Math.abs(rMinZ - sMaxZ) < eps ? rMinZ : rMaxZ,
+            width: Math.min(doorW, round1(ov.len - 0.16)),
+            swingDir: Math.abs(rMinZ - sMaxZ) < eps ? 1 : -1,
+          });
+        }
+      }
+    }
+  });
+
+  // 3. WINDOWS & VENTILATION LOUVERS (matching 3D exterior windows!)
+  const allowSideWindows = (config.sideWindowCount ?? 0) > 0 || bounds.width >= 7.5;
+  rooms.forEach((r) => {
+    const rMinX = r.cx - r.width / 2;
+    const rMaxX = r.cx + r.width / 2;
+    const rMinZ = r.cz - r.depth / 2;
+    const rMaxZ = r.cz + r.depth / 2;
+    const touchesFront = Math.abs(rMaxZ - innerFrontZ) < eps;
+    const touchesBack = Math.abs(rMinZ - innerBackZ) < eps;
+    const touchesLeft = Math.abs(rMinX - innerLeft) < eps;
+    const touchesRight = Math.abs(rMaxX - innerRight) < eps;
+
+    if (r.type === 'bathroom') {
+      // WC: exterior louver if touching an allowed exterior wall, else mechanical ventilation
+      if (touchesBack) {
+        windows.push({ id: `win-${r.id}-back`, roomId: r.id, kind: 'louver', wall: 'back', x: r.cx, z: bounds.minZ, width: 0.6 });
+      } else if (allowSideWindows && touchesRight) {
+        windows.push({ id: `win-${r.id}-right`, roomId: r.id, kind: 'louver', wall: 'right', x: bounds.maxX, z: r.cz, width: 0.6 });
+      } else if (allowSideWindows && touchesLeft) {
+        windows.push({ id: `win-${r.id}-left`, roomId: r.id, kind: 'louver', wall: 'left', x: bounds.minX, z: r.cz, width: 0.6 });
+      } else {
+        windows.push({ id: `win-${r.id}-mech`, roomId: r.id, kind: 'exhaust', wall: 'mechanical', x: r.cx, z: r.cz, width: 0.4 });
+      }
+      return;
+    }
+
+    let addedWin = false;
+    if (touchesFront) {
+      // Offset window slightly if main entrance door is centered on front wall of this room
+      const hasMain = doors.some((d) => d.kind === 'main' && d.toId === r.id);
+      const winW = Math.min(1.8, Math.max(1.0, r.width * 0.34));
+      const winX = hasMain ? (r.cx - r.width * 0.3) : r.cx;
+      windows.push({ id: `win-${r.id}-front`, roomId: r.id, kind: 'window', wall: 'front', x: winX, z: bounds.maxZ, width: round1(winW) });
+      addedWin = true;
+    }
+    if (touchesBack) {
+      const winW = Math.min(1.8, Math.max(1.0, r.width * 0.36));
+      windows.push({ id: `win-${r.id}-back`, roomId: r.id, kind: 'window', wall: 'back', x: r.cx, z: bounds.minZ, width: round1(winW) });
+      addedWin = true;
+    }
+    if (allowSideWindows && touchesLeft) {
+      const winW = Math.min(1.6, Math.max(0.9, r.depth * 0.34));
+      windows.push({ id: `win-${r.id}-left`, roomId: r.id, kind: 'window', wall: 'left', x: bounds.minX, z: r.cz, width: round1(winW) });
+      addedWin = true;
+    }
+    if (allowSideWindows && touchesRight) {
+      const winW = Math.min(1.6, Math.max(0.9, r.depth * 0.34));
+      windows.push({ id: `win-${r.id}-right`, roomId: r.id, kind: 'window', wall: 'right', x: bounds.maxX, z: r.cz, width: round1(winW) });
+      addedWin = true;
+    }
+    if (!addedWin && r.type === 'kitchen') {
+      windows.push({ id: `win-${r.id}-exhaust`, roomId: r.id, kind: 'exhaust', wall: 'mechanical', x: r.cx, z: r.cz, width: 0.5 });
+    }
+  });
+
+  // 4. BFS GRAPH VALIDATION (P0-1, P0-2, P0-3 checks)
+  const errors: string[] = [];
+  const adj = new Map<string, Set<string>>();
+  const addEdge = (a: string, b: string) => {
+    if (!adj.has(a)) adj.set(a, new Set());
+    if (!adj.has(b)) adj.set(b, new Set());
+    adj.get(a)!.add(b);
+    adj.get(b)!.add(a);
+  };
+  doors.forEach((d) => addEdge(d.fromId, d.toId));
+  if (corridor && stairwell) addEdge('corridor', 'stair');
+  if (!corridor && stairwell && livingRoom) addEdge('stair', livingRoom.id);
+
+  // BFS only traverses through public/circulation nodes (NEVER through private bedrooms or WCs!)
+  const publicNodeIds = new Set<string>(['front-yard', 'corridor', 'stair']);
+  rooms.forEach((r) => {
+    if (r.type === 'living' || r.type === 'kitchen' || r.type === 'altar') publicNodeIds.add(r.id);
+  });
+
+  const startNodes = floorNum === 1 ? ['front-yard'] : corridor ? ['corridor', 'stair'] : ['stair'];
+  const visited = new Set<string>(startNodes);
+  const queue = [...startNodes];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const neighbors = adj.get(cur);
+    if (!neighbors) continue;
+    neighbors.forEach((nxt) => {
+      if (!visited.has(nxt)) {
+        visited.add(nxt);
+        // Only expand further if nxt is a public/circulation node (forbids traversing THROUGH a bedroom or WC!)
+        if (publicNodeIds.has(nxt)) {
+          queue.push(nxt);
+        }
+      }
+    });
+  }
+
+  rooms.forEach((r) => {
+    if (!visited.has(r.id)) {
+      errors.push(`Tầng ${floorNum}: "${r.label}" chưa có lối vào độc lập từ không gian chung/hành lang`);
+    }
+    if (r.type === 'bathroom') {
+      const shortEdge = Math.min(r.width, r.depth);
+      const longEdge = Math.max(r.width, r.depth);
+      if (shortEdge < 1.15 || longEdge / Math.max(0.1, shortEdge) > 2.65) {
+        errors.push(`Tầng ${floorNum}: "${r.label}" tỷ lệ chưa hợp lý (${r.width}×${r.depth}m)`);
+      }
+    }
+  });
+
+  const innerArea = (innerRight - innerLeft) * (innerFrontZ - innerBackZ);
+  const accountedArea =
+    rooms.reduce((s, r) => s + r.width * r.depth, 0) +
+    (corridor ? corridor.width * corridor.depth : 0) +
+    (stairwell ? stairwell.width * stairwell.depth : 0);
+  const unexplainedAreaRatio = Math.max(0, round1((innerArea - accountedArea) / Math.max(1, innerArea) * 100) / 100);
+
+  return {
+    doors,
+    windows,
+    graphValidation: {
+      valid: errors.length === 0,
+      errors,
+      unexplainedAreaRatio,
+    },
+  };
+}
+
+/**
  * Deterministic Single-Source-of-Truth architectural room layout generator.
- * Packs explicit rooms per floor with zero overlap & 100% boundary compliance!
+ * Packs explicit rooms per floor with zero overlap, explicit door/window graph & 100% boundary compliance!
  */
 export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
   const W = Math.max(3.5, Math.min(18, config.landWidth));
   const D = Math.max(8, Math.min(30, config.landDepth));
   const setback = Math.max(1.5, Math.min(D - 6, config.frontSetback));
-  const baseHouseD = Math.max(5.5, D - setback - 1.0);
+  const rearSetback = 1.0; // Sân sau / Giếng trời 1.0m: setback + baseHouseD + rearSetback === D!
+  const baseHouseD = Math.max(5.5, D - setback - rearSetback);
   const wallT = 0.18;
 
   const baseCenterZ = -D / 2 + 1.0 + baseHouseD / 2;
@@ -339,30 +767,40 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
     let stairwell: FloorLayout['stairwell'] = undefined;
 
     // ================= CASE A: WIDE VILLA / BIỆT THỰ 2D ARCHITECTURAL GRID (innerW >= 7.5m) =================
-    // Real Vietnamese villas arrange rooms SIDE-BY-SIDE in Front Wing & Back Wing (NEVER skinny 12m x 2m strips!)
+    // Area-budgeted layout: Living <= ~30-32% floor area, Corridor 1.2-1.4m, WC aspect ratio <= 2.5,
+    // EVERY bedroom & WC opens directly onto Central Corridor (NEVER WC1 through WC2!).
     if (innerW >= 7.5) {
       const hasWc = bathrooms.length > 0;
-      const baseWcW = Math.min(2.1, Math.max(1.6, innerW * 0.16));
-      const wcWeight = Math.max(0.5, Math.min(2.4, bathrooms[0]?.weight ?? 1.0));
-      const wcW = hasWc ? Math.min(innerW * 0.42, Math.max(1.2, baseWcW * wcWeight)) : 0;
 
-      // Smart room assignment to Front Wing (public / master) vs Back Wing (private / kitchen / stairs)
+      // Smart room assignment to Front Wing vs Back Wing
       const frontRooms: ExplicitRoomSpec[] = [];
       const backRooms: ExplicitRoomSpec[] = [];
 
       if (f === 0) {
-        // Floor 1: Living + Altar (or Kitchen if no Altar) in Front Wing; Bedrooms + Kitchen in Back Wing
-        mainRooms.forEach((rm) => {
-          if (rm.type === 'living' || rm.type === 'altar') {
-            frontRooms.push(rm);
-          } else {
-            backRooms.push(rm);
-          }
-        });
+        // Floor 1: Balance Front Wing so Living NEVER swallows 48-55% of the whole floor!
+        // Put Living + Kitchen (or Altar) side-by-side in Front Wing when there are >= 3 main rooms,
+        // so Living stays ~26-30% and Back Wing bedrooms each get >= 2.8m width!
+        const livingSpec = mainRooms.find((r) => r.type === 'living');
+        const altarSpec = mainRooms.find((r) => r.type === 'altar');
+        const kitchenSpec = mainRooms.find((r) => r.type === 'kitchen');
+        const others = mainRooms.filter((r) => r !== livingSpec && r !== altarSpec && r !== kitchenSpec);
+
+        if (livingSpec) frontRooms.push(livingSpec);
+        if (altarSpec) {
+          frontRooms.push(altarSpec);
+          if (kitchenSpec) backRooms.push(kitchenSpec);
+        } else if (kitchenSpec && others.length >= 1) {
+          // Put Kitchen alongside Living in Front Wing when there are bedrooms on Floor 1 (e.g. 1-story garden villa!)
+          frontRooms.push(kitchenSpec);
+        } else if (kitchenSpec) {
+          // Only Living + Kitchen on Floor 1 -> Living in Front (capped <= 32% floor), Kitchen + Stair + WC in Back Wing!
+          backRooms.push(kitchenSpec);
+        }
+        others.forEach((rm) => backRooms.push(rm));
+
         if (frontRooms.length === 0 && backRooms.length > 0) {
           frontRooms.push(backRooms.shift()!);
         }
-        // Keep Front Wing balanced (max 2-3 rooms)
         while (frontRooms.length > 3) {
           backRooms.unshift(frontRooms.pop()!);
         }
@@ -375,17 +813,20 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         });
       }
 
-      // ARCHITECTURAL CIRCULATION RULE:
-      // Every upper floor (f > 0) with rooms in both Front & Back wings gets a dedicated 1.35m Central Corridor
-      // connecting the Stairwell arrival directly to EVERY room and WC (zero trapped rooms!)
+      // Dedicated Central Corridor (1.2m - 1.4m max):
+      // Enabled on upper floors AND on 1-story multi-room/multi-WC villas (e.g. garden-villa-1f) so EVERY bedroom & WC has direct corridor access!
       const needsCorridor =
-        f > 0 && innerD >= 6.8 && frontRooms.length > 0 && (backRooms.length > 0 || hasWc || hasStairs);
-      const corridorD = needsCorridor ? 1.35 : 0;
+        (f > 0 || backRooms.length >= 2 || bathrooms.length >= 2 || (f === 0 && backRooms.length >= 1 && hasWc)) &&
+        innerD >= 6.8 &&
+        frontRooms.length > 0 &&
+        (backRooms.length > 0 || hasWc || hasStairs);
+      const corridorD = needsCorridor ? (W >= 8.0 ? 1.35 : 1.2) : 0;
       const usableD = innerD - corridorD;
 
-      // Split depth cleanly into Front Wing (~52%), optional Central Corridor (1.35m), & Back Wing (~48%)
-      const frontRowD = Math.max(2.6, Math.min(usableD - 2.4, usableD * 0.52 + shift * 0.35));
-      const backRowD = Math.max(2.4, usableD - frontRowD);
+      // Area budget: if Front Wing has only 1 room (e.g. solo Living or Master), cap frontRowD to 35% of usableD so Living stays <= 32% of floor!
+      const defaultFrontRatio = frontRooms.length === 1 && f === 0 ? 0.35 : frontRooms.length === 1 ? 0.44 : 0.48;
+      const frontRowD = Math.max(2.7, Math.min(usableD - 2.7, usableD * defaultFrontRatio + shift * 0.35));
+      const backRowD = Math.max(2.7, usableD - frontRowD);
       const backRowCz = innerBackZ + backRowD / 2;
       const frontRowCz = innerFrontZ - frontRowD / 2;
       const corridor = needsCorridor
@@ -419,9 +860,15 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         });
       }
 
-      // Pack BACK WING: reserve clean Stairwell Core + WC corner, then place Back Rooms SIDE-BY-SIDE with ZERO collision!
-      const stairCoreW = hasStairs ? Math.min(3.0, Math.max(2.1, innerW * 0.2 * stairScale)) : 0;
-      const backRightLimit = hasWc ? innerRight - wcW : innerRight;
+      // Pack BACK WING:
+      // Ensure WC aspect ratio <= 2.4 (NEVER a 1.3x4.5m tube!) AND when 2 WCs exist, place them SIDE-BY-SIDE along the corridor (NEVER WC1 through WC2!)
+      const minWcWForRatio = Math.max(1.5, backRowD / 2.35);
+      const singleWcW = Math.min(2.25, Math.max(minWcWForRatio, innerW * 0.18));
+      const wcTotalW = hasWc
+        ? Math.min(innerW * 0.34, bathrooms.length >= 2 ? Math.max(2.8, bathrooms.length * 1.45) : singleWcW)
+        : 0;
+      const stairCoreW = hasStairs ? Math.min(2.6, Math.max(2.0, innerW * 0.22 * stairScale)) : 0;
+      const backRightLimit = hasWc ? innerRight - wcTotalW : innerRight;
       const backAvailW = Math.max(2.4, backRightLimit - innerLeft);
 
       // Build ordered horizontal slots in the Back Wing: [leftRooms..., STAIRWELL, rightRooms...]
@@ -445,7 +892,7 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
             cx: bx + stairCoreW / 2,
             cz: backRowCz,
             width: round1(stairCoreW),
-            depth: round1(Math.min(backRowD - 0.2, 3.8 * stairScale)),
+            depth: round1(Math.min(backRowD, 3.6 * stairScale)),
             orientation: stairPos === 'right' ? 'right-strip' : 'left-strip',
           };
           bx += stairCoreW;
@@ -468,48 +915,56 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         }
       }
 
-      // Pack WC(s) cleanly in Back-Right corner (anchored flush to the Central Corridor on upper floors so WC ALWAYS has direct corridor access!)
+      // Pack WC(s) SIDE-BY-SIDE along the corridor (NEVER stacked one behind another!)
+      // Clamp WC depth so aspect ratio long/short <= 2.35!
       if (hasWc) {
-        const baseSlotD = needsCorridor
-          ? backRowD / bathrooms.length
-          : Math.max(1.5, Math.min(2.6, backRowD / bathrooms.length));
-        const slotD = Math.max(
-          1.35,
-          Math.min(backRowD / bathrooms.length, baseSlotD + (ov.bathDepthDelta ?? 0))
-        );
+        const eachWcW = wcTotalW / bathrooms.length;
+        const wcD = Math.min(backRowD, Math.max(1.8, eachWcW * 2.25));
+        const wcCz = needsCorridor ? innerBackZ + backRowD - wcD / 2 : innerBackZ + wcD / 2;
         bathrooms.forEach((wc, idx) => {
-          const wcCz = needsCorridor
-            ? innerBackZ + backRowD - slotD / 2 - idx * slotD
-            : innerBackZ + slotD / 2 + idx * slotD;
           rooms.push({
             id: wc.id,
             floor: floorNum,
             type: wc.type,
             label: wc.label,
-            cx: innerRight - wcW / 2,
+            cx: innerRight - wcTotalW + eachWcW / 2 + idx * eachWcW,
             cz: wcCz,
-            width: round1(wcW),
-            depth: round1(slotD),
-            areaM2: round1(wcW * slotD),
+            width: round1(eachWcW),
+            depth: round1(wcD),
+            areaM2: round1(eachWcW * wcD),
           });
         });
       }
+
+      const bounds = {
+        minX: floorCenterX - floorOuterW / 2,
+        maxX: floorCenterX + floorOuterW / 2,
+        minZ: floorCenterZ - floorOuterD / 2,
+        maxZ: floorCenterZ + floorOuterD / 2,
+        width: round1(floorOuterW),
+        depth: round1(floorOuterD),
+      };
+      const { doors, windows, graphValidation } = buildFloorDoorsWindowsAndValidate(
+        config,
+        floorNum,
+        bounds,
+        rooms,
+        corridor,
+        stairwell
+      );
 
       layouts.push({
         floor: floorNum,
         floorName: floorNum === 1 ? 'Tầng 1 (Trệt)' : `Tầng ${floorNum}`,
         totalAreaM2: round1(floorOuterW * floorOuterD),
-        bounds: {
-          minX: floorCenterX - floorOuterW / 2,
-          maxX: floorCenterX + floorOuterW / 2,
-          minZ: floorCenterZ - floorOuterD / 2,
-          maxZ: floorCenterZ + floorOuterD / 2,
-          width: round1(floorOuterW),
-          depth: round1(floorOuterD),
-        },
+        rearSetback,
+        bounds,
         stairwell,
         corridor,
         rooms,
+        doors,
+        windows,
+        graphValidation,
       });
       continue;
     }
@@ -578,27 +1033,39 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
             });
           });
         }
-      } else if (mainRooms.length >= 2 && innerD >= 7.2) {
-        // Compact Mid-House Stair Core + Sảnh thang (Landing Hub) — works for left, right, or center stairPosition!
-        // Offset bandZ naturally by front vs back room weights so Living/Master isn't identically 50/50 with Kitchen/Bed 2!
+      } else if ((mainRooms.length >= 2 || (mainRooms.length === 1 && hasWc)) && innerD >= 6.8) {
+        // Compact Mid/Rear Stair Core + Sảnh thang (Landing Hub) — works for 2+ rooms OR 1 room + WC!
+        // Strictly clamp Corridor width to 1.0–1.2m (P0-3.2: NEVER 2.9m or 3.1m in a 5–5.5m townhouse!)
         useCenterBand = true;
-        const bandD = Math.min(3.1, Math.max(2.3, innerD * 0.24 * stairScale));
-        const frontHalfCount = Math.ceil(mainRooms.length / 2);
-        const frontWeightSum = mainRooms.slice(0, frontHalfCount).reduce((s, r) => s + (r.weight ?? 1), 0);
-        const backWeightSum = mainRooms.slice(frontHalfCount).reduce((s, r) => s + (r.weight ?? 1), 0);
-        const usableFrontBackD = Math.max(3.6, innerD - bandD);
-        const naturalFrontD = usableFrontBackD * (frontWeightSum / Math.max(0.1, frontWeightSum + backWeightSum));
-        const rawBandZ = innerFrontZ - naturalFrontD - bandD / 2 + shift * 0.25;
-        const bandZ = Math.max(innerBackZ + 1.9 + bandD / 2, Math.min(innerFrontZ - 1.9 - bandD / 2, rawBandZ));
-        centerBandBackZ = bandZ - bandD / 2;
-        centerBandFrontZ = bandZ + bandD / 2;
+        const bandD = Math.min(2.6, Math.max(2.1, innerD * 0.21 * stairScale));
+        if (mainRooms.length === 1) {
+          // Single main room (e.g. Floor 3 with 1 bedroom + WC 3): tuck Stair + Sảnh + WC cleanly at the rear band so WC opens directly to Sảnh!
+          centerBandBackZ = innerBackZ;
+          centerBandFrontZ = innerBackZ + bandD;
+        } else {
+          const frontHalfCount = Math.ceil(mainRooms.length / 2);
+          const frontWeightSum = mainRooms.slice(0, frontHalfCount).reduce((s, r) => s + (r.weight ?? 1), 0);
+          const backWeightSum = mainRooms.slice(frontHalfCount).reduce((s, r) => s + (r.weight ?? 1), 0);
+          const usableFrontBackD = Math.max(3.6, innerD - bandD);
+          const naturalFrontD = usableFrontBackD * (frontWeightSum / Math.max(0.1, frontWeightSum + backWeightSum));
+          const rawBandZ = innerFrontZ - naturalFrontD - bandD / 2 + shift * 0.25;
+          const bandZMid = Math.max(innerBackZ + 1.9 + bandD / 2, Math.min(innerFrontZ - 1.9 - bandD / 2, rawBandZ));
+          centerBandBackZ = bandZMid - bandD / 2;
+          centerBandFrontZ = bandZMid + bandD / 2;
+        }
+        const bandZ = (centerBandBackZ + centerBandFrontZ) / 2;
 
-        const stairCoreW = Math.min(2.35, Math.max(1.75, innerW * 0.40 * stairScale));
-        const canPlaceWcInMidBand = hasWc && innerW - stairCoreW >= 2.45;
+        const targetCorrW = 1.15; // Strict 1.0 - 1.2m hallway width!
+        const canPlaceWcInMidBand = hasWc && innerW - targetCorrW >= 3.1;
         midBandHasWc = canPlaceWcInMidBand;
         const midWcW = canPlaceWcInMidBand
-          ? Math.min(1.75, Math.max(1.28, (innerW - stairCoreW) * 0.48))
+          ? Math.min(1.85, Math.max(1.3, (innerW - targetCorrW) * 0.44))
           : 0;
+        const stairCoreW = Math.min(
+          2.6,
+          Math.max(1.75, canPlaceWcInMidBand ? innerW - targetCorrW - midWcW : Math.min(2.4, innerW - targetCorrW))
+        );
+        const actualCorrW = Math.min(1.2, Math.max(1.0, innerW - stairCoreW - midWcW));
 
         if (stairPos === 'right') {
           stairwell = {
@@ -608,12 +1075,12 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
             depth: round1(bandD),
             orientation: 'center-band',
           };
-          const corrLeft = innerLeft + midWcW;
           const corrRight = innerRight - stairCoreW;
+          const corrLeft = corrRight - actualCorrW;
           narrowCorridor = {
             cx: (corrLeft + corrRight) / 2,
             cz: bandZ,
-            width: round1(Math.max(1.0, corrRight - corrLeft)),
+            width: round1(actualCorrW),
             depth: round1(bandD),
           };
           if (canPlaceWcInMidBand) {
@@ -633,7 +1100,7 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
             });
           }
         } else {
-          // Default ('left' or 'center'): compact staircase on Left, Sảnh thang in Center, WC on Right!
+          // Default ('left' or 'center'): compact staircase on Left, Sảnh thang (1.15m) in Center, WC on Right!
           stairwell = {
             cx: innerLeft + stairCoreW / 2,
             cz: bandZ,
@@ -642,11 +1109,11 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
             orientation: 'center-band',
           };
           const corrLeft = innerLeft + stairCoreW;
-          const corrRight = innerRight - midWcW;
+          const corrRight = corrLeft + actualCorrW;
           narrowCorridor = {
             cx: (corrLeft + corrRight) / 2,
             cz: bandZ,
-            width: round1(Math.max(1.0, corrRight - corrLeft)),
+            width: round1(actualCorrW),
             depth: round1(bandD),
           };
           if (canPlaceWcInMidBand) {
@@ -804,21 +1271,35 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
       });
     }
 
+    const bounds = {
+      minX: floorCenterX - floorOuterW / 2,
+      maxX: floorCenterX + floorOuterW / 2,
+      minZ: floorCenterZ - floorOuterD / 2,
+      maxZ: floorCenterZ + floorOuterD / 2,
+      width: round1(floorOuterW),
+      depth: round1(floorOuterD),
+    };
+    const { doors, windows, graphValidation } = buildFloorDoorsWindowsAndValidate(
+      config,
+      floorNum,
+      bounds,
+      rooms,
+      narrowCorridor,
+      stairwell
+    );
+
     layouts.push({
       floor: floorNum,
       floorName: floorNum === 1 ? 'Tầng 1 (Trệt)' : `Tầng ${floorNum}`,
       totalAreaM2: round1(floorOuterW * floorOuterD),
-      bounds: {
-        minX: floorCenterX - floorOuterW / 2,
-        maxX: floorCenterX + floorOuterW / 2,
-        minZ: floorCenterZ - floorOuterD / 2,
-        maxZ: floorCenterZ + floorOuterD / 2,
-        width: round1(floorOuterW),
-        depth: round1(floorOuterD),
-      },
+      rearSetback,
+      bounds,
       stairwell,
       corridor: narrowCorridor,
       rooms,
+      doors,
+      windows,
+      graphValidation,
     });
   }
 

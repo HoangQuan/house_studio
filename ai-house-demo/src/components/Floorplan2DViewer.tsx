@@ -509,13 +509,13 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                     strokeWidth={1.3}
                     strokeDasharray="4 3"
                   />
-                  {config.hasCar && (
+                  {config.hasCar && setback >= 4.5 && (
                     <g>
                       <rect
                         x={toX((W >= 6 ? -W * 0.22 : 0) - 0.85)}
-                        y={toY(houseFrontZ + 0.65)}
+                        y={toY(houseFrontZ + 0.55)}
                         width={toS(1.7)}
-                        height={toS(Math.min(setback - 1.1, 3.5))}
+                        height={toS(Math.min(setback - 0.9, 4.2))}
                         rx={8}
                         fill="#FFFFFF"
                         stroke="#334155"
@@ -523,7 +523,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                       />
                       <text
                         x={toX(W >= 6 ? -W * 0.22 : 0)}
-                        y={toY(houseFrontZ + 0.65 + Math.min(setback - 1.1, 3.5) / 2) + 4}
+                        y={toY(houseFrontZ + 0.55 + Math.min(setback - 0.9, 4.2) / 2) + 4}
                         textAnchor="middle"
                         fontSize="10"
                         fontWeight="700"
@@ -562,6 +562,32 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 </g>
               )}
 
+              {/* Explicit Rear Yard / Skylight Strip so frontSetback + houseD + rearSetback === landDepth! */}
+              {floorLayout.rearSetback > 0.2 && (
+                <g pointerEvents="none">
+                  <rect
+                    x={toX(-W / 2)}
+                    y={toY(-D / 2)}
+                    width={toS(W)}
+                    height={toS(floorLayout.rearSetback)}
+                    fill="#ECFDF5"
+                    stroke="#A7F3D0"
+                    strokeWidth={1}
+                    strokeDasharray="4 3"
+                  />
+                  <text
+                    x={toX(0)}
+                    y={toY(-D / 2 + floorLayout.rearSetback / 2) + 3.5}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fontWeight="700"
+                    fill="#047857"
+                  >
+                    SÂN SAU / GIẾNG TRỜI ({floorLayout.rearSetback.toFixed(1)}m) — Khớp {setback}m + {houseD.toFixed(1)}m + {floorLayout.rearSetback.toFixed(1)}m = {D}m
+                  </text>
+                </g>
+              )}
+
               {/* Street strip */}
               <rect x={toX(-W / 2) - 24} y={toY(D / 2) + 8} width={toS(W) + 48} height={22} fill="#E7E5E4" rx={4} />
               <text x={toX(0)} y={toY(D / 2) + 23} textAnchor="middle" fontSize="10" fontWeight="600" fill="#57534E">
@@ -571,30 +597,34 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
           )}
 
           {/* ================= CENTRAL CORRIDOR (HÀNH LANG CHUNG) ================= */}
-          {floorLayout.corridor && (
-            <g pointerEvents="none">
-              <rect
-                x={toX(floorLayout.corridor.cx - floorLayout.corridor.width / 2)}
-                y={toY(floorLayout.corridor.cz - floorLayout.corridor.depth / 2)}
-                width={toS(floorLayout.corridor.width)}
-                height={toS(floorLayout.corridor.depth)}
-                fill="#F3EFE6"
-                stroke="#D6D3D1"
-                strokeWidth={1}
-                strokeDasharray="4 3"
-              />
-              <text
-                x={toX(floorLayout.corridor.cx)}
-                y={toY(floorLayout.corridor.cz) + 4}
-                textAnchor="middle"
-                fontSize="10"
-                fontWeight="700"
-                fill="#78716C"
-              >
-                HÀNH LANG CHUNG (Rộng {floorLayout.corridor.depth}m — Nối cầu thang đến mọi phòng)
-              </text>
-            </g>
-          )}
+          {floorLayout.corridor && (() => {
+            const corrW = Math.min(floorLayout.corridor.width, floorLayout.corridor.depth);
+            const isNarrowHub = floorLayout.corridor.width < floorLayout.corridor.depth;
+            return (
+              <g pointerEvents="none">
+                <rect
+                  x={toX(floorLayout.corridor.cx - floorLayout.corridor.width / 2)}
+                  y={toY(floorLayout.corridor.cz - floorLayout.corridor.depth / 2)}
+                  width={toS(floorLayout.corridor.width)}
+                  height={toS(floorLayout.corridor.depth)}
+                  fill="#F3EFE6"
+                  stroke="#D6D3D1"
+                  strokeWidth={1}
+                  strokeDasharray="4 3"
+                />
+                <text
+                  x={toX(floorLayout.corridor.cx)}
+                  y={toY(floorLayout.corridor.cz) + 3.5}
+                  textAnchor="middle"
+                  fontSize={isNarrowHub ? '8.5' : '10'}
+                  fontWeight="700"
+                  fill="#78716C"
+                >
+                  {isNarrowHub ? `SẢNH (${corrW}m)` : `HÀNH LANG CHUNG (Rộng ${corrW}m)`}
+                </text>
+              </g>
+            );
+          })()}
 
           {/* ================= L-SHAPE WING (NHÀ CHỮ L) ================= */}
           {config.houseShape === 'l-shape' && (
@@ -650,17 +680,6 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
 
                 {/* CAD Furniture */}
                 {renderFurniture(room)}
-
-                {/* Architectural Door Swing Arc */}
-                {room.type !== 'living' && (
-                  <path
-                    d={`M ${rx + rw - 24} ${ry + rd} A 22 22 0 0 1 ${rx + rw - 2} ${ry + rd - 22}`}
-                    fill="none"
-                    stroke="#D97706"
-                    strokeWidth={1.2}
-                    strokeDasharray="3 2"
-                  />
-                )}
 
                 {/* Crisp Room Name + Metric Dimensions (auto-scaled so labels NEVER overlap!) */}
                 {(() => {
@@ -735,11 +754,44 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 <text x={sx + sW / 2} y={sy + sD * 0.19} textAnchor="middle" fontSize="8" fontWeight="700" fill="#78350F">
                   CHIẾU NGHỈ
                 </text>
-                <text x={sx + sW * 0.25} y={sy + sD * 0.68} textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#78350F">
-                  LÊN ↑
-                </text>
-                <text x={sx + sW * 0.75} y={sy + sD * 0.68} textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#78350F">
-                  ↓ T{activeFloorNum + 1}
+                {activeFloorNum < config.floors ? (
+                  <>
+                    <text x={sx + sW * 0.25} y={sy + sD * 0.68} textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#78350F">
+                      LÊN ↑
+                    </text>
+                    <text x={sx + sW * 0.75} y={sy + sD * 0.68} textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#78350F">
+                      T{activeFloorNum + 1}
+                    </text>
+                  </>
+                ) : (
+                  <text x={sx + sW / 2} y={sy + sD * 0.68} textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#78350F">
+                    ↓ XUỐNG T{activeFloorNum - 1}
+                  </text>
+                )}
+              </g>
+            );
+          })()}
+
+          {/* ================= FAMILY ELEVATOR SHAFT ON 2D PLAN (when hasElevator === true) ================= */}
+          {config.hasElevator && floorLayout.stairwell && (() => {
+            const sw = floorLayout.stairwell;
+            const eSize = 1.25;
+            const ex =
+              sw.cx < 0
+                ? Math.min(floorLayout.bounds.maxX - eSize / 2 - 0.25, sw.cx + sw.width / 2 + eSize / 2 + 0.05)
+                : Math.max(floorLayout.bounds.minX + eSize / 2 + 0.25, sw.cx - sw.width / 2 - eSize / 2 - 0.05);
+            const ez = sw.cz;
+            const px = toX(ex - eSize / 2);
+            const py = toY(ez - eSize / 2);
+            const ps = toS(eSize);
+            return (
+              <g pointerEvents="none">
+                <rect x={px} y={py} width={ps} height={ps} fill="#E2E8F0" stroke="#334155" strokeWidth={1.8} rx={3} />
+                <line x1={px} y1={py} x2={px + ps} y2={py + ps} stroke="#64748B" strokeWidth={1} strokeDasharray="3 2" />
+                <line x1={px + ps} y1={py} x2={px} y2={py + ps} stroke="#64748B" strokeWidth={1} strokeDasharray="3 2" />
+                <rect x={px + 4} y={py + ps / 2 - 8} width={ps - 8} height={16} rx={3} fill="#0F172A" />
+                <text x={px + ps / 2} y={py + ps / 2 + 3} textAnchor="middle" fontSize="7.5" fontWeight="800" fill="#FCD34D">
+                  THANG MÁY
                 </text>
               </g>
             );
@@ -760,7 +812,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
             />
           )}
 
-          {/* Thick Outer Structural Walls of Active Floor + DIRECT DRAG HANDLES ON ALL 4 SIDES! */}
+          {/* Thick Outer Structural Walls of Active Floor (drawn BEFORE doors & windows so openings cut cleanly through!) */}
           <rect
             x={toX(floorLayout.bounds.minX)}
             y={toY(floorLayout.bounds.minZ)}
@@ -771,6 +823,126 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
             strokeWidth={5}
             pointerEvents="none"
           />
+
+          {/* ================= REAL DOORS FROM FLOOR GRAPH (Main Entrance, Interior Doors, Open Arches) ================= */}
+          {floorLayout.doors.map((door) => {
+            const dx = toX(door.x);
+            const dy = toY(door.z);
+            const dw = toS(door.width);
+            if (door.kind === 'main') {
+              // Double-leaf Main Entrance Door on Front Facade opening inward (-Y in SVG? Note +Z is downward in SVG!)
+              const half = dw / 2;
+              return (
+                <g key={door.id} pointerEvents="none">
+                  {/* Clear wall break */}
+                  <line x1={dx - half} y1={dy} x2={dx + half} y2={dy} stroke="#FAF8F5" strokeWidth={7} />
+                  {/* Left & right door leaves swinging inward (-Z = upward in SVG) */}
+                  <line x1={dx - half} y1={dy} x2={dx - half} y2={dy - half} stroke="#B45309" strokeWidth={2.2} />
+                  <line x1={dx + half} y1={dy} x2={dx + half} y2={dy - half} stroke="#B45309" strokeWidth={2.2} />
+                  <path
+                    d={`M ${dx - half} ${dy - half} A ${half} ${half} 0 0 1 ${dx} ${dy}`}
+                    fill="none"
+                    stroke="#D97706"
+                    strokeWidth={1.3}
+                    strokeDasharray="3 2"
+                  />
+                  <path
+                    d={`M ${dx + half} ${dy - half} A ${half} ${half} 0 0 0 ${dx} ${dy}`}
+                    fill="none"
+                    stroke="#D97706"
+                    strokeWidth={1.3}
+                    strokeDasharray="3 2"
+                  />
+                  <rect x={dx - 34} y={dy + 5} width={68} height={14} rx={3} fill="#92400E" />
+                  <text x={dx} y={dy + 15} textAnchor="middle" fontSize="8" fontWeight="800" fill="#FFFFFF">
+                    CỬA CHÍNH
+                  </text>
+                </g>
+              );
+            }
+            if (door.kind === 'open-arch') {
+              return (
+                <g key={door.id} pointerEvents="none">
+                  {door.axis === 'x' ? (
+                    <line x1={dx - dw / 2} y1={dy} x2={dx + dw / 2} y2={dy} stroke="#FAF8F5" strokeWidth={5} />
+                  ) : (
+                    <line x1={dx} y1={dy - dw / 2} x2={dx} y2={dy + dw / 2} stroke="#FAF8F5" strokeWidth={5} />
+                  )}
+                  {door.axis === 'x' ? (
+                    <line x1={dx - dw / 2} y1={dy} x2={dx + dw / 2} y2={dy} stroke="#10B981" strokeWidth={1.5} strokeDasharray="4 3" />
+                  ) : (
+                    <line x1={dx} y1={dy - dw / 2} x2={dx} y2={dy + dw / 2} stroke="#10B981" strokeWidth={1.5} strokeDasharray="4 3" />
+                  )}
+                </g>
+              );
+            }
+            // Standard Interior Door (exact wall break + leaf + swing arc!)
+            const r = Math.min(dw, 34);
+            if (door.axis === 'x') {
+              const sY = door.swingDir > 0 ? r : -r;
+              return (
+                <g key={door.id} pointerEvents="none">
+                  <line x1={dx - r / 2} y1={dy} x2={dx + r / 2} y2={dy} stroke="#FAF8F5" strokeWidth={5} />
+                  <line x1={dx - r / 2} y1={dy} x2={dx - r / 2} y2={dy + sY} stroke="#B45309" strokeWidth={1.8} />
+                  <path
+                    d={`M ${dx - r / 2} ${dy + sY} A ${r} ${r} 0 0 ${door.swingDir > 0 ? 0 : 1} ${dx + r / 2} ${dy}`}
+                    fill="none"
+                    stroke="#D97706"
+                    strokeWidth={1.2}
+                    strokeDasharray="3 2"
+                  />
+                </g>
+              );
+            }
+            const sX = door.swingDir > 0 ? r : -r;
+            return (
+              <g key={door.id} pointerEvents="none">
+                <line x1={dx} y1={dy - r / 2} x2={dx} y2={dy + r / 2} stroke="#FAF8F5" strokeWidth={5} />
+                <line x1={dx} y1={dy - r / 2} x2={dx + sX} y2={dy - r / 2} stroke="#B45309" strokeWidth={1.8} />
+                <path
+                  d={`M ${dx + sX} ${dy - r / 2} A ${r} ${r} 0 0 ${door.swingDir > 0 ? 1 : 0} ${dx} ${dy + r / 2}`}
+                  fill="none"
+                  stroke="#D97706"
+                  strokeWidth={1.2}
+                  strokeDasharray="3 2"
+                />
+              </g>
+            );
+          })}
+
+          {/* ================= REAL EXTERIOR WINDOWS & WC/KITCHEN VENTILATION ================= */}
+          {floorLayout.windows.map((win) => {
+            const wx = toX(win.x);
+            const wy = toY(win.z);
+            const ww = toS(win.width);
+            if (win.wall === 'mechanical') {
+              return (
+                <g key={win.id} pointerEvents="none">
+                  <rect x={wx - 34} y={wy + 19} width={68} height={13} rx={3} fill="#E0F2FE" stroke="#0284C7" strokeWidth={0.8} />
+                  <text x={wx} y={wy + 28} textAnchor="middle" fontSize="7" fontWeight="700" fill="#0369A1">
+                    Thông gió cơ khí
+                  </text>
+                </g>
+              );
+            }
+            const isHoriz = win.wall === 'front' || win.wall === 'back';
+            const color = win.kind === 'louver' ? '#10B981' : '#0284C7';
+            return (
+              <g key={win.id} pointerEvents="none">
+                {isHoriz ? (
+                  <>
+                    <rect x={wx - ww / 2} y={wy - 3.5} width={ww} height={7} fill="#E0F2FE" stroke={color} strokeWidth={1.4} />
+                    <line x1={wx - ww / 2} y1={wy} x2={wx + ww / 2} y2={wy} stroke={color} strokeWidth={1} />
+                  </>
+                ) : (
+                  <>
+                    <rect x={wx - 3.5} y={wy - ww / 2} width={7} height={ww} fill="#E0F2FE" stroke={color} strokeWidth={1.4} />
+                    <line x1={wx} y1={wy - ww / 2} x2={wx} y2={wy + ww / 2} stroke={color} strokeWidth={1} />
+                  </>
+                )}
+              </g>
+            );
+          })}
 
           {/* Interactive Draggable Outer Walls (Front, Back, Left, Right) */}
           {onUpdateFloorOverride && (

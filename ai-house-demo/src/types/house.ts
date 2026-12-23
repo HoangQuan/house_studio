@@ -236,10 +236,39 @@ export interface StairwellRect {
   orientation: 'left-strip' | 'right-strip' | 'center-band';
 }
 
+export interface FloorDoor {
+  id: string;
+  kind: 'main' | 'interior' | 'open-arch' | 'balcony' | 'rear';
+  fromId: string; // e.g. 'front-yard' | 'corridor' | 'stair' | room.id
+  toId: string;   // room.id
+  axis: 'x' | 'z'; // 'x' = wall runs horizontally (left-right), 'z' = wall runs vertically (front-back)
+  x: number; // world X center of doorway
+  z: number; // world Z center of doorway
+  width: number; // meters
+  swingDir: 1 | -1; // swing direction along normal
+}
+
+export interface FloorWindow {
+  id: string;
+  roomId: string;
+  kind: 'window' | 'louver' | 'exhaust'; // cửa sổ | ô thoáng WC | hút mùi cơ khí
+  wall: 'front' | 'back' | 'left' | 'right' | 'mechanical';
+  x: number;
+  z: number;
+  width: number;
+}
+
+export interface FloorGraphValidation {
+  valid: boolean;
+  errors: string[];
+  unexplainedAreaRatio: number;
+}
+
 export interface FloorLayout {
   floor: number;
   floorName: string;
   totalAreaM2: number;
+  rearSetback: number; // Sân sau / Giếng trời (m) — đảm bảo frontSetback + bounds.depth + rearSetback === landDepth
   bounds: {
     minX: number;
     maxX: number;
@@ -256,6 +285,9 @@ export interface FloorLayout {
     depth: number;
   };
   rooms: RoomRect[];
+  doors: FloorDoor[];
+  windows: FloorWindow[];
+  graphValidation?: FloorGraphValidation;
 }
 
 export interface Point2D {
