@@ -2,19 +2,20 @@ version: '3.3'
 
 services:
   db:
-    image: postgres:15-alpine
+    image: postgres:17-alpine
     container_name: ngoinhaso_postgres
     restart: always
     environment:
       - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_PASSWORD=1Kuakb7Yz2WeGEbxJ1TigEz4
       - POSTGRES_DB=ai_house_db
       - TZ=Asia/Ho_Chi_Minh
     volumes:
       - ./pgdata:/var/lib/postgresql/data
     networks:
       - quanhvnet
-
+    ports:
+      - "127.0.0.1:5432:5432"
   api:
     build:
       context: ./ai-house-api
@@ -32,7 +33,7 @@ services:
     volumes:
       - ./ai-house-api/static/uploads:/app/static/uploads
     ports:
-      - "8190:8000"
+      - "127.0.0.1:8190:8000"
     depends_on:
       - db
     networks:
@@ -51,7 +52,7 @@ services:
       - VIRTUAL_PORT=80
       - TZ=Asia/Ho_Chi_Minh
     ports:
-      - "8191:80"
+      - "127.0.0.1:8191:80"
     depends_on:
       - api
     networks:

@@ -111,9 +111,11 @@ export const HomePage: React.FC<HomePageProps> = ({
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-stone-200/80">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
           <a href="/" className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-stone-900 text-amber-400 flex items-center justify-center shadow-sm shrink-0">
-              <Building2 className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
+            <img
+              src="/logo-192.png"
+              alt="Ngôi Nhà Số"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover shadow-sm shrink-0"
+            />
             <div>
               <span className="font-extrabold text-sm tracking-tight block leading-none">Ngôi Nhà Số</span>
               <span className="hidden sm:block text-[11px] text-stone-500 mt-0.5">Kiến trúc 3D &amp; Phối sơn AI</span>
@@ -218,7 +220,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <div className="lg:col-span-6 space-y-6">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-100/90 border border-amber-300/70 text-amber-950 text-xs font-semibold">
                 <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                Nền tảng thiết kế nhà 3D bằng AI dành cho chủ nhà Việt Nam
+                Dùng thử miễn phí · Không cần đăng nhập
               </div>
 
               <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-stone-900 leading-[1.15]">
@@ -240,7 +242,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   className="inline-flex items-center gap-2 px-6 py-3.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-bold shadow-lg shadow-stone-900/15 transition-all cursor-pointer"
                 >
                   <Wand2 className="w-4 h-4 text-amber-400" />
-                  Bắt đầu lên ý tưởng với AI
+                  Dùng thử miễn phí ngay (Không cần đăng nhập)
                   <ArrowRight className="w-4 h-4" />
                 </button>
                 <a
@@ -680,7 +682,7 @@ export const HomePage: React.FC<HomePageProps> = ({
       <footer className="bg-stone-950 text-stone-400 py-8 text-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-stone-200 font-semibold">
-            <Building2 className="w-4 h-4 text-amber-400" />
+            <img src="/logo-64.png" alt="Ngôi Nhà Số" className="w-5 h-5 rounded-md object-cover shrink-0" />
             Ngôi Nhà Số — Tác giả: Hoàng Văn Quân (CEO Công ty CP Công nghệ ICI)
           </div>
           <div className="flex flex-wrap items-center gap-4">

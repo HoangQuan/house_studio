@@ -655,7 +655,10 @@ Hãy quan sát kỹ bức ảnh khu đất đính kèm:
    - Kết luận siteType: "Đất rộng thoáng 3-4 mặt (Biệt thự / Nhà vườn)"
    - Đặt patch.sideWindowCount = 2 hoặc 3, có thể chọn patch.houseShape = "l-shape" (nếu đất rộng ≥ 7m hoặc chủ nhà muốn nhà chữ L/sân vườn) hoặc "rectangle", patch.hasGarden = true.
 `
-    : ''
+    : `LƯU Ý QUAN TRỌNG: Chủ nhà CHƯA tải ảnh khu đất thật lên — hãy thiết kế hoàn toàn theo kích thước mảnh đất (${config.landWidth}m × ${config.landDepth}m) và mô tả tiếng Việt của chủ nhà.
+- KHÔNG tự suy diễn là "nhà ống kẹp giữa 2 nhà phố" nếu mặt tiền ≥ 7m hoặc chủ nhà mô tả biệt thự / nhà vườn / lô góc.
+- Nếu mặt tiền ≤ 6m hoặc chủ nhà ghi rõ nhà phố/nhà ống: đặt sideWindowCount = 0. Nếu mặt tiền ≥ 7m hoặc biệt thự/nhà vườn: đặt sideWindowCount = 2 hoặc 3 để đón sáng tự nhiên.
+`
 }
 Hãy phân tích sâu hiện trạng đất + mong muốn của chủ nhà và thiết kế một PHƯƠNG ÁN KIẾN TRÚC THẬT ẤN TƯỢNG (MAKE-WOW), đầy đủ công năng từng tầng ngay lần đầu tiên!
 Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
@@ -1211,7 +1214,10 @@ export async function generateLandComposite(
 ${
   has3DRef
     ? '- IMAGE 2 is the EXACT 3D architectural model designed by the homeowner. You MUST use IMAGE 2 as the strict structural, geometric, color, and layout blueprint!'
-    : ''
+    : `LƯU Ý QUAN TRỌNG: Chủ nhà CHƯA tải ảnh khu đất thật lên — hãy thiết kế hoàn toàn theo kích thước mảnh đất (${config.landWidth}m × ${config.landDepth}m) và mô tả tiếng Việt của chủ nhà.
+- KHÔNG tự suy diễn là "nhà ống kẹp giữa 2 nhà phố" nếu mặt tiền ≥ 7m hoặc chủ nhà mô tả biệt thự / nhà vườn / lô góc.
+- Nếu mặt tiền ≤ 6m hoặc chủ nhà ghi rõ nhà phố/nhà ống: đặt sideWindowCount = 0. Nếu mặt tiền ≥ 7m hoặc biệt thự/nhà vườn: đặt sideWindowCount = 2 hoặc 3 để đón sáng tự nhiên.
+`
 }
 
 CRITICAL CONSISTENCY RULES:

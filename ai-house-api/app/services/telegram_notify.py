@@ -59,3 +59,32 @@ def notify_new_user_registration(
 
     msg = "\n".join(lines)
     threading.Thread(target=_send_telegram_text, args=(msg,), daemon=True).start()
+
+
+def notify_new_design_created(
+    design_id: str,
+    name: str,
+    author_name: Optional[str] = None,
+    specs_summary: str = "",
+    is_public: bool = False,
+    share_url: Optional[str] = None,
+) -> None:
+    """Bắn thông báo Telegram bất đồng bộ mỗi khi có 1 thiết kế nhà mới được lưu vào hệ thống."""
+    if not (settings.TELEGRAM_BOT_TOKEN or "").strip() or not (settings.TELEGRAM_CHAT_ID or "").strip():
+        return
+
+    now_vn = (datetime.datetime.utcnow() + datetime.timedelta(hours=7)).strftime("%H:%M:%S %d/%m/%Y")
+    link = share_url or f"https://ngoinhaso.quanhv.com/design/{design_id}"
+    lines = [
+        "🏡 <b>Thiết kế nhà mới trên Ngôi Nhà Số!</b>",
+        f"📌 <b>Tên:</b> {html.escape(name or 'Thiết kế mới')}",
+        f"👤 <b>Tác giả:</b> {html.escape(author_name or 'Khách trải nghiệm')}",
+    ]
+    if specs_summary:
+        lines.append(f"📐 <b>Thông số:</b> {html.escape(specs_summary)}")
+    lines.append(f"🌐 <b>Chế độ:</b> {'Công khai (Bảng xếp hạng)' if is_public else 'Riêng tư (xem qua link)'}")
+    lines.append(f"🔗 <b>Link xem 3D:</b> {html.escape(link)}")
+    lines.append(f"🕒 <b>Thời gian:</b> {now_vn} (GMT+7)")
+
+    msg = "\n".join(lines)
+    threading.Thread(target=_send_telegram_text, args=(msg,), daemon=True).start()

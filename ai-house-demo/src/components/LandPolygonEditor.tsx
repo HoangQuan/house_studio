@@ -34,6 +34,7 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
   onChange,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
+  const initialDimsRef = useRef({ w: landWidth, d: landDepth });
   const [tool, setTool] = useState<DrawTool>('edit');
   const [snapGrid, setSnapGrid] = useState<boolean>(true);
 
@@ -55,17 +56,27 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
   const [isSketching, setIsSketching] = useState(false);
   const [sketchStroke, setSketchStroke] = useState<Point2D[]>([]);
 
-  // Canvas coordinate space: covers [-13m, +13m] in X and [-15m, +15m] in Z
-  const viewMinX = -13;
-  const viewMaxX = 13;
-  const viewMinZ = -15;
-  const viewMaxZ = 15;
-  const svgW = 540;
+  // Dynamic auto-fit viewport centered tightly on the plot so the land fills ~75% of the canvas!
+  const xs = polygon.length > 0 ? polygon.map((p) => p.x) : [-landWidth / 2, landWidth / 2];
+  const zs = polygon.length > 0 ? polygon.map((p) => p.z) : [-landDepth / 2, landDepth / 2];
+  const polyMinX = Math.min(...xs);
+  const polyMaxX = Math.max(...xs);
+  const polyMinZ = Math.min(...zs);
+  const polyMaxZ = Math.max(...zs);
+  const spanX = Math.max(9, polyMaxX - polyMinX + 4.5);
+  const spanZ = Math.max(11, polyMaxZ - polyMinZ + 4.5);
+  const centerWorldX = (polyMinX + polyMaxX) / 2;
+  const centerWorldZ = (polyMinZ + polyMaxZ) / 2;
+  const viewMinX = Math.floor(centerWorldX - spanX / 2);
+  const viewMaxX = Math.ceil(centerWorldX + spanX / 2);
+  const viewMinZ = Math.floor(centerWorldZ - spanZ / 2);
+  const viewMaxZ = Math.ceil(centerWorldZ + spanZ / 2);
+  const svgW = 560;
   const svgH = 440;
 
   const scale = Math.min(svgW / (viewMaxX - viewMinX), svgH / (viewMaxZ - viewMinZ));
-  const originX = svgW / 2;
-  const originY = svgH / 2;
+  const originX = svgW / 2 - centerWorldX * scale;
+  const originY = svgH / 2 - centerWorldZ * scale;
 
   const toSvgX = (wx: number) => originX + wx * scale;
   const toSvgY = (wz: number) => originY + wz * scale;
@@ -280,8 +291,8 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => onChange(createRectPolygon(landWidth, landDepth))}
-            title="Đặt lại hình chữ nhật"
+            onClick={() => onChange(createRectPolygon(initialDimsRef.current.w, initialDimsRef.current.d))}
+            title={`Đặt lại hình chữ nhật gốc (${initialDimsRef.current.w}×${initialDimsRef.current.d}m)`}
             className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-stone-500 hover:bg-stone-100 cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />

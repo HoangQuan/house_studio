@@ -457,7 +457,7 @@ export const AboutContactPage: React.FC<AboutContactPageProps> = ({ onBackHome, 
       <footer className="bg-stone-950 text-stone-400 py-8 text-xs mt-12">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-stone-200 font-semibold">
-            <Building2 className="w-4 h-4 text-amber-400" />
+            <img src="/logo-64.png" alt="Ngôi Nhà Số" className="w-5 h-5 rounded-md object-cover shrink-0" />
             Ngôi Nhà Số — Phát triển bởi Hoàng Văn Quân (CEO Công ty CP Công nghệ ICI)
           </div>
           <div className="flex items-center gap-4">

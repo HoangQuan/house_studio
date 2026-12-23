@@ -752,7 +752,11 @@ export default function App() {
         },
       };
 
-      const result = await analyzeInitialDesignPrompt(freshBaseConfig, landPhoto, apiKey);
+      const result = await analyzeInitialDesignPrompt(
+        freshBaseConfig,
+        hasCustomLandPhoto ? landPhoto : null,
+        apiKey
+      );
       if (result.errorNotice) {
         setAiErrorBanner(result.errorNotice);
       } else if (result.concept.usedRealAI) {
@@ -906,23 +910,18 @@ export default function App() {
   };
 
   const handleShareDesign = async () => {
-    if (!currentUser) {
-      showToast('🔒 Vui lòng đăng nhập để chia sẻ thiết kế cho bạn bè!');
-      setShowLoginModal(true);
-      return;
-    }
     const rawSnap = viewerRef.current?.captureSnapshot(false) || undefined;
     const thumb = rawSnap ? await createCompactThumbnail(rawSnap) : undefined;
     const designTitle = concept?.title || `Nhà ${config.landWidth}×${config.landDepth}m (${config.floors} tầng)`;
 
-    // 1. Try saving to PostgreSQL backend first for cross-device sharing
+    // 1. Save to PostgreSQL backend (works for BOTH logged-in users AND guests via guest_session_id!)
     const serverSaved = await syncDesignToBackend({
       designId: serverDesignId,
-      userId: currentUser.id,
-      authorName: currentUser.full_name,
+      userId: currentUser?.id,
+      authorName: currentUser?.full_name || 'Khách trải nghiệm',
       name: designTitle,
       status: 'published',
-      isPublic: isPublicDesign,
+      isPublic: currentUser ? isPublicDesign : false,
       source: 'manual',
       revisionNote: 'Xuất bản link tham quan 3D',
       templateSlug: activeTemplateId,
@@ -1081,9 +1080,11 @@ export default function App() {
               title="Quay về Trang chủ giới thiệu"
               className="flex items-center gap-2 text-left hover:opacity-85 transition-opacity cursor-pointer shrink-0"
             >
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-stone-900 text-amber-400 flex items-center justify-center shadow-sm shrink-0">
-                <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
-              </div>
+              <img
+                src="/logo-192.png"
+                alt="Ngôi Nhà Số"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover shadow-sm shrink-0"
+              />
               <div className="whitespace-nowrap">
                 <h1 className="font-extrabold text-sm sm:text-base leading-tight tracking-tight">Ngôi Nhà Số</h1>
                 <p className="hidden lg:block text-[11px] text-stone-500 leading-tight">
@@ -1327,7 +1328,14 @@ export default function App() {
                 <>
                   <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-stone-100 border-2 border-dashed border-stone-300 group">
                     {landPhoto ? (
-                      <img src={landPhoto} alt="Khu đất" className="w-full h-full object-cover" />
+                      <>
+                        <img src={landPhoto} alt="Khu đất" className="w-full h-full object-cover" />
+                        {!hasCustomLandPhoto && (
+                          <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-stone-900/80 text-white text-[10px] font-semibold backdrop-blur-xs pointer-events-none">
+                            Ảnh minh họa · AI chỉ phân tích ảnh khi bạn tải ảnh đất thật lên
+                          </div>
+                        )}
+                      </>
                     ) : (
                       <div className="w-full h-full flex flex-col items-center justify-center text-stone-400">
                         <ImageIcon className="w-10 h-10 mb-2" />

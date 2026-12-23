@@ -69,14 +69,15 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
 
   const customPoly = config.landPolygon && config.landPolygon.length >= 3 ? config.landPolygon : null;
   const polyBounds = customPoly ? getPolygonBounds(customPoly) : null;
-  const viewW = Math.max(W + 3, floorLayout.bounds.width + 2, polyBounds ? polyBounds.width : W);
-  const viewD = Math.max(D + 2, floorLayout.bounds.depth + 4, polyBounds ? polyBounds.depth : D);
+  // Tighter auto-fit bounds + larger scale so the 2D floorplan fills the canvas cleanly!
+  const viewW = Math.max(W + 0.8, floorLayout.bounds.width + 0.8, polyBounds ? polyBounds.width + 0.6 : W + 0.8);
+  const viewD = Math.max(D + 0.8, floorLayout.bounds.depth + 1.6, polyBounds ? polyBounds.depth + 0.6 : D + 0.8);
 
   // Map Three.js world (x, z) -> SVG pixels
-  const pxPerM = 34;
-  const padX = 76;
-  const padTop = 58;
-  const padBottom = 64;
+  const pxPerM = 48;
+  const padX = 52;
+  const padTop = 38;
+  const padBottom = 44;
 
   const svgW = viewW * pxPerM + padX * 2;
   const svgH = viewD * pxPerM + padTop + padBottom;
@@ -661,39 +662,51 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                   />
                 )}
 
-                {/* Crisp Room Name + Metric Dimensions */}
-                <g pointerEvents="none">
-                  <rect
-                    x={rx + rw / 2 - Math.min(rw * 0.46, 68)}
-                    y={ry + rd / 2 - 20}
-                    width={Math.min(rw * 0.92, 136)}
-                    height={38}
-                    rx={6}
-                    fill={isHovered ? '#1C1917' : 'rgba(255,255,255,0.92)'}
-                    stroke={isHovered ? '#F59E0B' : '#D6D3D1'}
-                    strokeWidth={1}
-                  />
-                  <text
-                    x={rx + rw / 2}
-                    y={ry + rd / 2 - 4}
-                    textAnchor="middle"
-                    fontSize="10.5"
-                    fontWeight="700"
-                    fill={isHovered ? '#FFFFFF' : '#1C1917'}
-                  >
-                    {room.label.replace(' (Master)', '')}
-                  </text>
-                  <text
-                    x={rx + rw / 2}
-                    y={ry + rd / 2 + 11}
-                    textAnchor="middle"
-                    fontSize="9.5"
-                    fontWeight="600"
-                    fill={isHovered ? '#FCD34D' : '#B45309'}
-                  >
-                    {room.width}×{room.depth}m • {room.areaM2}m²
-                  </text>
-                </g>
+                {/* Crisp Room Name + Metric Dimensions (auto-scaled so labels NEVER overlap!) */}
+                {(() => {
+                  const cleanName = room.label.replace(' (Master)', '');
+                  const pillW = Math.max(54, Math.min(rw - 8, 168));
+                  const pillH = rd < 70 ? 30 : 40;
+                  const titleFontSize = pillW < 82 ? 9 : pillW < 120 ? 10.5 : 12;
+                  const dimFontSize = pillW < 82 ? 8 : 9.5;
+                  const maxChars = Math.max(8, Math.floor(pillW / (titleFontSize * 0.56)));
+                  const shortLabel =
+                    cleanName.length > maxChars ? `${cleanName.slice(0, maxChars - 1)}…` : cleanName;
+                  return (
+                    <g pointerEvents="none">
+                      <rect
+                        x={rx + rw / 2 - pillW / 2}
+                        y={ry + rd / 2 - pillH / 2}
+                        width={pillW}
+                        height={pillH}
+                        rx={7}
+                        fill={isHovered ? '#1C1917' : 'rgba(255,255,255,0.94)'}
+                        stroke={isHovered ? '#F59E0B' : '#D6D3D1'}
+                        strokeWidth={1.1}
+                      />
+                      <text
+                        x={rx + rw / 2}
+                        y={ry + rd / 2 - (pillH >= 38 ? 4 : 2)}
+                        textAnchor="middle"
+                        fontSize={titleFontSize}
+                        fontWeight="800"
+                        fill={isHovered ? '#FFFFFF' : '#1C1917'}
+                      >
+                        {shortLabel}
+                      </text>
+                      <text
+                        x={rx + rw / 2}
+                        y={ry + rd / 2 + (pillH >= 38 ? 11 : 9)}
+                        textAnchor="middle"
+                        fontSize={dimFontSize}
+                        fontWeight="600"
+                        fill={isHovered ? '#FCD34D' : '#B45309'}
+                      >
+                        {room.width}×{room.depth}m • {room.areaM2}m²
+                      </text>
+                    </g>
+                  );
+                })()}
               </g>
             );
           })}

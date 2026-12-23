@@ -280,11 +280,6 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
   };
 
   const handleOpenShare = () => {
-    if (!currentUser) {
-      setSocialNotice('Vui lòng đăng nhập để chia sẻ thiết kế lên mạng xã hội.');
-      onOpenLogin();
-      return;
-    }
     setShowShareMenu((v) => !v);
   };
 

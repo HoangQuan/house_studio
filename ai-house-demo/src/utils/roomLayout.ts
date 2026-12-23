@@ -96,11 +96,11 @@ export function buildDefaultRoomSpecsByFloor(config: HouseConfig): Record<number
     const list: ExplicitRoomSpec[] = [];
 
     if (f === 0) {
-      list.push({ id: 'f1-living', type: 'living', label: 'Phòng khách', weight: 1.25 });
-      list.push({ id: 'f1-kitchen', type: 'kitchen', label: 'Bếp & Phòng ăn', weight: 1.0 });
+      list.push({ id: 'f1-living', type: 'living', label: 'Phòng khách', weight: 1.28 });
+      list.push({ id: 'f1-kitchen', type: 'kitchen', label: 'Bếp & Phòng ăn', weight: 0.94 });
       for (let i = 0; i < floorBedroomCounts[0]; i++) {
         bedCounter++;
-        list.push({ id: `f1-bed-${bedCounter}`, type: 'bedroom', label: `Phòng ngủ ${bedCounter}`, weight: 1.0 });
+        list.push({ id: `f1-bed-${bedCounter}`, type: 'bedroom', label: `Phòng ngủ ${bedCounter}`, weight: 0.95 });
       }
     } else if (floorBedroomCounts[f] > 0) {
       for (let i = 0; i < floorBedroomCounts[f]; i++) {
@@ -109,7 +109,7 @@ export function buildDefaultRoomSpecsByFloor(config: HouseConfig): Record<number
           id: `f${floorNum}-bed-${bedCounter}`,
           type: 'bedroom',
           label: bedCounter === 1 ? `Phòng ngủ ${bedCounter} (Master)` : `Phòng ngủ ${bedCounter}`,
-          weight: bedCounter === 1 ? 1.15 : 1.0,
+          weight: bedCounter === 1 ? 1.24 : i === 0 ? 1.12 : 0.92,
         });
       }
     } else {
@@ -580,9 +580,16 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         }
       } else if (mainRooms.length >= 2 && innerD >= 7.2) {
         // Compact Mid-House Stair Core + Sảnh thang (Landing Hub) — works for left, right, or center stairPosition!
+        // Offset bandZ naturally by front vs back room weights so Living/Master isn't identically 50/50 with Kitchen/Bed 2!
         useCenterBand = true;
         const bandD = Math.min(3.1, Math.max(2.3, innerD * 0.24 * stairScale));
-        const bandZ = floorCenterZ + shift * 0.25;
+        const frontHalfCount = Math.ceil(mainRooms.length / 2);
+        const frontWeightSum = mainRooms.slice(0, frontHalfCount).reduce((s, r) => s + (r.weight ?? 1), 0);
+        const backWeightSum = mainRooms.slice(frontHalfCount).reduce((s, r) => s + (r.weight ?? 1), 0);
+        const usableFrontBackD = Math.max(3.6, innerD - bandD);
+        const naturalFrontD = usableFrontBackD * (frontWeightSum / Math.max(0.1, frontWeightSum + backWeightSum));
+        const rawBandZ = innerFrontZ - naturalFrontD - bandD / 2 + shift * 0.25;
+        const bandZ = Math.max(innerBackZ + 1.9 + bandD / 2, Math.min(innerFrontZ - 1.9 - bandD / 2, rawBandZ));
         centerBandBackZ = bandZ - bandD / 2;
         centerBandFrontZ = bandZ + bandD / 2;
 

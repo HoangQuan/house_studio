@@ -126,9 +126,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onSuccess }) =>
       <div className="bg-white rounded-3xl border border-stone-200 shadow-2xl w-full max-w-md overflow-hidden">
         <div className="px-6 py-4 bg-stone-900 text-white flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-amber-500 text-stone-950 flex items-center justify-center">
-              <Building2 className="w-4 h-4" />
-            </div>
+            <img src="/logo-192.png" alt="Ngôi Nhà Số" className="w-8 h-8 rounded-xl object-cover shrink-0" />
             <div>
               <h2 className="text-sm font-bold">{mode === 'login' ? 'Đăng nhập Ngôi Nhà Số' : 'Tạo tài khoản mới'}</h2>
               <p className="text-[11px] text-stone-300">Lưu thiết kế đồng bộ &amp; truy cập trang Quản trị</p>

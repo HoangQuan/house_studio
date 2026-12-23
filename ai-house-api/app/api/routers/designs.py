@@ -1,7 +1,12 @@
+import base64
 import datetime
+import html as html_lib
+from pathlib import Path
+import re
 from typing import List, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_optional_current_user
@@ -9,7 +14,9 @@ from app.db.session import get_db
 from app.models.design_engagement import DesignComment, DesignLike
 from app.models.house_design import HouseDesign
 from app.models.house_revision import HouseRevision
+from app.models.house_template import HouseTemplate
 from app.models.user import User
+from app.services.telegram_notify import notify_new_design_created
 from app.schemas.house import (
     DesignCommentCreateRequest,
     DesignCommentOut,
@@ -20,6 +27,117 @@ from app.schemas.house import (
 )
 
 router = APIRouter(prefix="/designs", tags=["House Designs & Drafts"])
+DESIGN_THUMBS_DIR = Path(__file__).resolve().parent.parent.parent / "static" / "uploads" / "designs"
+
+
+def _persist_data_url_thumbnail(raw_url: Optional[str], design_id: UUID) -> Optional[str]:
+    """Chuyển thumbnail base64 (data:image/...) thành file ảnh thật để Facebook/Zalo đọc được og:image."""
+    if not raw_url or not raw_url.startswith("data:image/"):
+        return raw_url
+    m = re.match(r"^data:image/(jpeg|jpg|png|webp);base64,(.+)$", raw_url, re.IGNORECASE | re.DOTALL)
+    if not m:
+        return raw_url
+    ext = "jpg" if m.group(1).lower() in ("jpeg", "jpg") else m.group(1).lower()
+    try:
+        raw_bytes = base64.b64decode(m.group(2))
+        DESIGN_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+        filename = f"{design_id}.{ext}"
+        (DESIGN_THUMBS_DIR / filename).write_bytes(raw_bytes)
+        return f"/static/uploads/designs/{filename}"
+    except Exception:
+        return raw_url
+
+
+@router.get("/og-meta/{slug_or_id}", response_class=HTMLResponse)
+def get_design_og_meta_html(slug_or_id: str, request: Request, db: Session = Depends(get_db)):
+    """Trả về HTML OpenGraph (og:title, og:description, og:image) cho bot Facebook / Zalo / Telegram."""
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "ngoinhaso.quanhv.com"
+    base_url = f"{proto}://{host}".rstrip("/")
+
+    title = "Thiết kế nhà 3D — Ngôi Nhà Số"
+    description = "Khám phá mô hình nhà 3D, mặt bằng 2D, bảng màu sơn và dự toán tham khảo trên Ngôi Nhà Số."
+    image_path = "/static/previews/templates/tropical-curved-3f.jpg"
+
+    clean_key = slug_or_id.strip().strip("/")
+    if clean_key.startswith("tpl-"):
+        tpl_slug = clean_key[4:]
+        tpl = db.query(HouseTemplate).filter(HouseTemplate.slug == tpl_slug).first()
+        if tpl:
+            title = f"{tpl.name} ({tpl.specs_label}) — Tham quan 3D | Ngôi Nhà Số"
+            description = tpl.summary or description
+            if tpl.thumbnail_url and not tpl.thumbnail_url.startswith("data:"):
+                image_path = tpl.thumbnail_url
+    else:
+        uid = _try_parse_uuid(clean_key)
+        design = db.query(HouseDesign).filter(HouseDesign.id == uid).first() if uid else None
+        if design:
+            cfg = design.config_json or {}
+            w = cfg.get("landWidth", 5)
+            d = cfg.get("landDepth", 16)
+            floors = cfg.get("floors", 3)
+            beds = cfg.get("bedrooms", 3)
+            baths = cfg.get("bathrooms", 2)
+            author = f" • Thiết kế bởi {design.author_name}" if design.author_name else ""
+            title = f"{design.name} ({w}×{d}m, {floors} tầng) — Tham quan 3D | Ngôi Nhà Số"
+            description = (
+                f"Tham quan ngôi nhà 3D {design.name}: diện tích {w}×{d}m, {floors} tầng, "
+                f"{beds} phòng ngủ, {baths} WC{author}. Xem mặt cắt từng tầng, đi dạo 3D & bảng màu sơn."
+            )
+            thumb = design.thumbnail_url
+            if thumb and thumb.startswith("data:image/"):
+                persisted = _persist_data_url_thumbnail(thumb, design.id)
+                if persisted and not persisted.startswith("data:"):
+                    design.thumbnail_url = persisted
+                    db.commit()
+                    thumb = persisted
+            if thumb and not thumb.startswith("data:"):
+                image_path = thumb
+            elif design.template_slug:
+                tpl = db.query(HouseTemplate).filter(HouseTemplate.slug == design.template_slug).first()
+                if tpl and tpl.thumbnail_url and not tpl.thumbnail_url.startswith("data:"):
+                    image_path = tpl.thumbnail_url
+
+    # Facebook crawler does not render SVG og:image well -> fallback to real jpg if still .svg
+    if image_path.lower().endswith(".svg"):
+        image_path = "/static/previews/templates/tropical-curved-3f.jpg"
+
+    og_image = image_path if image_path.startswith("http") else f"{base_url}{image_path if image_path.startswith('/') else '/' + image_path}"
+    canonical_url = f"{base_url}/design/{clean_key}"
+
+    e_title = html_lib.escape(title)
+    e_desc = html_lib.escape(description)
+    e_img = html_lib.escape(og_image)
+    e_url = html_lib.escape(canonical_url)
+
+    html_doc = f"""<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>{e_title}</title>
+  <meta name="description" content="{e_desc}" />
+  <link rel="canonical" href="{e_url}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="vi_VN" />
+  <meta property="og:site_name" content="Ngôi Nhà Số" />
+  <meta property="og:url" content="{e_url}" />
+  <meta property="og:title" content="{e_title}" />
+  <meta property="og:description" content="{e_desc}" />
+  <meta property="og:image" content="{e_img}" />
+  <meta property="og:image:width" content="900" />
+  <meta property="og:image:height" content="506" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="{e_title}" />
+  <meta name="twitter:description" content="{e_desc}" />
+  <meta name="twitter:image" content="{e_img}" />
+</head>
+<body>
+  <h1>{e_title}</h1>
+  <p>{e_desc}</p>
+  <img src="{e_img}" alt="{e_title}" />
+</body>
+</html>"""
+    return HTMLResponse(content=html_doc, status_code=200)
 
 
 @router.get("", response_model=List[HouseDesignOut])
@@ -84,6 +202,18 @@ def update_design_visibility(
     design.updated_at = datetime.datetime.utcnow()
     db.commit()
     db.refresh(design)
+
+    if is_newly_created:
+        cfg = design.config_json or {}
+        specs = f"{cfg.get('landWidth', 5)}×{cfg.get('landDepth', 16)}m • {cfg.get('floors', 3)} tầng • {cfg.get('bedrooms', 3)} PN • {cfg.get('bathrooms', 2)} WC"
+        notify_new_design_created(
+            design_id=str(design.id),
+            name=design.name,
+            author_name=design.author_name,
+            specs_summary=specs,
+            is_public=bool(design.is_public),
+        )
+
     return design
 
 
@@ -230,6 +360,7 @@ def upsert_design_and_draft(
     if payload.design_id:
         design = db.query(HouseDesign).filter(HouseDesign.id == payload.design_id).first()
 
+    is_newly_created = design is None
     now = datetime.datetime.utcnow()
     if design is None:
         design = HouseDesign(
@@ -251,6 +382,9 @@ def upsert_design_and_draft(
         )
         db.add(design)
         db.flush()
+        persisted_thumb = _persist_data_url_thumbnail(payload.thumbnail_url, design.id)
+        if persisted_thumb != design.thumbnail_url:
+            design.thumbnail_url = persisted_thumb
         db.add(
             HouseRevision(
                 design_id=design.id,
@@ -259,7 +393,7 @@ def upsert_design_and_draft(
                 note=payload.revision_note or "Khởi tạo thiết kế",
                 config_json=payload.config_json,
                 concept_json=payload.concept_json,
-                thumbnail_url=payload.thumbnail_url,
+                thumbnail_url=persisted_thumb,
                 created_at=now,
             )
         )
@@ -277,8 +411,9 @@ def upsert_design_and_draft(
             design.land_photo_url = payload.land_photo_url
         if payload.composite_image_url is not None:
             design.composite_image_url = payload.composite_image_url
-        if payload.thumbnail_url is not None:
-            design.thumbnail_url = payload.thumbnail_url
+        persisted_thumb = _persist_data_url_thumbnail(payload.thumbnail_url, design.id)
+        if persisted_thumb is not None:
+            design.thumbnail_url = persisted_thumb
         design.updated_at = now
 
         if payload.create_revision:
@@ -292,13 +427,25 @@ def upsert_design_and_draft(
                     note=payload.revision_note,
                     config_json=payload.config_json,
                     concept_json=payload.concept_json,
-                    thumbnail_url=payload.thumbnail_url,
+                    thumbnail_url=persisted_thumb,
                     created_at=now,
                 )
             )
 
     db.commit()
     db.refresh(design)
+
+    if is_newly_created:
+        cfg = design.config_json or {}
+        specs = f"{cfg.get('landWidth', 5)}×{cfg.get('landDepth', 16)}m • {cfg.get('floors', 3)} tầng • {cfg.get('bedrooms', 3)} PN • {cfg.get('bathrooms', 2)} WC"
+        notify_new_design_created(
+            design_id=str(design.id),
+            name=design.name,
+            author_name=design.author_name,
+            specs_summary=specs,
+            is_public=bool(design.is_public),
+        )
+
     return design
 
 
@@ -356,6 +503,18 @@ def restore_design_version(
     )
     db.commit()
     db.refresh(design)
+
+    if is_newly_created:
+        cfg = design.config_json or {}
+        specs = f"{cfg.get('landWidth', 5)}×{cfg.get('landDepth', 16)}m • {cfg.get('floors', 3)} tầng • {cfg.get('bedrooms', 3)} PN • {cfg.get('bathrooms', 2)} WC"
+        notify_new_design_created(
+            design_id=str(design.id),
+            name=design.name,
+            author_name=design.author_name,
+            specs_summary=specs,
+            is_public=bool(design.is_public),
+        )
+
     return design
 
 
