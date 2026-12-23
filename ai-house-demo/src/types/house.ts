@@ -1,0 +1,357 @@
+export type HouseStyle = 'modern' | 'japanese' | 'neoclassical' | 'tropical';
+export type FacadeStyle = 'modern-box' | 'tropical-curved' | 'arch-classic' | 'breeze-block';
+export type StudioBackdrop = 'studio' | 'garden';
+export type RoofType = 'flat' | 'japanese' | 'thai' | 'half-terrace' | 'tum-terrace';
+export type LightingMode = 'day' | 'sunset' | 'night';
+export type PaintZone = 'mainWall' | 'accentWall' | 'trim' | 'roof' | 'gate';
+export type PaintBrand = 'Dulux' | 'Jotun' | 'Nippon';
+
+export interface PaintSwatch {
+  id: string;
+  brand: PaintBrand;
+  code: string;
+  name: string;
+  hex: string;
+  tone: 'warm' | 'cool' | 'neutral' | 'dark';
+}
+
+export interface PaintConfig {
+  mainWall: PaintSwatch;
+  accentWall: PaintSwatch;
+  trim: PaintSwatch;
+  roof: PaintSwatch;
+  gate: PaintSwatch;
+}
+
+export type CameraViewMode = 'exterior' | 'cutaway' | 'inside';
+export type RoomType =
+  | 'living'
+  | 'kitchen'
+  | 'bedroom'
+  | 'bathroom'
+  | 'altar'
+  | 'study'
+  | 'gym'
+  | 'storage'
+  | 'laundry'
+  | 'balcony'
+  | 'dressing'
+  | 'entertainment'
+  | 'kids'
+  | 'garage-room'
+  | 'skylight'
+  | 'tea-room';
+
+export interface ExplicitRoomSpec {
+  id: string;
+  type: RoomType;
+  label: string;
+  weight?: number; // relative size weight (0.5 - 2.2, default 1)
+}
+
+export type RoomAction =
+  | { action: 'add'; floor: number; type: RoomType; label: string; weight?: number }
+  | { action: 'remove'; floor?: number; labelMatch: string }
+  | { action: 'resize'; floor?: number; labelMatch: string; weight: number }
+  | { action: 'rename'; floor?: number; labelMatch: string; newLabel: string; newType?: RoomType }
+  | { action: 'swap'; floor?: number; labelA: string; labelB: string }
+  | { action: 'set_floor_rooms'; floor: number; rooms: Array<{ type: RoomType; label: string; weight?: number }> };
+export type FloorTileType = 'ceramic-cream' | 'marble-white' | 'marble-grey' | 'terrazzo' | 'wood-oak';
+export type CeilingStyle = 'flat-gypsum' | 'tray-led' | 'wood-slat' | 'coffered';
+export type WallpaperPattern = 'none' | 'vertical-wood' | 'botanical' | 'geometric-gold' | 'linen-weave' | 'brick-white';
+export type SofaStyle = 'modern' | 'l-shape' | 'minimal';
+export type BedStyle = 'modern' | 'luxury' | 'minimal' | 'bunk';
+export type DiningStyle = 'rect-4' | 'rect-6' | 'round-4';
+export type AltarStyle = 'traditional' | 'modern-slat' | 'compact';
+export type CatalogItemKind =
+  | 'bunk-bed'
+  | 'double-bed'
+  | 'ac-unit'
+  | 'tv-set'
+  | 'tv-wall'
+  | 'tv-rolling'
+  | 'sofa-set'
+  | 'study-desk'
+  | 'wardrobe'
+  | 'wardrobe-glass'
+  | 'vanity-desk'
+  | 'fridge'
+  | 'toilet'
+  | 'sink-vanity'
+  | 'sink-only'
+  | 'wall-mirror'
+  | 'shower-head'
+  | 'shower-glass'
+  | 'bathtub'
+  | 'plant-pot'
+  | 'dining-set'
+  | 'stair-compact'
+  | 'elevator'
+  | 'door-single'
+  | 'door-double'
+  | 'window-custom'
+  | 'curtain-fabric'
+  | 'curtain-blind'
+  | 'partition-slat'
+  | 'partition-glass'
+  | 'partition-gypsum'
+  | 'partition-brick'
+  | 'wall-custom'
+  | 'bookshelf'
+  | 'altar-cabinet'
+  | 'wine-cabinet';
+
+export interface PlacedCatalogItem {
+  id: string;
+  kind: CatalogItemKind;
+  label: string;
+  floor: number;
+  x: number;
+  z: number;
+  rotY: number;
+  color?: string;
+  powerOn?: boolean;
+  doorMechanism?: DoorMechanism;
+  doorMaterial?: DoorMaterial;
+  scaleW?: number;
+}
+export type TVChannel = 'nature' | 'cinema' | 'art';
+export type TVMountType = 'wall' | 'stand';
+export type TVSizeInch = 55 | 65 | 75 | 85 | 100;
+export type DoorMechanism = 'swing' | 'sliding';
+export type DoorMaterial = 'glass-alu' | 'wood-oak' | 'wood-walnut' | 'steel-black';
+export type WindowMechanism = 'casement' | 'sliding' | 'awning';
+export type WindowGlassTint = 'clear-blue' | 'smoke-grey' | 'warm-bronze';
+export type WallRailingMaterial = 'none' | 'glass' | 'iron-black' | 'wood-slat' | 'inox';
+export type WallPartitionMaterial = 'default' | 'gypsum' | 'glass' | 'brick' | 'wood-slat';
+export interface WallSegmentCustom {
+  height?: number; // meters (0.15m - full wall height; e.g. 1.0m = tường lửng)
+  lengthScale?: number; // 0.3 - 1.0
+  align?: 'start' | 'center' | 'end'; // căn lề đoạn tường khi thu ngắn: 'start' (áp trái/sau), 'center' (giữa), 'end' (áp phải/trước)
+  material?: WallPartitionMaterial; // chất liệu vách ngăn: mặc định / thạch cao / kính cường lực / tường gạch / lam gỗ
+  railing?: WallRailingMaterial;
+}
+export type LightFixtureStyle = 'chandelier' | 'modern-ring' | 'pendant' | 'recessed';
+export type BulbType = 'warm-3000k' | 'neutral-4000k' | 'cool-6500k' | 'rgb-mood';
+export type InteriorObjectType =
+  | 'tv'
+  | 'sofa'
+  | 'bed'
+  | 'wardrobe'
+  | 'kitchen'
+  | 'dining'
+  | 'altar'
+  | 'bathroom'
+  | 'floor'
+  | 'interiorWall'
+  | 'door'
+  | 'window'
+  | 'roof'
+  | 'staircase'
+  | 'lighting'
+  | 'ceiling'
+  | 'catalogItem';
+
+export interface ObjectTransformOffset {
+  dx: number;
+  dz: number;
+  rotY?: number; // radians
+}
+
+export interface InteriorDesignConfig {
+  tvOn: boolean;
+  tvChannel: TVChannel;
+  tvMount: TVMountType;
+  tvSizeInch: TVSizeInch;
+  sofaStyle: SofaStyle;
+  sofaColor: string;
+  bedStyle: BedStyle;
+  bedColor: string;
+  wardrobeColor?: string;
+  diningStyle?: DiningStyle;
+  diningColor?: string;
+  altarStyle?: AltarStyle;
+  altarColor?: string;
+  kitchenCabinetColor: string;
+  floorTile: FloorTileType;
+  ceilingStyle?: CeilingStyle;
+  ceilingColor?: string;
+  wallpaper?: WallpaperPattern;
+  placedItems?: PlacedCatalogItem[];
+  doorOpen: boolean;
+  doorMechanism: DoorMechanism;
+  doorMaterial: DoorMaterial;
+  doorWidth: number;  // meters (1.4 - 4.5)
+  doorHeight: number; // meters (2.0 - 3.1)
+  mainDoorOffsetX?: number; // meters: shift main entrance door left/right along front facade
+  interiorDoorOffsetX?: number; // -1 (left), 0 (center), 1 (right) along bedroom partition wall
+  windowOpen: boolean;
+  windowMechanism: WindowMechanism;
+  windowFrameColor: string;
+  windowGlassTint: WindowGlassTint;
+  stairWidthScale?: number;   // 0.75 - 1.35 (điều chỉnh độ rộng cầu thang)
+  stairTreadColor?: string;   // màu sắc bậc cầu thang
+  stairRailingColor?: string; // màu tay vịn / khung lan can cầu thang
+  lightsOn?: boolean;         // bật/tắt hệ thống đèn trong nhà
+  lightFixtureStyle?: LightFixtureStyle; // kiểu đèn trang trí
+  bulbType?: BulbType;        // loại bóng đèn (3000K / 4000K / 6500K / RGB)
+  lightIntensity?: number;    // cường độ dimmer 0.5 - 2.0
+  removedWalls?: string[];    // IDs of individual removed wall segments (e.g. "wall-f2-bed-2-back")
+  punchedWalls?: string[];    // IDs of wall segments punched open with a 1.15m doorway passageway
+  wallCustoms?: Record<string, WallSegmentCustom>; // custom height (tường lửng), lengthScale & railing per wall segment
+  removedDoors?: string[];    // IDs of removed built-in doors (e.g. "main-door", "door-f1-bed1")
+  removedWindows?: string[];  // IDs of removed built-in windows (e.g. "win-f1-left-0")
+  windowOffsets?: Record<string, number>; // along-wall shift (meters) for each individual built-in window
+  hiddenObjects?: string[]; // keys of removed objects: 'sofa' | 'tv' | 'bed' | 'kitchen'
+  objectOffsets?: Record<string, ObjectTransformOffset>;
+}
+
+export interface RoomRect {
+  id: string;
+  floor: number; // 1-based
+  type: RoomType;
+  label: string;
+  // Center coordinates in Three.js world space (X, Z) relative to house
+  cx: number;
+  cz: number;
+  width: number; // meters (X)
+  depth: number; // meters (Z)
+  areaM2: number;
+}
+
+export interface FloorWallOverride {
+  frontDelta: number; // +m = văng/đua ra mặt trước, -m = lùi vào làm sân thượng
+  backDelta: number;  // +m = văng ra mặt sau, -m = lùi vào
+  leftDelta: number;  // +m = văng ra bên trái, -m = thu hẹp bên trái
+  rightDelta: number; // +m = văng ra bên phải, -m = thu hẹp bên phải
+  splitShift?: number; // dịch chuyển vách ngăn giữa các phòng theo chiều sâu (-2.5m .. +2.5m)
+  bathDepthDelta?: number; // kéo dãn / thu nhỏ chiều sâu nhà vệ sinh (-1.2m .. +3.5m)
+}
+
+export interface StairwellRect {
+  cx: number;
+  cz: number;
+  width: number;
+  depth: number;
+  orientation: 'left-strip' | 'right-strip' | 'center-band';
+}
+
+export interface FloorLayout {
+  floor: number;
+  floorName: string;
+  totalAreaM2: number;
+  bounds: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    width: number;
+    depth: number;
+  };
+  stairwell?: StairwellRect;
+  corridor?: {
+    cx: number;
+    cz: number;
+    width: number;
+    depth: number;
+  };
+  rooms: RoomRect[];
+}
+
+export interface Point2D {
+  x: number; // meters, +X is right
+  z: number; // meters, +Z is front (towards street)
+}
+
+export type HouseShape = 'rectangle' | 'l-shape';
+export type LayoutPattern = 'mid-stair' | 'rear-stair' | 'side-villa';
+
+export interface HouseConfig {
+  landWidth: number;      // meters (e.g. 5)
+  landDepth: number;      // meters (e.g. 16)
+  houseShape?: HouseShape; // 'rectangle' (nhà ống / vuông) | 'l-shape' (nhà chữ L có sân góc)
+  layoutPattern?: LayoutPattern; // 'mid-stair' (cầu thang giữa nhà) | 'rear-stair' (cầu thang cuối nhà, tầng 1 thông suốt) | 'side-villa' (biệt thự hành lang giữa)
+  landPolygon?: Point2D[]; // optional custom irregular plot vertices in meters
+  floorOverrides?: Record<number, FloorWallOverride>; // per-floor cantilever / setback / wall shift (key: 1..5)
+  customRoomsByFloor?: Record<number, ExplicitRoomSpec[]>; // production explicit room list per floor
+  frontSetback: number;   // meters (sân trước, e.g. 3)
+  floors: number;         // 1 to 5
+  floorHeight: number;    // meters (default 3.4)
+  hasBasement?: boolean;  // tầng bán hầm / hầm để xe
+  hasMezzanine?: boolean; // tầng lửng thông tầng trên tầng 1
+  hasElevator?: boolean;  // thang máy gia đình xuyên tầng (cạnh cầu thang)
+  bedrooms: number;       // 1 to 8
+  bathrooms: number;      // 1 to 6
+  style: HouseStyle;
+  facadeStyle?: FacadeStyle; // kiểu hình khối mặt tiền nghệ thuật (Hiện đại / Bo cong nhiệt đới / Vòm cổ điển / Gạch bông gió)
+  studioBackdrop?: StudioBackdrop; // 'studio' (nền studio kiến trúc kem dịu) | 'garden' (nền sân cỏ)
+  roofType: RoofType;
+  hasBalcony: boolean;
+  hasWoodSlats: boolean;  // lam gỗ/nhôm trang trí
+  hasGate: boolean;
+  hasGarden: boolean;
+  hasGarage: boolean;     // gara / mái che chỗ để ô tô
+  hasCar: boolean;        // xe ô tô 3D đậu ở sân/gara
+  hasPool: boolean;       // hồ bơi / hồ cá Koi mini
+  hasRooftopGarden: boolean;
+  hasSolarPanels?: boolean; // hệ thống tấm pin năng lượng mặt trời trên mái
+  interiorWallColor: string; // màu sơn tường bên trong
+  interior: InteriorDesignConfig;
+  openPlanLiving: boolean;   // mở thông phòng khách với bếp & cầu thang (không vách chắn kín)
+  stairPosition: 'left' | 'center' | 'right'; // vị trí cầu thang
+  stairMaterial: 'concrete' | 'wood' | 'stone' | 'glass' | 'steel'; // vật liệu bậc cầu thang (bê tông nguyên khối, gỗ, đá, kính, thép)
+  stairRailing: 'glass' | 'wood' | 'metal' | 'none';   // kiểu lan can cầu thang
+  windowStyle: 'large' | 'classic' | 'minimal';
+  sideWindowCount: number;   // số cửa sổ mỗi mặt bên (0 - 4)
+  frontExtraWindows: boolean; // thêm cửa sổ phụ mặt tiền
+  paint: PaintConfig;
+  lighting: LightingMode;
+  userNotes: string;
+}
+
+export type HouseConfigPatch = Partial<Omit<HouseConfig, 'paint' | 'interior'>> & {
+  paint?: Partial<{
+    [K in PaintZone]: string | PaintSwatch; // hex or full swatch
+  }>;
+  interior?: Partial<InteriorDesignConfig>;
+  roomActions?: RoomAction[];
+};
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  timestamp: number;
+  appliedChanges?: string[];
+}
+
+export interface ArchitecturalConcept {
+  title: string;
+  tagline: string;
+  highlights: string[];
+  colorStory: string;
+  siteAnalysis?: {
+    siteType: string;
+    neighborNotes: string;
+  };
+  usedRealAI: boolean;
+}
+
+export interface FloorSummary {
+  floorName: string;
+  areaM2: number;
+  rooms: string[];
+}
+
+export interface PaintEstimate {
+  exteriorWallAreaM2: number;
+  interiorWallAreaM2: number;
+  deductedOpeningsM2: number;
+  primerLiters: number;
+  topcoatLiters: number;
+  buckets18L: number;
+  buckets5L: number;
+  estimatedPaintCostVND: number;
+  estimatedBuildCostMinVND: number;
+  estimatedBuildCostMaxVND: number;
+}

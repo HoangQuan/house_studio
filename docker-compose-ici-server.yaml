@@ -1,0 +1,62 @@
+version: '3.3'
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: ngoinhaso_postgres
+    restart: always
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=ai_house_db
+      - TZ=Asia/Ho_Chi_Minh
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    networks:
+      - quanhvnet
+
+  api:
+    build:
+      context: ./ai-house-api
+      dockerfile: Dockerfile
+    container_name: ngoinhaso_api
+    restart: always
+    env_file:
+      - ./ai-house-api/.env
+    environment:
+      - MODE=production
+      - TZ=Asia/Ho_Chi_Minh
+      - POSTGRES_HOST=ngoinhaso_postgres
+      - POSTGRES_PORT=5432
+      - CORS_ORIGINS=https://ngoinhaso.quanhv.com,http://ngoinhaso.quanhv.com
+    volumes:
+      - ./ai-house-api/static/uploads:/app/static/uploads
+    ports:
+      - "8190:8000"
+    depends_on:
+      - db
+    networks:
+      - quanhvnet
+
+  web:
+    build:
+      context: ./ai-house-demo
+      dockerfile: Dockerfile
+    container_name: ngoinhaso_web
+    restart: always
+    environment:
+      - VIRTUAL_HOST=ngoinhaso.quanhv.com
+      - LETSENCRYPT_HOST=ngoinhaso.quanhv.com
+      - LETSENCRYPT_EMAIL=quandhcn@gmail.com
+      - VIRTUAL_PORT=80
+      - TZ=Asia/Ho_Chi_Minh
+    ports:
+      - "8191:80"
+    depends_on:
+      - api
+    networks:
+      - quanhvnet
+
+networks:
+  quanhvnet:
+    external: true

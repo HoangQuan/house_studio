@@ -1,0 +1,976 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
+import { computePolygonArea, edgeLength, getPolygonBounds } from '../utils/landPolygon';
+import { computeBuildingLayout, getFloorOverride } from '../utils/roomLayout';
+
+interface Floorplan2DViewerProps {
+  config: HouseConfig;
+  selectedFloor: number;
+  onSelectFloor: (floor: number) => void;
+  onEnterRoom?: (roomId: string) => void;
+  onUpdateFloorOverride?: (floorNum: number, patch: Partial<FloorWallOverride>) => void;
+  onApplyRoomAction?: (action: RoomAction) => void;
+  onToggleRemoveWall?: (wallId: string) => void;
+}
+
+const ROOM_FILLS: Record<RoomRect['type'], string> = {
+  living: '#FAF8F5',
+  kitchen: '#F6F4EF',
+  bedroom: '#FBF9F5',
+  bathroom: '#EFF6FA',
+  altar: '#FBF7EE',
+  study: '#F3F6FA',
+  gym: '#F0FDF4',
+  storage: '#F5F5F4',
+  laundry: '#ECFEFF',
+  balcony: '#ECFDF5',
+  dressing: '#FDF4FF',
+  entertainment: '#EEF2FF',
+  kids: '#FFFBEB',
+  'garage-room': '#F1F5F9',
+  skylight: '#DCFCE7',
+  'tea-room': '#FEF3C7',
+};
+
+export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
+  config,
+  selectedFloor,
+  onSelectFloor,
+  onEnterRoom,
+  onUpdateFloorOverride,
+  onApplyRoomAction,
+  onToggleRemoveWall,
+}) => {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [hoveredRoomId, setHoveredRoomId] = useState<string | null>(null);
+  const [showAddMenu, setShowAddMenu] = useState(false);
+  const [draggingWall, setDraggingWall] = useState<{
+    side: 'frontDelta' | 'backDelta' | 'leftDelta' | 'rightDelta' | 'splitShift';
+    startClientX: number;
+    startClientY: number;
+    startVal: number;
+  } | null>(null);
+  const removedWallSet = useMemo(() => new Set(config.interior?.removedWalls || []), [config.interior?.removedWalls]);
+  const layouts = useMemo(() => computeBuildingLayout(config), [config]);
+  const activeFloorNum = Math.min(config.floors, Math.max(1, selectedFloor));
+  const floorLayout = layouts[activeFloorNum - 1] || layouts[0];
+  const floor1Bounds = layouts[0].bounds;
+  const activeOv = getFloorOverride(config, activeFloorNum);
+
+  const W = Math.max(3.5, Math.min(18, config.landWidth));
+  const D = Math.max(8, Math.min(30, config.landDepth));
+  const setback = Math.max(1.5, Math.min(D - 6, config.frontSetback));
+  const houseD = floorLayout.bounds.depth;
+  const wallT = 0.18;
+  const houseCenterZ = (floorLayout.bounds.minZ + floorLayout.bounds.maxZ) / 2;
+  const houseBackZ = floorLayout.bounds.minZ;
+  const houseFrontZ = floorLayout.bounds.maxZ;
+
+  const customPoly = config.landPolygon && config.landPolygon.length >= 3 ? config.landPolygon : null;
+  const polyBounds = customPoly ? getPolygonBounds(customPoly) : null;
+  const viewW = Math.max(W + 3, floorLayout.bounds.width + 2, polyBounds ? polyBounds.width : W);
+  const viewD = Math.max(D + 2, floorLayout.bounds.depth + 4, polyBounds ? polyBounds.depth : D);
+
+  // Map Three.js world (x, z) -> SVG pixels
+  const pxPerM = 34;
+  const padX = 76;
+  const padTop = 58;
+  const padBottom = 64;
+
+  const svgW = viewW * pxPerM + padX * 2;
+  const svgH = viewD * pxPerM + padTop + padBottom;
+
+  const toX = (wx: number) => padX + (wx + viewW / 2) * pxPerM;
+  const toY = (wz: number) => padTop + (wz + viewD / 2) * pxPerM;
+  const toS = (m: number) => m * pxPerM;
+
+  // Handle direct 2D mouse dragging of Outer Walls & Interior Partition Wall!
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!draggingWall || !onUpdateFloorOverride || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const metersPerPxX = (svgW / pxPerM) / Math.max(1, rect.width);
+    const metersPerPxY = (svgH / pxPerM) / Math.max(1, rect.height);
+    const dxM = (e.clientX - draggingWall.startClientX) * metersPerPxX;
+    const dzM = (e.clientY - draggingWall.startClientY) * metersPerPxY;
+
+    const snap = (v: number, min: number, max: number) =>
+      Math.max(min, Math.min(max, Math.round(v * 5) / 5));
+
+    if (draggingWall.side === 'frontDelta') {
+      onUpdateFloorOverride(activeFloorNum, { frontDelta: snap(draggingWall.startVal + dzM, -3.5, 2.5) });
+    } else if (draggingWall.side === 'backDelta') {
+      onUpdateFloorOverride(activeFloorNum, { backDelta: snap(draggingWall.startVal - dzM, -3.0, 2.0) });
+    } else if (draggingWall.side === 'leftDelta') {
+      onUpdateFloorOverride(activeFloorNum, { leftDelta: snap(draggingWall.startVal - dxM, -2.0, 2.0) });
+    } else if (draggingWall.side === 'rightDelta') {
+      onUpdateFloorOverride(activeFloorNum, { rightDelta: snap(draggingWall.startVal + dxM, -2.0, 2.0) });
+    } else if (draggingWall.side === 'splitShift') {
+      onUpdateFloorOverride(activeFloorNum, { splitShift: snap(draggingWall.startVal - dzM, -2.5, 2.5) });
+    }
+  };
+
+  const handleSvgPointerUp = () => {
+    setDraggingWall(null);
+  };
+
+  // Staircase coordinates
+  const innerW = Math.max(3.1, W - wallT * 2);
+  const stairW = Math.min(0.95, innerW * 0.16);
+  const stairD = 2.4;
+  const stairPos = config.stairPosition || 'left';
+  const stairX =
+    stairPos === 'left'
+      ? -innerW / 2 + stairW / 2 + 0.12
+      : stairPos === 'center'
+      ? 0
+      : innerW / 2 - stairW / 2 - 0.12;
+  const stairZ = stairPos === 'right' ? houseCenterZ + houseD * 0.08 : houseCenterZ - 0.35;
+
+  const renderFurniture = (room: RoomRect) => {
+    const rx = toX(room.cx - room.width / 2);
+    const ry = toY(room.cz - room.depth / 2);
+    const rw = toS(room.width);
+    const rd = toS(room.depth);
+    const stroke = '#78716C';
+
+    if (room.type === 'living') {
+      const sofaW = Math.min(toS(0.85), rw * 0.2);
+      const sofaH = Math.min(toS(2.3), rd * 0.58);
+      const sofaX = rx + 10;
+      const sofaY = ry + (rd - sofaH) / 2;
+      return (
+        <g opacity={0.85} pointerEvents="none">
+          {/* Rug */}
+          <rect
+            x={rx + rw * 0.22}
+            y={ry + rd * 0.22}
+            width={rw * 0.5}
+            height={rd * 0.56}
+            rx={4}
+            fill="#EAE4D9"
+            stroke="#D6CFC2"
+            strokeWidth={1}
+          />
+          {/* Sofa */}
+          <rect x={sofaX} y={sofaY} width={sofaW} height={sofaH} rx={3} fill="#CBD5E1" stroke={stroke} strokeWidth={1.2} />
+          <rect x={sofaX} y={sofaY} width={sofaW * 0.32} height={sofaH} rx={2} fill="#94A3B8" />
+          {/* Coffee Table */}
+          <rect
+            x={sofaX + sofaW + 14}
+            y={ry + rd * 0.34}
+            width={Math.min(toS(0.75), rw * 0.18)}
+            height={rd * 0.32}
+            rx={3}
+            fill="#E7D8C5"
+            stroke={stroke}
+            strokeWidth={1}
+          />
+          {/* TV Console right */}
+          <rect
+            x={rx + rw - 18}
+            y={ry + rd * 0.28}
+            width={11}
+            height={rd * 0.44}
+            rx={2}
+            fill="#57534E"
+          />
+        </g>
+      );
+    }
+
+    if (room.type === 'kitchen') {
+      const counterW = Math.min(rw * 0.62, toS(2.8));
+      const counterH = Math.min(toS(0.62), rd * 0.24);
+      const dtW = Math.min(rw * 0.42, toS(1.4));
+      const dtH = Math.min(rd * 0.32, toS(0.85));
+      const dtX = rx + (rw - dtW) / 2;
+      const dtY = ry + rd * 0.52;
+      return (
+        <g opacity={0.85} pointerEvents="none">
+          {/* Kitchen counter */}
+          <rect x={rx + 8} y={ry + 6} width={counterW} height={counterH} rx={2} fill="#E7E5E4" stroke={stroke} strokeWidth={1.2} />
+          {/* Sink */}
+          <rect x={rx + 18} y={ry + 10} width={counterW * 0.24} height={counterH - 8} rx={2} fill="#FFFFFF" stroke={stroke} strokeWidth={1} />
+          {/* Stove burners */}
+          <circle cx={rx + counterW * 0.7} cy={ry + 6 + counterH * 0.35} r={3.5} fill="none" stroke="#44403C" strokeWidth={1.2} />
+          <circle cx={rx + counterW * 0.82} cy={ry + 6 + counterH * 0.65} r={3.5} fill="none" stroke="#44403C" strokeWidth={1.2} />
+          {/* Dining table + 4 chairs */}
+          <rect x={dtX} y={dtY} width={dtW} height={dtH} rx={3} fill="#E7D8C5" stroke={stroke} strokeWidth={1.2} />
+          {[0.25, 0.75].map((p, i) => (
+            <React.Fragment key={i}>
+              <rect x={dtX + dtW * p - 6} y={dtY - 7} width={12} height={6} rx={1.5} fill="#D6C4AE" stroke={stroke} strokeWidth={0.8} />
+              <rect x={dtX + dtW * p - 6} y={dtY + dtH + 1} width={12} height={6} rx={1.5} fill="#D6C4AE" stroke={stroke} strokeWidth={0.8} />
+            </React.Fragment>
+          ))}
+        </g>
+      );
+    }
+
+    if (room.type === 'bedroom') {
+      const bedW = Math.min(toS(1.7), rw * 0.46);
+      const bedH = Math.min(toS(1.95), rd * 0.55);
+      const bedX = rx + (rw - bedW) / 2;
+      const bedY = ry + 10;
+      return (
+        <g opacity={0.88} pointerEvents="none">
+          {/* Bed */}
+          <rect x={bedX} y={bedY} width={bedW} height={bedH} rx={4} fill="#FFFFFF" stroke={stroke} strokeWidth={1.2} />
+          {/* Blanket */}
+          <rect x={bedX + 1} y={bedY + bedH * 0.36} width={bedW - 2} height={bedH * 0.63} rx={3} fill="#E5DCD0" />
+          {/* Pillows */}
+          <rect x={bedX + 5} y={bedY + 5} width={bedW * 0.4} height={bedH * 0.2} rx={3} fill="#F5F5F4" stroke={stroke} strokeWidth={0.9} />
+          <rect x={bedX + bedW * 0.55 - 5} y={bedY + 5} width={bedW * 0.4} height={bedH * 0.2} rx={3} fill="#F5F5F4" stroke={stroke} strokeWidth={0.9} />
+          {/* Wardrobe left */}
+          {rw > 90 && (
+            <rect x={rx + 6} y={ry + rd * 0.3} width={14} height={Math.min(rd * 0.45, 52)} rx={1.5} fill="#D6C4AE" stroke={stroke} strokeWidth={1} />
+          )}
+        </g>
+      );
+    }
+
+    if (room.type === 'bathroom') {
+      return (
+        <g opacity={0.85} pointerEvents="none">
+          {/* Vanity sink */}
+          <rect x={rx + 6} y={ry + 6} width={Math.min(rw - 12, 32)} height={14} rx={2} fill="#FFFFFF" stroke={stroke} strokeWidth={1} />
+          {/* Toilet */}
+          <ellipse cx={rx + rw * 0.65} cy={ry + rd * 0.62} rx={7} ry={9} fill="#FFFFFF" stroke={stroke} strokeWidth={1} />
+        </g>
+      );
+    }
+
+    if (room.type === 'study') {
+      return (
+        <g opacity={0.85} pointerEvents="none">
+          <rect x={rx + rw * 0.25} y={ry + 10} width={rw * 0.5} height={18} rx={2} fill="#E7D8C5" stroke={stroke} strokeWidth={1.1} />
+          <circle cx={rx + rw * 0.5} cy={ry + 38} r={7} fill="#CBD5E1" stroke={stroke} strokeWidth={1} />
+          <rect x={rx + 6} y={ry + rd * 0.25} width={11} height={rd * 0.45} rx={1.5} fill="#C99B6B" stroke={stroke} strokeWidth={0.9} />
+        </g>
+      );
+    }
+
+    if (room.type === 'gym') {
+      return (
+        <g opacity={0.85} pointerEvents="none">
+          <rect x={rx + rw * 0.16} y={ry + rd * 0.22} width={22} height={Math.min(48, rd * 0.5)} rx={3} fill="#475569" stroke="#1E293B" strokeWidth={1} />
+          <rect x={rx + rw * 0.58} y={ry + rd * 0.24} width={20} height={Math.min(46, rd * 0.48)} rx={2} fill="#7DD3FC" stroke="#0284C7" strokeWidth={1} />
+        </g>
+      );
+    }
+
+    return null;
+  };
+
+  return (
+    <div className="w-full h-full flex flex-col bg-[#F8F6F1] select-none">
+      {/* Top Blueprint Bar */}
+      <div className="px-4 py-2 bg-white border-b border-stone-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <span className="text-xs font-semibold text-stone-500 mr-1">Mặt bằng 2D:</span>
+          {layouts.map((fl) => (
+            <button
+              key={fl.floor}
+              onClick={() => onSelectFloor(fl.floor)}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                activeFloorNum === fl.floor
+                  ? 'bg-stone-900 text-white shadow-xs'
+                  : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+              }`}
+            >
+              Tầng {fl.floor} ({fl.totalAreaM2}m²)
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-1.5 relative">
+          {onApplyRoomAction && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowAddMenu((v) => !v)}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Thêm phòng T{activeFloorNum}
+              </button>
+              {showAddMenu && (
+                <div className="absolute right-0 top-9 z-30 w-52 bg-white rounded-xl border border-stone-200 shadow-xl p-1.5 space-y-0.5">
+                  {(
+                    [
+                      ['bedroom', 'Phòng ngủ mới'],
+                      ['study', 'Phòng đọc sách / Làm việc'],
+                      ['gym', 'Phòng Gym / Tập thể dục'],
+                      ['altar', 'Phòng thờ'],
+                      ['bathroom', 'Nhà vệ sinh (WC)'],
+                      ['storage', 'Phòng kho'],
+                    ] as Array<[RoomType, string]>
+                  ).map(([rt, lbl]) => (
+                    <button
+                      key={rt}
+                      type="button"
+                      onClick={() => {
+                        onApplyRoomAction({ action: 'add', floor: activeFloorNum, type: rt, label: lbl });
+                        setShowAddMenu(false);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-amber-50 hover:text-amber-900 cursor-pointer"
+                    >
+                      + {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+          {onApplyRoomAction && floorLayout.rooms.length > 1 && (
+            <div className="hidden sm:flex items-center gap-1">
+              {floorLayout.rooms.slice(-1).map((lastRm) => (
+                <button
+                  key={lastRm.id}
+                  type="button"
+                  title={`Xóa "${lastRm.label}" khỏi Tầng ${activeFloorNum}`}
+                  onClick={() =>
+                    onApplyRoomAction({ action: 'remove', floor: activeFloorNum, labelMatch: lastRm.label })
+                  }
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[11px] font-semibold cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Bớt phòng
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Per-Floor Wall Overhang (Văng tầng) & Room Partition Adjuster Bar */}
+      {onUpdateFloorOverride && (
+        <div className="px-4 py-2 bg-amber-50/70 border-b border-amber-200/70 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
+          <span className="font-bold text-amber-900">Chỉnh tường Tầng {activeFloorNum}:</span>
+          {(
+            [
+              ['frontDelta', 'Mặt trước', -3.5, 2.5],
+              ['backDelta', 'Mặt sau', -3.0, 2.0],
+              ['leftDelta', 'Bên trái', -2.0, 2.0],
+              ['rightDelta', 'Bên phải', -2.0, 2.0],
+              ['splitShift', 'Vách phòng', -2.0, 2.0],
+            ] as Array<[keyof FloorWallOverride, string, number, number]>
+          ).map(([key, label, min, max]) => {
+            const val = activeOv[key] ?? 0;
+            return (
+              <label key={key} className="flex items-center gap-1.5 text-stone-700">
+                <span className="font-medium">{label}</span>
+                <input
+                  type="range"
+                  min={min}
+                  max={max}
+                  step={0.2}
+                  value={val}
+                  onChange={(e) =>
+                    onUpdateFloorOverride(activeFloorNum, { [key]: parseFloat(e.target.value) })
+                  }
+                  className="w-16 accent-amber-600 cursor-pointer"
+                />
+                <span
+                  className={`font-mono font-bold w-10 text-right ${
+                    val > 0 ? 'text-emerald-700' : val < 0 ? 'text-sky-700' : 'text-stone-400'
+                  }`}
+                >
+                  {val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1)}m
+                </span>
+              </label>
+            );
+          })}
+          <button
+            type="button"
+            title="Đặt lại tường tầng này về mặc định"
+            onClick={() =>
+              onUpdateFloorOverride(activeFloorNum, {
+                frontDelta: 0,
+                backDelta: 0,
+                leftDelta: 0,
+                rightDelta: 0,
+                splitShift: 0,
+              })
+            }
+            className="ml-auto flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" /> Reset T{activeFloorNum}
+          </button>
+        </div>
+      )}
+
+      {/* Responsive SVG Canvas */}
+      <div className="flex-1 overflow-auto flex items-center justify-center p-3">
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${svgW} ${svgH}`}
+          onPointerMove={handleSvgPointerMove}
+          onPointerUp={handleSvgPointerUp}
+          onPointerLeave={handleSvgPointerUp}
+          className="max-w-full max-h-full w-auto h-auto drop-shadow-xs touch-none"
+          style={{ minHeight: '340px' }}
+        >
+          <defs>
+            <pattern id="cad-grid" width={pxPerM} height={pxPerM} patternUnits="userSpaceOnUse">
+              <path d={`M ${pxPerM} 0 L 0 0 0 ${pxPerM}`} fill="none" stroke="#E7E5E0" strokeWidth="0.8" />
+            </pattern>
+          </defs>
+
+          {/* Subtle CAD grid */}
+          <rect width={svgW} height={svgH} fill="#FCFBF8" />
+          <rect x={toX(-W / 2)} y={toY(-D / 2)} width={toS(W)} height={toS(D)} fill="url(#cad-grid)" />
+
+          {/* Land Plot Boundary (Custom Polygon if irregular, or dashed rectangle) */}
+          {customPoly ? (
+            <g>
+              <polygon
+                points={customPoly.map((p) => `${toX(p.x)},${toY(p.z)}`).join(' ')}
+                fill="rgba(245, 158, 11, 0.08)"
+                stroke="#D97706"
+                strokeWidth={2.2}
+                strokeDasharray="7 4"
+              />
+              {customPoly.map((a, idx) => {
+                const b = customPoly[(idx + 1) % customPoly.length];
+                const mx = toX((a.x + b.x) / 2);
+                const my = toY((a.z + b.z) / 2);
+                return (
+                  <text
+                    key={`poly-len-${idx}`}
+                    x={mx}
+                    y={my - 5}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fontWeight="700"
+                    fill="#B45309"
+                  >
+                    {edgeLength(a, b)}m
+                  </text>
+                );
+              })}
+              <text
+                x={toX(0)}
+                y={padTop - 8}
+                textAnchor="middle"
+                fontSize="10"
+                fontWeight="700"
+                fill="#B45309"
+              >
+                (Đất đa giác: {computePolygonArea(customPoly)} m²)
+              </text>
+            </g>
+          ) : (
+            <rect
+              x={toX(-W / 2)}
+              y={toY(-D / 2)}
+              width={toS(W)}
+              height={toS(D)}
+              fill="none"
+              stroke="#A8A29E"
+              strokeWidth={1.5}
+              strokeDasharray="6 4"
+            />
+          )}
+
+          {/* Front Yard / Setback (Floor 1) */}
+          {activeFloorNum === 1 && (
+            <g>
+              <rect
+                x={toX(-W / 2)}
+                y={toY(houseFrontZ)}
+                width={toS(W)}
+                height={toS(D / 2 - houseFrontZ)}
+                fill="#EFECE6"
+                opacity={0.75}
+              />
+              <text
+                x={toX(0)}
+                y={toY(houseFrontZ + (D / 2 - houseFrontZ) / 2) + 4}
+                textAnchor="middle"
+                fontSize="11"
+                fontWeight="600"
+                fill="#78716C"
+              >
+                Sân trước ({setback}m)
+              </text>
+
+              {/* Garage & Car top-down CAD symbol */}
+              {(config.hasGarage || config.hasCar) && (
+                <g>
+                  <rect
+                    x={toX((W >= 6 ? -W * 0.22 : 0) - 1.15)}
+                    y={toY(houseFrontZ + 0.4)}
+                    width={toS(2.3)}
+                    height={toS(Math.min(setback - 0.7, 4.1))}
+                    rx={6}
+                    fill="rgba(255,255,255,0.75)"
+                    stroke="#64748B"
+                    strokeWidth={1.3}
+                    strokeDasharray="4 3"
+                  />
+                  {config.hasCar && (
+                    <g>
+                      <rect
+                        x={toX((W >= 6 ? -W * 0.22 : 0) - 0.85)}
+                        y={toY(houseFrontZ + 0.65)}
+                        width={toS(1.7)}
+                        height={toS(Math.min(setback - 1.1, 3.5))}
+                        rx={8}
+                        fill="#FFFFFF"
+                        stroke="#334155"
+                        strokeWidth={1.5}
+                      />
+                      <text
+                        x={toX(W >= 6 ? -W * 0.22 : 0)}
+                        y={toY(houseFrontZ + 0.65 + Math.min(setback - 1.1, 3.5) / 2) + 4}
+                        textAnchor="middle"
+                        fontSize="10"
+                        fontWeight="700"
+                        fill="#334155"
+                      >
+                        Ô TÔ
+                      </text>
+                    </g>
+                  )}
+                </g>
+              )}
+
+              {/* Mini Pool */}
+              {config.hasPool && (
+                <g>
+                  <rect
+                    x={toX((config.hasCar || config.hasGarage ? W * 0.25 : 0) - Math.min(1.1, W * 0.16))}
+                    y={toY(houseFrontZ + 0.5)}
+                    width={toS(Math.min(2.2, W * 0.32))}
+                    height={toS(Math.min(setback - 0.9, 3.0))}
+                    rx={5}
+                    fill="#BAE6FD"
+                    stroke="#0284C7"
+                    strokeWidth={1.4}
+                  />
+                  <text
+                    x={toX(config.hasCar || config.hasGarage ? W * 0.25 : 0)}
+                    y={toY(houseFrontZ + 0.5 + Math.min(setback - 0.9, 3.0) / 2) + 4}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fontWeight="700"
+                    fill="#0369A1"
+                  >
+                    HỒ BƠI
+                  </text>
+                </g>
+              )}
+
+              {/* Street strip */}
+              <rect x={toX(-W / 2) - 24} y={toY(D / 2) + 8} width={toS(W) + 48} height={22} fill="#E7E5E4" rx={4} />
+              <text x={toX(0)} y={toY(D / 2) + 23} textAnchor="middle" fontSize="10" fontWeight="600" fill="#57534E">
+                MẶT ĐƯỜNG PHÍA TRƯỚC
+              </text>
+            </g>
+          )}
+
+          {/* ================= CENTRAL CORRIDOR (HÀNH LANG CHUNG) ================= */}
+          {floorLayout.corridor && (
+            <g pointerEvents="none">
+              <rect
+                x={toX(floorLayout.corridor.cx - floorLayout.corridor.width / 2)}
+                y={toY(floorLayout.corridor.cz - floorLayout.corridor.depth / 2)}
+                width={toS(floorLayout.corridor.width)}
+                height={toS(floorLayout.corridor.depth)}
+                fill="#F3EFE6"
+                stroke="#D6D3D1"
+                strokeWidth={1}
+                strokeDasharray="4 3"
+              />
+              <text
+                x={toX(floorLayout.corridor.cx)}
+                y={toY(floorLayout.corridor.cz) + 4}
+                textAnchor="middle"
+                fontSize="10"
+                fontWeight="700"
+                fill="#78716C"
+              >
+                HÀNH LANG CHUNG (Rộng {floorLayout.corridor.depth}m — Nối cầu thang đến mọi phòng)
+              </text>
+            </g>
+          )}
+
+          {/* ================= L-SHAPE WING (NHÀ CHỮ L) ================= */}
+          {config.houseShape === 'l-shape' && (
+            <g pointerEvents="none">
+              <rect
+                x={toX(floorLayout.bounds.minX)}
+                y={toY(houseFrontZ)}
+                width={toS(Math.min(W * 0.45, 4.4))}
+                height={toS(Math.min(Math.max(1.8, setback - 0.85), 3.3))}
+                fill="#FAF8F5"
+                stroke="#1C1917"
+                strokeWidth={2.4}
+              />
+              <text
+                x={toX(floorLayout.bounds.minX + Math.min(W * 0.45, 4.4) / 2)}
+                y={toY(houseFrontZ + Math.min(Math.max(1.8, setback - 0.85), 3.3) / 2) + 4}
+                textAnchor="middle"
+                fontSize="10"
+                fontWeight="700"
+                fill="#44403C"
+              >
+                Cánh chữ L
+              </text>
+            </g>
+          )}
+
+          {/* ================= ROOMS ================= */}
+          {floorLayout.rooms.map((room) => {
+            const rx = toX(room.cx - room.width / 2);
+            const ry = toY(room.cz - room.depth / 2);
+            const rw = toS(room.width);
+            const rd = toS(room.depth);
+            const isHovered = hoveredRoomId === room.id;
+
+            return (
+              <g
+                key={room.id}
+                onMouseEnter={() => setHoveredRoomId(room.id)}
+                onMouseLeave={() => setHoveredRoomId(null)}
+                onClick={() => onEnterRoom?.(room.id)}
+                className="cursor-pointer"
+              >
+                <rect
+                  x={rx}
+                  y={ry}
+                  width={rw}
+                  height={rd}
+                  fill={isHovered ? '#FEF3C7' : ROOM_FILLS[room.type]}
+                  stroke="#57534E"
+                  strokeWidth={1.6}
+                  className="transition-colors"
+                />
+
+                {/* CAD Furniture */}
+                {renderFurniture(room)}
+
+                {/* Architectural Door Swing Arc */}
+                {room.type !== 'living' && (
+                  <path
+                    d={`M ${rx + rw - 24} ${ry + rd} A 22 22 0 0 1 ${rx + rw - 2} ${ry + rd - 22}`}
+                    fill="none"
+                    stroke="#D97706"
+                    strokeWidth={1.2}
+                    strokeDasharray="3 2"
+                  />
+                )}
+
+                {/* Crisp Room Name + Metric Dimensions */}
+                <g pointerEvents="none">
+                  <rect
+                    x={rx + rw / 2 - Math.min(rw * 0.46, 68)}
+                    y={ry + rd / 2 - 20}
+                    width={Math.min(rw * 0.92, 136)}
+                    height={38}
+                    rx={6}
+                    fill={isHovered ? '#1C1917' : 'rgba(255,255,255,0.92)'}
+                    stroke={isHovered ? '#F59E0B' : '#D6D3D1'}
+                    strokeWidth={1}
+                  />
+                  <text
+                    x={rx + rw / 2}
+                    y={ry + rd / 2 - 4}
+                    textAnchor="middle"
+                    fontSize="10.5"
+                    fontWeight="700"
+                    fill={isHovered ? '#FFFFFF' : '#1C1917'}
+                  >
+                    {room.label.replace(' (Master)', '')}
+                  </text>
+                  <text
+                    x={rx + rw / 2}
+                    y={ry + rd / 2 + 11}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fontWeight="600"
+                    fill={isHovered ? '#FCD34D' : '#B45309'}
+                  >
+                    {room.width}×{room.depth}m • {room.areaM2}m²
+                  </text>
+                </g>
+              </g>
+            );
+          })}
+
+          {/* ================= U-SHAPED 2-FLIGHT STAIRCASE INSIDE DEDICATED STAIRWELL ================= */}
+          {config.floors > 1 && floorLayout.stairwell && (() => {
+            const sw = floorLayout.stairwell;
+            const sx = toX(sw.cx - sw.width / 2);
+            const sy = toY(sw.cz - sw.depth / 2);
+            const sW = toS(sw.width);
+            const sD = toS(sw.depth);
+            return (
+              <g pointerEvents="none">
+                <rect x={sx} y={sy} width={sW} height={sD} fill="#FEF3C7" stroke="#92400E" strokeWidth={1.6} rx={3} />
+                {/* Mid-landing divider */}
+                <line x1={sx} y1={sy + sD * 0.3} x2={sx + sW} y2={sy + sD * 0.3} stroke="#92400E" strokeWidth={1.2} />
+                {/* Center handrail gap between 2 flights */}
+                <line x1={sx + sW / 2} y1={sy + sD * 0.3} x2={sx + sW / 2} y2={sy + sD} stroke="#78350F" strokeWidth={2} />
+                {/* Steps on both flights */}
+                {Array.from({ length: 6 }, (_, i) => {
+                  const stepY = sy + sD * 0.3 + ((i + 1) * (sD * 0.7)) / 7;
+                  return (
+                    <line key={i} x1={sx + 2} y1={stepY} x2={sx + sW - 2} y2={stepY} stroke="#B45309" strokeWidth={0.85} />
+                  );
+                })}
+                <text x={sx + sW / 2} y={sy + sD * 0.19} textAnchor="middle" fontSize="8" fontWeight="700" fill="#78350F">
+                  CHIẾU NGHỈ
+                </text>
+                <text x={sx + sW * 0.25} y={sy + sD * 0.68} textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#78350F">
+                  LÊN ↑
+                </text>
+                <text x={sx + sW * 0.75} y={sy + sD * 0.68} textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#78350F">
+                  ↓ T{activeFloorNum + 1}
+                </text>
+              </g>
+            );
+          })()}
+
+          {/* Reference dashed footprint of Floor 1 when viewing Upper Floors so overhangs/setbacks are crystal clear! */}
+          {activeFloorNum > 1 && (
+            <rect
+              x={toX(floor1Bounds.minX)}
+              y={toY(floor1Bounds.minZ)}
+              width={toS(floor1Bounds.width)}
+              height={toS(floor1Bounds.depth)}
+              fill="none"
+              stroke="#94A3B8"
+              strokeWidth={1.8}
+              strokeDasharray="6 4"
+              pointerEvents="none"
+            />
+          )}
+
+          {/* Thick Outer Structural Walls of Active Floor + DIRECT DRAG HANDLES ON ALL 4 SIDES! */}
+          <rect
+            x={toX(floorLayout.bounds.minX)}
+            y={toY(floorLayout.bounds.minZ)}
+            width={toS(floorLayout.bounds.width)}
+            height={toS(floorLayout.bounds.depth)}
+            fill="none"
+            stroke="#1C1917"
+            strokeWidth={5}
+            pointerEvents="none"
+          />
+
+          {/* Interactive Draggable Outer Walls (Front, Back, Left, Right) */}
+          {onUpdateFloorOverride && (
+            <g>
+              <line
+                x1={toX(floorLayout.bounds.minX)}
+                y1={toY(floorLayout.bounds.maxZ)}
+                x2={toX(floorLayout.bounds.maxX)}
+                y2={toY(floorLayout.bounds.maxZ)}
+                stroke={draggingWall?.side === 'frontDelta' ? '#F59E0B' : 'transparent'}
+                strokeWidth={14}
+                className="cursor-ns-resize hover:stroke-amber-500/45"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  (e.target as Element).setPointerCapture?.(e.pointerId);
+                  setDraggingWall({
+                    side: 'frontDelta',
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    startVal: activeOv.frontDelta,
+                  });
+                }}
+              />
+              <line
+                x1={toX(floorLayout.bounds.minX)}
+                y1={toY(floorLayout.bounds.minZ)}
+                x2={toX(floorLayout.bounds.maxX)}
+                y2={toY(floorLayout.bounds.minZ)}
+                stroke={draggingWall?.side === 'backDelta' ? '#F59E0B' : 'transparent'}
+                strokeWidth={14}
+                className="cursor-ns-resize hover:stroke-amber-500/45"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  (e.target as Element).setPointerCapture?.(e.pointerId);
+                  setDraggingWall({
+                    side: 'backDelta',
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    startVal: activeOv.backDelta,
+                  });
+                }}
+              />
+              <line
+                x1={toX(floorLayout.bounds.minX)}
+                y1={toY(floorLayout.bounds.minZ)}
+                x2={toX(floorLayout.bounds.minX)}
+                y2={toY(floorLayout.bounds.maxZ)}
+                stroke={draggingWall?.side === 'leftDelta' ? '#F59E0B' : 'transparent'}
+                strokeWidth={14}
+                className="cursor-ew-resize hover:stroke-amber-500/45"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  (e.target as Element).setPointerCapture?.(e.pointerId);
+                  setDraggingWall({
+                    side: 'leftDelta',
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    startVal: activeOv.leftDelta,
+                  });
+                }}
+              />
+              <line
+                x1={toX(floorLayout.bounds.maxX)}
+                y1={toY(floorLayout.bounds.minZ)}
+                x2={toX(floorLayout.bounds.maxX)}
+                y2={toY(floorLayout.bounds.maxZ)}
+                stroke={draggingWall?.side === 'rightDelta' ? '#F59E0B' : 'transparent'}
+                strokeWidth={14}
+                className="cursor-ew-resize hover:stroke-amber-500/45"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  (e.target as Element).setPointerCapture?.(e.pointerId);
+                  setDraggingWall({
+                    side: 'rightDelta',
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    startVal: activeOv.rightDelta,
+                  });
+                }}
+              />
+            </g>
+          )}
+
+          {/* Interactive Interior Partition Walls: Drag to Resize Rooms OR Click "×" to Delete/Restore Wall! */}
+          {floorLayout.rooms.map((room, rIdx) => {
+            const wallZ = room.cz - room.depth / 2;
+            if (wallZ <= floorLayout.bounds.minZ + 0.45 || room.type === 'bathroom') return null;
+            const wallId = `wall-${room.id}`;
+            const isRemoved = removedWallSet.has(wallId);
+            const x1 = toX(room.cx - room.width / 2);
+            const x2 = toX(room.cx + room.width / 2);
+            const wy = toY(wallZ);
+            const midX = (x1 + x2) / 2;
+
+            return (
+              <g key={wallId}>
+                {isRemoved ? (
+                  <line x1={x1} y1={wy} x2={x2} y2={wy} stroke="#94A3B8" strokeWidth={2} strokeDasharray="4 4" />
+                ) : (
+                  <line
+                    x1={x1}
+                    y1={wy}
+                    x2={x2}
+                    y2={wy}
+                    stroke={draggingWall?.side === 'splitShift' ? '#F59E0B' : '#44403C'}
+                    strokeWidth={3.5}
+                  />
+                )}
+
+                {onUpdateFloorOverride && rIdx === 0 && (
+                  <line
+                    x1={x1}
+                    y1={wy}
+                    x2={x2}
+                    y2={wy}
+                    stroke="transparent"
+                    strokeWidth={14}
+                    className="cursor-ns-resize hover:stroke-amber-500/40"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      (e.target as Element).setPointerCapture?.(e.pointerId);
+                      setDraggingWall({
+                        side: 'splitShift',
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        startVal: activeOv.splitShift || 0,
+                      });
+                    }}
+                  />
+                )}
+
+                {onToggleRemoveWall && (
+                  <g
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleRemoveWall(wallId);
+                    }}
+                    className="cursor-pointer"
+                  >
+                    <circle
+                      cx={midX}
+                      cy={wy}
+                      r={9}
+                      fill={isRemoved ? '#10B981' : '#EF4444'}
+                      stroke="#FFFFFF"
+                      strokeWidth={1.8}
+                    />
+                    <text
+                      x={midX}
+                      y={wy + 3.5}
+                      textAnchor="middle"
+                      fontSize="11"
+                      fontWeight="800"
+                      fill="#FFFFFF"
+                      pointerEvents="none"
+                    >
+                      {isRemoved ? '+' : '×'}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* ================= ARCHITECTURAL DIMENSION LINES ================= */}
+          {/* Top Width Dimension */}
+          <g stroke="#44403C" strokeWidth={1.1} fill="#1C1917">
+            <line x1={toX(-W / 2)} y1={padTop - 22} x2={toX(W / 2)} y2={padTop - 22} />
+            <line x1={toX(-W / 2)} y1={padTop - 28} x2={toX(-W / 2)} y2={padTop - 16} />
+            <line x1={toX(W / 2)} y1={padTop - 28} x2={toX(W / 2)} y2={padTop - 16} />
+            <text x={toX(0)} y={padTop - 28} textAnchor="middle" fontSize="11.5" fontWeight="700" stroke="none">
+              Mặt tiền: {W} m
+            </text>
+          </g>
+
+          {/* Left Total Land Depth Dimension */}
+          <g stroke="#44403C" strokeWidth={1.1} fill="#1C1917">
+            <line x1={padX - 24} y1={toY(-D / 2)} x2={padX - 24} y2={toY(D / 2)} />
+            <line x1={padX - 30} y1={toY(-D / 2)} x2={padX - 18} y2={toY(-D / 2)} />
+            <line x1={padX - 30} y1={toY(D / 2)} x2={padX - 18} y2={toY(D / 2)} />
+            <text
+              x={padX - 34}
+              y={toY(0)}
+              textAnchor="middle"
+              fontSize="11"
+              fontWeight="700"
+              stroke="none"
+              transform={`rotate(-90 ${padX - 34} ${toY(0)})`}
+            >
+              Chiều sâu đất: {D} m
+            </text>
+          </g>
+
+          {/* Right House Build Depth Dimension */}
+          <g stroke="#B45309" strokeWidth={1.1} fill="#B45309">
+            <line x1={toX(W / 2) + 22} y1={toY(houseBackZ)} x2={toX(W / 2) + 22} y2={toY(houseFrontZ)} />
+            <line x1={toX(W / 2) + 16} y1={toY(houseBackZ)} x2={toX(W / 2) + 28} y2={toY(houseBackZ)} />
+            <line x1={toX(W / 2) + 16} y1={toY(houseFrontZ)} x2={toX(W / 2) + 28} y2={toY(houseFrontZ)} />
+            <text
+              x={toX(W / 2) + 36}
+              y={toY(houseCenterZ)}
+              textAnchor="middle"
+              fontSize="10.5"
+              fontWeight="700"
+              stroke="none"
+              transform={`rotate(90 ${toX(W / 2) + 36} ${toY(houseCenterZ)})`}
+            >
+              Khối nhà: {houseD.toFixed(1)} m
+            </text>
+          </g>
+        </svg>
+      </div>
+    </div>
+  );
+};

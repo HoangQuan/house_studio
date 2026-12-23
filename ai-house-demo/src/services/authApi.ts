@@ -1,0 +1,309 @@
+const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').trim().replace(/\/$/, '');
+const TOKEN_KEY = 'ai-house-demo:access-token';
+const USER_KEY = 'ai-house-demo:current-user';
+
+export type UserRole = 'ADMIN' | 'COMPANY_ADMIN' | 'USER';
+
+export interface AuthUser {
+  id: string;
+  role: UserRole;
+  full_name: string;
+  username?: string | null;
+  email: string;
+  phone_number?: string | null;
+  company_name?: string | null;
+  plan: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AdminStats {
+  total_users: number;
+  total_templates: number;
+  total_catalog_assets: number;
+  total_designs: number;
+  total_ai_calls: number;
+  failed_ai_calls: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+}
+
+export interface AdminTemplateItem {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  tag: string;
+  summary: string;
+  specs_label: string;
+  main_hex: string;
+  accent_hex: string;
+  roof_hex: string;
+  sample_prompt: string;
+  preset_json: Record<string, unknown>;
+  thumbnail_url?: string | null;
+  sort_order: number;
+  is_active: boolean;
+  updated_at: string;
+}
+
+export interface AdminCatalogItem {
+  id: string;
+  slug: string;
+  asset_type: string;
+  category: string;
+  kind: string;
+  name: string;
+  description: string;
+  icon: string;
+  thumbnail_url: string;
+  default_color?: string | null;
+  metadata_json: Record<string, unknown>;
+  sort_order: number;
+  is_active: boolean;
+  updated_at: string;
+}
+
+export interface PricingMaterialItem {
+  id: string;
+  code: string;
+  name: string;
+  category: 'paint' | 'construction' | 'finishing' | 'addon' | string;
+  unit: string;
+  unit_price: number;
+  coverage_rate?: number | null;
+  description: string;
+  sort_order: number;
+  is_active: boolean;
+  updated_at: string;
+}
+
+export interface AdminAILogItem {
+  id: string;
+  user_id?: string | null;
+  guest_session_id?: string | null;
+  design_id?: string | null;
+  stage: string;
+  provider: string;
+  used_model?: string | null;
+  node_base_url?: string | null;
+  prompt_text: string;
+  response_text?: string | null;
+  response_json?: Record<string, unknown> | null;
+  input_token?: number | null;
+  output_token?: number | null;
+  latency_ms?: number | null;
+  status: string;
+  http_status?: number | null;
+  error_detail?: string | null;
+  created_at: string;
+}
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function getStoredUser(): AuthUser | null {
+  try {
+    const raw = localStorage.getItem(USER_KEY);
+    return raw ? (JSON.parse(raw) as AuthUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAuthSession(token: string, user: AuthUser): void {
+  try {
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearAuthSession(): void {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init.headers as Record<string, string>) || {}),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.detail || `Lỗi máy chủ (HTTP ${res.status})`);
+  }
+  return data as T;
+}
+
+export async function loginApi(identifier: string, password: string): Promise<{ access_token: string; user: AuthUser }> {
+  const res = await apiFetch<{ access_token: string; user: AuthUser }>('/api/v1/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ identifier, password }),
+  });
+  saveAuthSession(res.access_token, res.user);
+  return res;
+}
+
+export async function registerApi(payload: {
+  full_name: string;
+  email: string;
+  password: string;
+  phone_number?: string;
+}): Promise<{ access_token: string; user: AuthUser }> {
+  const res = await apiFetch<{ access_token: string; user: AuthUser }>('/api/v1/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  saveAuthSession(res.access_token, res.user);
+  return res;
+}
+
+export async function fetchAuthConfigApi(): Promise<{ google_client_id: string }> {
+  try {
+    return await apiFetch<{ google_client_id: string }>('/api/v1/auth/config');
+  } catch {
+    return { google_client_id: '' };
+  }
+}
+
+export async function googleAuthApi(idToken: string): Promise<{ access_token: string; user: AuthUser }> {
+  const res = await apiFetch<{ access_token: string; user: AuthUser }>('/api/v1/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ id_token: idToken }),
+  });
+  saveAuthSession(res.access_token, res.user);
+  return res;
+}
+
+export async function fetchMeApi(): Promise<AuthUser | null> {
+  if (!getStoredToken()) return null;
+  try {
+    const user = await apiFetch<AuthUser>('/api/v1/auth/me');
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+    return user;
+  } catch {
+    clearAuthSession();
+    return null;
+  }
+}
+
+// ==================== ADMIN API ====================
+export const adminGetStats = () => apiFetch<AdminStats>('/api/v1/admin/stats');
+
+export const adminListTemplates = (q = '') =>
+  apiFetch<AdminTemplateItem[]>(`/api/v1/admin/templates${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+
+export const adminCreateTemplate = (payload: Partial<AdminTemplateItem>) =>
+  apiFetch<AdminTemplateItem>('/api/v1/admin/templates', { method: 'POST', body: JSON.stringify(payload) });
+
+export const adminUpdateTemplate = (id: string, payload: Partial<AdminTemplateItem>) =>
+  apiFetch<AdminTemplateItem>(`/api/v1/admin/templates/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+
+export const adminDeleteTemplate = (id: string) =>
+  apiFetch<{ ok: boolean }>(`/api/v1/admin/templates/${id}`, { method: 'DELETE' });
+
+export const adminListCatalog = (assetType = 'all', q = '') => {
+  const params = new URLSearchParams();
+  if (assetType && assetType !== 'all') params.set('asset_type', assetType);
+  if (q) params.set('q', q);
+  const qs = params.toString();
+  return apiFetch<AdminCatalogItem[]>(`/api/v1/admin/catalog${qs ? `?${qs}` : ''}`);
+};
+
+export const adminCreateCatalogAsset = (payload: Partial<AdminCatalogItem>) =>
+  apiFetch<AdminCatalogItem>('/api/v1/admin/catalog', { method: 'POST', body: JSON.stringify(payload) });
+
+export const adminUpdateCatalogAsset = (id: string, payload: Partial<AdminCatalogItem>) =>
+  apiFetch<AdminCatalogItem>(`/api/v1/admin/catalog/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+
+export const adminDeleteCatalogAsset = (id: string) =>
+  apiFetch<{ ok: boolean }>(`/api/v1/admin/catalog/${id}`, { method: 'DELETE' });
+
+export const adminListUsers = (role = 'all', q = '') => {
+  const params = new URLSearchParams();
+  if (role && role !== 'all') params.set('role', role);
+  if (q) params.set('q', q);
+  const qs = params.toString();
+  return apiFetch<AuthUser[]>(`/api/v1/admin/users${qs ? `?${qs}` : ''}`);
+};
+
+export const adminCreateUser = (payload: {
+  full_name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  company_name?: string;
+  plan?: string;
+}) => apiFetch<AuthUser>('/api/v1/admin/users', { method: 'POST', body: JSON.stringify(payload) });
+
+export const adminUpdateUser = (
+  id: string,
+  payload: Partial<Pick<AuthUser, 'full_name' | 'role' | 'company_name' | 'plan' | 'is_active'>>
+) => apiFetch<AuthUser>(`/api/v1/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+
+export const adminListLogs = (stage = 'all', status = 'all') => {
+  const params = new URLSearchParams();
+  if (stage && stage !== 'all') params.set('stage', stage);
+  if (status && status !== 'all') params.set('status', status);
+  const qs = params.toString();
+  return apiFetch<AdminAILogItem[]>(`/api/v1/admin/logs${qs ? `?${qs}` : ''}`);
+};
+
+export const adminListPricingMaterials = (category = 'all', q = '') => {
+  const params = new URLSearchParams();
+  if (category && category !== 'all') params.set('category', category);
+  if (q) params.set('q', q);
+  const qs = params.toString();
+  return apiFetch<PricingMaterialItem[]>(`/api/v1/admin/pricing${qs ? `?${qs}` : ''}`);
+};
+
+export const adminCreatePricingMaterial = (payload: Partial<PricingMaterialItem>) =>
+  apiFetch<PricingMaterialItem>('/api/v1/admin/pricing', { method: 'POST', body: JSON.stringify(payload) });
+
+export const adminUpdatePricingMaterial = (id: string, payload: Partial<PricingMaterialItem>) =>
+  apiFetch<PricingMaterialItem>(`/api/v1/admin/pricing/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+
+export const adminDeletePricingMaterial = (id: string) =>
+  apiFetch<{ ok: boolean }>(`/api/v1/admin/pricing/${id}`, { method: 'DELETE' });
+
+export async function adminUploadImage(
+  file: File,
+  folder: 'templates' | 'catalog' | 'general' = 'general'
+): Promise<{ url: string; filename: string; size: number }> {
+  const token = getStoredToken();
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('folder', folder);
+
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}/api/v1/admin/upload-image`, {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.detail || `Upload ảnh thất bại (HTTP ${res.status})`);
+  }
+  return data as { url: string; filename: string; size: number };
+}

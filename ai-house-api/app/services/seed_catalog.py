@@ -1,0 +1,322 @@
+"""
+Full Architectural Catalog Seeder:
+Lưu toàn bộ đồ vật nội thất, cầu thang, tranh treo tường, thang máy, cửa, rèm, giấy dán tường, đá hoa, trần, mái & mặt tiền
+vào PostgreSQL (`catalog_assets`) kèm ảnh minh họa (`/static/previews/catalog/<slug>.svg`).
+"""
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List
+
+from app.services.preview_generator import generate_all_preview_svgs
+from app.services.seed_templates import DEFAULT_TEMPLATES, seed_default_templates
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+
+def _asset(
+    slug: str,
+    asset_type: str,
+    category: str,
+    kind: str,
+    name: str,
+    description: str,
+    icon: str,
+    default_color: str,
+    sort_order: int,
+    metadata: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    return {
+        "slug": slug,
+        "asset_type": asset_type,
+        "category": category,
+        "kind": kind,
+        "name": name,
+        "description": description,
+        "icon": icon,
+        "thumbnail_url": f"/static/previews/catalog/{slug}.svg",
+        "default_color": default_color,
+        "metadata_json": metadata or {},
+        "sort_order": sort_order,
+    }
+
+
+DEFAULT_CATALOG_ASSETS: List[Dict[str, Any]] = [
+    # ==================== 1. CẦU THANG (5 loại) ====================
+    _asset("stair-concrete", "staircase", "structure", "concrete", "Cầu thang Bê tông đúc sẵn", "Bản thang bê tông nguyên khối ép sát tường, mặt bậc đá Granite", "🪜", "#D6D1C7", 1),
+    _asset("stair-wood", "staircase", "structure", "wood", "Cầu thang Gỗ sồi hiện đại", "Bậc gỗ ấm áp kết hợp lan can kính/gỗ", "🪵", "#A97D52", 2),
+    _asset("stair-stone", "staircase", "structure", "stone", "Cầu thang Đá Marble", "Bậc ốp đá cẩm thạch sang trọng", "🪨", "#DCD8D0", 3),
+    _asset("stair-glass", "staircase", "structure", "glass", "Cầu thang Kính cường lực", "Bậc kính trong suốt lấy sáng giếng trời", "🪟", "#8CC4DE", 4),
+    _asset("stair-steel", "staircase", "structure", "steel", "Cầu thang Xương cá sắt", "Khung thép sơn tĩnh điện hiện đại", "⚙️", "#4B5563", 5),
+
+    # ==================== 2. TRANH TREO TƯỜNG (3 mẫu nghệ thuật) ====================
+    _asset("wall-art-landscape", "wall_art", "living", "wall-art-landscape", "Tranh Sơn Thủy / Phong cảnh", "Tranh treo tường khung gỗ sẫm, cảnh núi non tối giản", "🖼️", "#64748B", 10, {"isWallMounted": True}),
+    _asset("wall-art-botanical", "wall_art", "living", "wall-art-botanical", "Tranh Lá Nhiệt Đới", "Tranh vẽ lá xanh phong cách Tropical tươi mát", "🌿", "#5E8C61", 11, {"isWallMounted": True}),
+    _asset("wall-art-abstract", "wall_art", "living", "wall-art-abstract", "Tranh Trừu Tượng Hiện Đại", "Tranh hình học tông cam đất & xanh than sang trọng", "🎨", "#D97706", 12, {"isWallMounted": True}),
+
+    # ==================== 3. THANG MÁY & KẾT CẤU CỬA / TƯỜNG ====================
+    _asset("item-elevator", "furniture", "structure", "elevator", "Thang máy gia đình", "Lồng thang kính cường lực khung inox, cửa lùa đóng/mở", "🛗", "#CBD5E1", 20, {"hasPower": True}),
+    _asset("item-wall-custom", "furniture", "structure", "wall-custom", "Bức tường ngăn mới", "Dựng thêm tường, kéo dài và đục lối đi tự do", "🧱", "#F3EFE7", 21, {"hasPower": True}),
+    _asset("item-partition-slat", "furniture", "structure", "partition-slat", "Vách lam gỗ CNC", "Vách ngăn trang trí thoáng sáng giữa khách & bếp", "🪵", "#A67C52", 22),
+    _asset("item-partition-glass", "furniture", "structure", "partition-glass", "Vách kính cường lực", "Vách ngăn kính khung nhôm thoáng sáng hiện đại", "🪟", "#2B3038", 22),
+    _asset("item-partition-gypsum", "furniture", "structure", "partition-gypsum", "Vách ngăn thạch cao", "Vách thạch cao phẳng mịn kèm len chân tường", "⬜", "#F5F3EE", 22),
+    _asset("item-partition-brick", "furniture", "structure", "partition-brick", "Vách tường gạch", "Tường gạch xây mộc/gạch thẻ có mạch vữa nổi khối", "🧱", "#B35B3F", 22),
+    _asset("item-door-single", "furniture", "structure", "door-single", "Cửa đi 1 cánh", "Tự bám tường, chọn 4 chất liệu, đóng/mở quay hoặc trượt", "🚪", "#8B6342", 23, {"isDoor": True, "isWallMounted": True}),
+    _asset("item-door-double", "furniture", "structure", "door-double", "Cửa đôi 2 cánh", "Cửa mặt tiền hoặc cửa thông phòng rộng", "🚪", "#374151", 24, {"isDoor": True, "isWallMounted": True}),
+    _asset("item-window-custom", "furniture", "structure", "window-custom", "Cửa sổ kính 2 cánh", "Kéo thả vị trí dọc tường, đóng/mở, đổi màu khung & kính", "🪟", "#64748B", 25, {"isWindow": True, "isWallMounted": True}),
+    _asset("item-curtain-fabric", "furniture", "structure", "curtain-fabric", "Rèm vải 2 lớp", "Tự gắn lên cửa sổ đang chọn, vén mở hoặc kéo kín", "🪟", "#D6CFC3", 26, {"isCurtain": True, "isWallMounted": True}),
+    _asset("item-curtain-blind", "furniture", "structure", "curtain-blind", "Rèm cuốn cầu vồng", "Rèm cuốn gọn hiện đại, kéo lên/xuống", "🪟", "#C4B9A8", 27, {"isCurtain": True, "isWallMounted": True}),
+
+    # ==================== 4. PHÒNG KHÁCH & BẾP ====================
+    _asset("item-sofa-set", "furniture", "living", "sofa-set", "Bộ Sofa & Bàn trà", "Sofa chữ L hiện đại có thể đổi màu bọc vải/da", "🛋️", "#6E7B85", 30),
+    _asset("item-tv-wall", "furniture", "living", "tv-wall", "Smart TV Treo tường", "Tivi 75 inch treo tường gọn gàng, bật/tắt đổi kênh", "📺", "#1E293B", 31, {"hasPower": True}),
+    _asset("item-tv-rolling", "furniture", "living", "tv-rolling", "TV Kệ bánh xe di động", "Tivi gắn giá đẩy di động linh hoạt mọi phòng", "📺", "#334155", 32, {"hasPower": True}),
+    _asset("item-tv-set", "furniture", "living", "tv-set", "TV kèm Kệ tủ gỗ", "Combo Tivi và kệ tủ trang trí phòng khách", "📺", "#8F6B48", 33, {"hasPower": True}),
+    _asset("item-dining-set", "furniture", "living", "dining-set", "Bộ Bàn ăn gia đình", "Bàn ăn 6 ghế đặt sát sàn phòng bếp", "🍽️", "#9C7551", 34),
+    _asset("item-altar-cabinet", "furniture", "living", "altar-cabinet", "Tủ thờ gia tiên", "Án gian gỗ gụ kèm bàn cơm, lư hương đồng & đèn thờ", "🏮", "#6B3E26", 34, {"hasPower": True}),
+    _asset("item-wine-cabinet", "furniture", "living", "wine-cabinet", "Tủ rượu cánh kính LED", "Tủ trưng bày rượu vang gỗ óc chó, cánh kính & đèn LED âm tủ", "🍷", "#4A2E1B", 34, {"hasPower": True}),
+    _asset("item-bookshelf", "furniture", "living", "bookshelf", "Tủ sách gỗ nhiều tầng", "Kệ sách đứng chỉnh được chiều rộng", "📚", "#8F6A47", 35),
+    _asset("item-fridge", "furniture", "living", "fridge", "Tủ lạnh 2 cánh", "Điều chỉnh cỡ từ mini đến Side-by-side", "🧊", "#CBD5E1", 36),
+    _asset("item-ac-unit", "furniture", "living", "ac-unit", "Điều hòa Inverter", "Treo tường, bật/tắt hiển thị 24°C", "❄️", "#F8FAFC", 37, {"hasPower": True}),
+    _asset("item-plant-pot", "furniture", "living", "plant-pot", "Chậu cây cảnh nội thất", "Tạo điểm nhấn xanh mát cho góc phòng", "🪴", "#5A8455", 38),
+
+    # ==================== 5. PHÒNG NGỦ ====================
+    _asset("item-double-bed", "furniture", "bedroom", "double-bed", "Giường đôi Master", "Giường hiện đại kèm tab đầu giường, đổi màu chăn ga", "🛏️", "#A38F78", 40),
+    _asset("item-bunk-bed", "furniture", "bedroom", "bunk-bed", "Giường tầng trẻ em", "Giường 2 tầng gỗ sồi tối ưu diện tích", "🛏️", "#8B6342", 41),
+    _asset("item-wardrobe", "furniture", "bedroom", "wardrobe", "Tủ quần áo gỗ", "Tủ đứng 3 cánh gọn gàng cho phòng ngủ", "🚪", "#B59776", 42),
+    _asset("item-wardrobe-glass", "furniture", "bedroom", "wardrobe-glass", "Tủ áo cánh kính LED", "Tủ quần áo cao cấp cánh kính có đèn LED bên trong", "✨", "#52525B", 43, {"hasPower": True}),
+    _asset("item-vanity-desk", "furniture", "bedroom", "vanity-desk", "Bàn trang điểm gương LED", "Bàn phấn kèm ghế đôn & đèn gương", "🪞", "#E7DDD0", 44, {"hasPower": True}),
+    _asset("item-study-desk", "furniture", "bedroom", "study-desk", "Bàn làm việc / học tập", "Bàn gỗ kèm ghế văn phòng", "💻", "#9E7A56", 45),
+
+    # ==================== 6. NHÀ VỆ SINH ====================
+    _asset("item-toilet", "furniture", "bathroom", "toilet", "Bồn cầu liền khối", "Sứ trắng cao cấp, chỉnh được kích thước", "🚽", "#FFFFFF", 50),
+    _asset("item-sink-vanity", "furniture", "bathroom", "sink-vanity", "Tủ Lavabo & Gương LED", "Bộ chậu rửa mặt kèm tủ gỗ & gương sáng", "🚰", "#B58A5E", 51, {"hasPower": True}),
+    _asset("item-sink-only", "furniture", "bathroom", "sink-only", "Bồn rửa mặt treo tường", "Lavabo sứ nhỏ gọn tối ưu WC hẹp", "🚰", "#F8FAFC", 52),
+    _asset("item-wall-mirror", "furniture", "bathroom", "wall-mirror", "Gương treo tường LED", "Gương tròn/oval có viền LED hắt sáng", "🪞", "#E0F2FE", 53, {"hasPower": True}),
+    _asset("item-shower-head", "furniture", "bathroom", "shower-head", "Vòi hoa sen đứng", "Sen cây inox cao cấp, bật/tắt xả nước", "🚿", "#94A3B8", 54, {"hasPower": True}),
+    _asset("item-shower-glass", "furniture", "bathroom", "shower-glass", "Vách kính phòng tắm", "Cabin tắm kính cường lực ngăn nước", "🚿", "#BAE6FD", 55, {"hasPower": True}),
+    _asset("item-bathtub", "furniture", "bathroom", "bathtub", "Bồn tắm nằm", "Bồn tắm sứ thư giãn, kéo chỉnh kích thước lớn nhỏ", "🛁", "#FFFFFF", 56),
+
+    # ==================== 7. GIẤY DÁN TƯỜNG, ĐÁ HOA & TRẦN NHÀ ====================
+    _asset("wp-vertical-wood", "wallpaper", "finish", "vertical-wood", "Ốp lam gỗ sọc đứng", "Tạo chiều cao & vẻ ấm cúng sang trọng", "🪵", "#C8A680", 60),
+    _asset("wp-botanical", "wallpaper", "finish", "botanical", "Giấy dán lá Nhiệt đới", "Họa tiết thiên nhiên dịu mắt cho phòng khách/ngủ", "🌿", "#DCE5D8", 61),
+    _asset("wp-geometric-gold", "wallpaper", "finish", "geometric-gold", "Giấy dán Hình học Vàng kim", "Đường nét tân cổ điển nhẹ nhàng", "✨", "#EFE7D6", 62),
+    _asset("wp-linen-weave", "wallpaper", "finish", "linen-weave", "Giấy dán Vải Linen kem", "Bề mặt dệt vải mịn tối giản", "🧵", "#EDE7DC", 63),
+    _asset("wp-brick-white", "wallpaper", "finish", "brick-white", "Gạch thẻ trắng Scandinavian", "Phong cách Bắc Âu trẻ trung", "🧱", "#F2F0EC", 64),
+
+    _asset("tile-marble-white", "floor_tile", "finish", "marble-white", "Đá Marble Trắng vân mây", "Sáng rộng & sang trọng cho phòng khách", "⬜", "#F3F2EE", 70),
+    _asset("tile-ceramic-cream", "floor_tile", "finish", "ceramic-cream", "Gạch Ceramic Kem 60×60", "Tông kem ấm dễ phối nội thất", "🟨", "#EFE7D8", 71),
+    _asset("tile-marble-grey", "floor_tile", "finish", "marble-grey", "Đá Marble Xám hiện đại", "Chống bám bẩn, vẻ đẹp tối giản", "⬛", "#CFD3D6", 72),
+    _asset("tile-terrazzo", "floor_tile", "finish", "terrazzo", "Đá mài Terrazzo hạt", "Cá tính hiện đại kiểu quán café/resort", "🪨", "#E3DDD2", 73),
+    _asset("tile-wood-oak", "floor_tile", "finish", "wood-oak", "Sàn gỗ Sồi tự nhiên", "Ấm chân, phù hợp phòng ngủ & sinh hoạt chung", "🪵", "#C49E72", 74),
+
+    _asset("ceil-flat-gypsum", "ceiling", "finish", "flat-gypsum", "Trần thạch cao phẳng", "Gọn gàng, tối ưu chiều cao phòng", "⬜", "#F7F5F0", 80),
+    _asset("ceil-tray-led", "ceiling", "finish", "tray-led", "Trần giật cấp hắt LED", "Ánh sáng hắt khe sang trọng", "💡", "#EFECE4", 81),
+    _asset("ceil-wood-slat", "ceiling", "finish", "wood-slat", "Trần lam gỗ ấm áp", "Phong cách nhiệt đới / Japandi", "🪵", "#B68C5F", 82),
+    _asset("ceil-coffered", "ceiling", "finish", "coffered", "Trần ô phào Tân cổ điển", "Tạo chiều sâu sang trọng cho phòng khách lớn", "🏛️", "#F2ECE1", 83),
+]
+
+
+def seed_default_catalog(db: "Session", overwrite: bool = False) -> int:
+    from app.models.catalog_asset import CatalogAsset
+    inserted_or_updated = 0
+    for item in DEFAULT_CATALOG_ASSETS:
+        existing = db.query(CatalogAsset).filter(CatalogAsset.slug == item["slug"]).first()
+        if not existing:
+            db.add(CatalogAsset(**item))
+            inserted_or_updated += 1
+        elif overwrite:
+            for k, v in item.items():
+                setattr(existing, k, v)
+            inserted_or_updated += 1
+    if inserted_or_updated:
+        db.commit()
+    return inserted_or_updated
+
+
+def seed_default_users(db: "Session") -> int:
+    from app.core.security import get_password_hash
+    from app.models.user import User
+
+    defaults = [
+        ("ADMIN", "Quản trị hệ thống", "admin", "admin@aihomestudio.vn", "Admin@123", "Ngôi Nhà Số", "pro"),
+        ("COMPANY_ADMIN", "Quản trị Công ty", "company_admin", "company@aihomestudio.vn", "Company@123", "Kiến trúc Việt Demo", "pro"),
+        ("USER", "Chủ nhà trải nghiệm", "user", "user@aihomestudio.vn", "User@123", None, "free"),
+    ]
+    inserted = 0
+    for role, full_name, username, email, raw_pw, company_name, plan in defaults:
+        exists = db.query(User).filter(User.email == email).first()
+        if not exists:
+            db.add(
+                User(
+                    role=role,
+                    full_name=full_name,
+                    username=username,
+                    email=email,
+                    password_hash=get_password_hash(raw_pw),
+                    company_name=company_name,
+                    plan=plan,
+                    is_active=True,
+                )
+            )
+            inserted += 1
+    if inserted:
+        db.commit()
+    return inserted
+
+
+DEFAULT_PRICING_MATERIALS: List[Dict[str, Any]] = [
+    {
+        "code": "paint_exterior_m2",
+        "name": "Sơn ngoại thất trọn gói (vật tư + nhân công)",
+        "category": "paint",
+        "unit": "VNĐ/m²",
+        "unit_price": 95000,
+        "coverage_rate": 11.0,
+        "description": "Đơn giá sơn ngoài trời chống thấm/bền màu trung bình tại Việt Nam (1 lót + 2 phủ).",
+        "sort_order": 1,
+    },
+    {
+        "code": "paint_interior_m2",
+        "name": "Sơn nội thất trọn gói (vật tư + nhân công)",
+        "category": "paint",
+        "unit": "VNĐ/m²",
+        "unit_price": 65000,
+        "coverage_rate": 11.0,
+        "description": "Đơn giá sơn tường & trần bên trong nhà (1 lót chống kiềm + 2 phủ mịn/lau chùi).",
+        "sort_order": 2,
+    },
+    {
+        "code": "paint_primer_coverage",
+        "name": "Định mức sơn lót chống kiềm (1 lớp)",
+        "category": "paint",
+        "unit": "m²/lít",
+        "unit_price": 10.0,
+        "coverage_rate": 10.0,
+        "description": "Số m² tường trung bình 1 lít sơn lót phủ được cho 1 lớp.",
+        "sort_order": 3,
+    },
+    {
+        "code": "paint_topcoat_coverage",
+        "name": "Định mức sơn phủ màu (mỗi lớp)",
+        "category": "paint",
+        "unit": "m²/lít",
+        "unit_price": 11.0,
+        "coverage_rate": 11.0,
+        "description": "Số m² tường trung bình 1 lít sơn phủ quét được 1 lớp (hệ thống tự nhân 2 lớp).",
+        "sort_order": 4,
+    },
+    {
+        "code": "build_turnkey_min_m2",
+        "name": "Đơn giá xây dựng trọn gói — Gói Tiêu chuẩn",
+        "category": "construction",
+        "unit": "VNĐ/m²",
+        "unit_price": 6000000,
+        "coverage_rate": None,
+        "description": "Mức đầu tư xây mới chìa khóa trao tay phổ thông tại Việt Nam.",
+        "sort_order": 10,
+    },
+    {
+        "code": "build_turnkey_max_m2",
+        "name": "Đơn giá xây dựng trọn gói — Gói Khá / Cao cấp",
+        "category": "construction",
+        "unit": "VNĐ/m²",
+        "unit_price": 7500000,
+        "coverage_rate": None,
+        "description": "Mức đầu tư vật tư hoàn thiện khá - cao cấp (cửa nhôm kính tốt, thiết bị vệ sinh thương hiệu).",
+        "sort_order": 11,
+    },
+    {
+        "code": "build_foundation_roof_factor",
+        "name": "Hệ số quy đổi diện tích móng + mái",
+        "category": "construction",
+        "unit": "hệ số",
+        "unit_price": 1.15,
+        "coverage_rate": None,
+        "description": "Hệ số nhân thêm vào tổng diện tích sàn để ước tính phần móng và mái.",
+        "sort_order": 12,
+    },
+    {
+        "code": "finish_floor_tile_m2",
+        "name": "Gạch lát sàn & đá Marble hoàn thiện",
+        "category": "finishing",
+        "unit": "VNĐ/m²",
+        "unit_price": 450000,
+        "coverage_rate": None,
+        "description": "Đơn giá tham khảo gạch ốp lát 60×60 / 80×80 hoặc sàn gỗ công nghiệp kèm nhân công.",
+        "sort_order": 20,
+    },
+    {
+        "code": "finish_ceiling_m2",
+        "name": "Trần thạch cao khung chìm & đèn LED",
+        "category": "finishing",
+        "unit": "VNĐ/m²",
+        "unit_price": 240000,
+        "coverage_rate": None,
+        "description": "Đơn giá thi công trần thạch cao phẳng/giật cấp tiêu chuẩn.",
+        "sort_order": 21,
+    },
+    {
+        "code": "addon_elevator",
+        "name": "Hạng mục Thang máy gia đình (vách kính / inox)",
+        "category": "addon",
+        "unit": "VNĐ/bộ",
+        "unit_price": 380000000,
+        "coverage_rate": None,
+        "description": "Chi phí dự kiến lắp đặt thang máy gia đình 350–450kg (tự cộng thêm khi bật thang máy).",
+        "sort_order": 30,
+    },
+    {
+        "code": "addon_solar_panels",
+        "name": "Hệ thống Điện mặt trời áp mái (5–8 kWp)",
+        "category": "addon",
+        "unit": "VNĐ/hệ",
+        "unit_price": 95000000,
+        "coverage_rate": None,
+        "description": "Chi phí dự kiến lắp đặt giàn pin mặt trời hòa lưới trên mái nhà.",
+        "sort_order": 31,
+    },
+    {
+        "code": "addon_pool",
+        "name": "Hạng mục Hồ bơi sân vườn gia đình",
+        "category": "addon",
+        "unit": "VNĐ/hồ",
+        "unit_price": 220000000,
+        "coverage_rate": None,
+        "description": "Chi phí xây dựng & thiết bị lọc cơ bản cho hồ bơi gia đình.",
+        "sort_order": 32,
+    },
+]
+
+
+def seed_default_pricing_materials(db: "Session", overwrite: bool = False) -> int:
+    from app.models.pricing_material import PricingMaterial
+    inserted = 0
+    for item in DEFAULT_PRICING_MATERIALS:
+        existing = db.query(PricingMaterial).filter(PricingMaterial.code == item["code"]).first()
+        if not existing:
+            db.add(PricingMaterial(**item))
+            inserted += 1
+        elif overwrite:
+            for k, v in item.items():
+                setattr(existing, k, v)
+            inserted += 1
+    if inserted:
+        db.commit()
+    return inserted
+
+
+def seed_all_data(db: "Session", static_root: Path, overwrite: bool = False) -> Dict[str, int]:
+    img_counts = generate_all_preview_svgs(static_root, DEFAULT_TEMPLATES, DEFAULT_CATALOG_ASSETS)
+    tpl_count = seed_default_templates(db, overwrite=overwrite)
+    cat_count = seed_default_catalog(db, overwrite=overwrite)
+    user_count = seed_default_users(db)
+    pricing_count = seed_default_pricing_materials(db, overwrite=overwrite)
+    return {
+        "preview_templates": img_counts["templates"],
+        "preview_catalog": img_counts["catalog"],
+        "db_templates_seeded": tpl_count,
+        "db_catalog_seeded": cat_count,
+        "db_users_seeded": user_count,
+        "db_pricing_seeded": pricing_count,
+    }

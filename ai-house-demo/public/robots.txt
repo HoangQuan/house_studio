@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://ngoinhaso.quanhv.com/sitemap.xml

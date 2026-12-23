@@ -1,0 +1,1348 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  Box,
+  Building2,
+  Calculator,
+  CheckCircle2,
+  Edit3,
+  Eye,
+  EyeOff,
+  Loader2,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Search,
+  Shield,
+  Trash2,
+  Upload,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  AdminAILogItem,
+  AdminCatalogItem,
+  adminCreateCatalogAsset,
+  adminCreatePricingMaterial,
+  adminCreateTemplate,
+  adminCreateUser,
+  adminDeleteCatalogAsset,
+  adminDeletePricingMaterial,
+  adminDeleteTemplate,
+  adminGetStats,
+  adminListCatalog,
+  adminListLogs,
+  adminListPricingMaterials,
+  adminListTemplates,
+  adminListUsers,
+  AdminStats,
+  AdminTemplateItem,
+  adminUpdateCatalogAsset,
+  adminUpdatePricingMaterial,
+  adminUpdateTemplate,
+  adminUpdateUser,
+  adminUploadImage,
+  AuthUser,
+  PricingMaterialItem,
+  UserRole,
+} from '../services/authApi';
+
+interface AdminPageProps {
+  currentUser: AuthUser | null;
+  onBackHome: () => void;
+  onOpenLogin: () => void;
+  onLogout: () => void;
+}
+
+type AdminTab = 'templates' | 'catalog' | 'pricing' | 'users' | 'logs';
+
+export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, onOpenLogin, onLogout }) => {
+  const [tab, setTab] = useState<AdminTab>('templates');
+  const [stats, setStats] = useState<AdminStats | null>(null);
+  const [templates, setTemplates] = useState<AdminTemplateItem[]>([]);
+  const [catalog, setCatalog] = useState<AdminCatalogItem[]>([]);
+  const [pricingItems, setPricingItems] = useState<PricingMaterialItem[]>([]);
+  const [users, setUsers] = useState<AuthUser[]>([]);
+  const [logs, setLogs] = useState<AdminAILogItem[]>([]);
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [searchQ, setSearchQ] = useState('');
+  const [assetTypeFilter, setAssetTypeFilter] = useState('all');
+  const [pricingCategoryFilter, setPricingCategoryFilter] = useState('all');
+  const [roleFilter, setRoleFilter] = useState('all');
+  const [logStageFilter, setLogStageFilter] = useState('all');
+
+  // Edit modals state
+  const [editingTpl, setEditingTpl] = useState<Partial<AdminTemplateItem> | null>(null);
+  const [editingCat, setEditingCat] = useState<Partial<AdminCatalogItem> | null>(null);
+  const [editingPrice, setEditingPrice] = useState<Partial<PricingMaterialItem> | null>(null);
+  const [uploadingImageFor, setUploadingImageFor] = useState<'template' | 'catalog' | null>(null);
+  const [showNewUserModal, setShowNewUserModal] = useState(false);
+  const [newUserForm, setNewUserForm] = useState({
+    full_name: '',
+    email: '',
+    password: '',
+    role: 'USER' as UserRole,
+    company_name: '',
+    plan: 'free',
+  });
+  const [selectedLog, setSelectedLog] = useState<AdminAILogItem | null>(null);
+
+  const isAuthorized = currentUser && (currentUser.role === 'ADMIN' || currentUser.role === 'COMPANY_ADMIN');
+
+  const loadData = useCallback(async () => {
+    if (!isAuthorized) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [st] = await Promise.all([adminGetStats()]);
+      setStats(st);
+      if (tab === 'templates') {
+        setTemplates(await adminListTemplates(searchQ));
+      } else if (tab === 'catalog') {
+        setCatalog(await adminListCatalog(assetTypeFilter, searchQ));
+      } else if (tab === 'pricing') {
+        setPricingItems(await adminListPricingMaterials(pricingCategoryFilter, searchQ));
+      } else if (tab === 'users') {
+        setUsers(await adminListUsers(roleFilter, searchQ));
+      } else if (tab === 'logs') {
+        setLogs(await adminListLogs(logStageFilter));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không tải được dữ liệu quản trị (kiểm tra backend ai-house-api).');
+    } finally {
+      setLoading(false);
+    }
+  }, [isAuthorized, tab, searchQ, assetTypeFilter, pricingCategoryFilter, roleFilter, logStageFilter]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  if (!isAuthorized) {
+    return (
+      <div className="min-h-screen bg-[#FAF8F4] flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <div className="w-14 h-14 rounded-2xl bg-stone-900 text-amber-400 flex items-center justify-center shadow-md">
+          <Shield className="w-7 h-7" />
+        </div>
+        <h1 className="text-xl font-extrabold text-stone-900">Trang Quản trị Ngôi Nhà Số</h1>
+        <p className="text-sm text-stone-600 max-w-md">
+          Vui lòng đăng nhập bằng tài khoản <strong>ADMIN</strong> hoặc <strong>COMPANY_ADMIN</strong> để quản lý mẫu nhà,
+          vật phẩm 3D, người dùng và lịch sử gọi AI.
+        </p>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenLogin}
+            className="px-5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer"
+          >
+            Đăng nhập ngay
+          </button>
+          <button
+            type="button"
+            onClick={onBackHome}
+            className="px-4 py-2.5 rounded-xl bg-white border border-stone-200 text-stone-700 text-xs font-semibold cursor-pointer"
+          >
+            ← Về trang chủ
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const handleUploadThumbnail = async (file: File | undefined, target: 'template' | 'catalog') => {
+    if (!file) return;
+    setUploadingImageFor(target);
+    setError(null);
+    try {
+      const res = await adminUploadImage(file, target === 'template' ? 'templates' : 'catalog');
+      if (target === 'template') {
+        setEditingTpl((prev) => (prev ? { ...prev, thumbnail_url: res.url } : prev));
+      } else {
+        setEditingCat((prev) => (prev ? { ...prev, thumbnail_url: res.url } : prev));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload ảnh thất bại');
+    } finally {
+      setUploadingImageFor(null);
+    }
+  };
+
+  const handleSaveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTpl) return;
+    try {
+      if (editingTpl.id) {
+        await adminUpdateTemplate(editingTpl.id, editingTpl);
+      } else {
+        await adminCreateTemplate(editingTpl);
+      }
+      setEditingTpl(null);
+      loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lưu mẫu nhà thất bại');
+    }
+  };
+
+  const handleSaveCatalog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCat) return;
+    try {
+      if (editingCat.id) {
+        await adminUpdateCatalogAsset(editingCat.id, editingCat);
+      } else {
+        await adminCreateCatalogAsset(editingCat);
+      }
+      setEditingCat(null);
+      loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lưu vật phẩm thất bại');
+    }
+  };
+
+  const handleSavePricing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPrice) return;
+    try {
+      if (editingPrice.id) {
+        await adminUpdatePricingMaterial(editingPrice.id, editingPrice);
+      } else {
+        await adminCreatePricingMaterial(editingPrice);
+      }
+      setEditingPrice(null);
+      loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lưu đơn giá thất bại');
+    }
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await adminCreateUser(newUserForm);
+      setShowNewUserModal(false);
+      setNewUserForm({ full_name: '', email: '', password: '', role: 'USER', company_name: '', plan: 'free' });
+      loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Tạo người dùng thất bại');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#FAF8F4] text-stone-900 flex flex-col">
+      {/* Top Admin Header */}
+      <header className="sticky top-0 z-30 bg-stone-900 text-white border-b border-stone-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-15 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Trang chủ
+            </button>
+            <div className="flex items-center gap-2">
+              <Shield className="w-4 h-4 text-amber-400" />
+              <span className="font-bold text-sm">Quản trị Ngôi Nhà Số</span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold">
+                {currentUser.role}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            <span className="hidden sm:inline text-stone-300">{currentUser.email}</span>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-red-500/80 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Đăng xuất
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* KPI Stats Cards */}
+        {stats && (
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+            {[
+              { label: 'Người dùng', value: stats.total_users, sub: 'Admin / Company / User' },
+              { label: 'Mẫu nhà', value: stats.total_templates, sub: 'Đang lưu trong DB' },
+              { label: 'Vật phẩm & Vật liệu', value: stats.total_catalog_assets, sub: 'Đồ 3D, Cầu thang, Tranh' },
+              { label: 'Thiết kế đã lưu', value: stats.total_designs, sub: 'Gồm cả bản nháp' },
+              {
+                label: 'Lượt gọi AI',
+                value: stats.total_ai_calls,
+                sub: `${stats.failed_ai_calls} lỗi · ${(stats.total_input_tokens + stats.total_output_tokens).toLocaleString()} tok`,
+              },
+            ].map((card) => (
+              <div key={card.label} className="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+                <div className="text-[11px] font-semibold text-stone-500">{card.label}</div>
+                <div className="text-2xl font-extrabold text-stone-900 mt-0.5">{card.value}</div>
+                <div className="text-[10px] text-stone-400 mt-0.5">{card.sub}</div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Navigation Tabs + Toolbar */}
+        <div className="bg-white rounded-2xl border border-stone-200 p-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex flex-wrap items-center gap-1">
+            {(
+              [
+                ['templates', Building2, 'Mẫu nhà'],
+                ['catalog', Box, 'Vật phẩm & Vật liệu'],
+                ['pricing', Calculator, 'Đơn giá & Dự toán'],
+                ['users', Users, 'Người dùng'],
+                ['logs', Activity, 'Lịch sử AI Logs'],
+              ] as const
+            ).map(([id, Icon, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setTab(id);
+                  setSearchQ('');
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  tab === id ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {tab !== 'logs' && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                  placeholder="Tìm kiếm..."
+                  className="pl-8 pr-3 py-1.5 rounded-xl border border-stone-200 text-xs w-48 focus:outline-none focus:border-stone-900"
+                />
+              </div>
+            )}
+
+            {tab === 'catalog' && (
+              <select
+                value={assetTypeFilter}
+                onChange={(e) => setAssetTypeFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+              >
+                <option value="all">Tất cả loại</option>
+                <option value="furniture">Đồ nội thất</option>
+                <option value="staircase">Cầu thang</option>
+                <option value="wall_art">Tranh treo tường</option>
+                <option value="wallpaper">Giấy dán tường</option>
+                <option value="floor_tile">Đá hoa &amp; Sàn</option>
+                <option value="ceiling">Trần nhà</option>
+              </select>
+            )}
+
+            {tab === 'pricing' && (
+              <select
+                value={pricingCategoryFilter}
+                onChange={(e) => setPricingCategoryFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+              >
+                <option value="all">Tất cả nhóm giá</option>
+                <option value="paint">Sơn &amp; Định mức</option>
+                <option value="construction">Xây dựng trọn gói</option>
+                <option value="finishing">Hoàn thiện (Sàn/Trần)</option>
+                <option value="addon">Hạng mục thêm (Thang máy/Pin/Hồ bơi)</option>
+              </select>
+            )}
+
+            {tab === 'users' && (
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+              >
+                <option value="all">Tất cả vai trò</option>
+                <option value="ADMIN">ADMIN</option>
+                <option value="COMPANY_ADMIN">COMPANY_ADMIN</option>
+                <option value="USER">USER</option>
+              </select>
+            )}
+
+            {tab === 'logs' && (
+              <select
+                value={logStageFilter}
+                onChange={(e) => setLogStageFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+              >
+                <option value="all">Tất cả bước AI</option>
+                <option value="step1_analyze">Bước 1: Phân tích</option>
+                <option value="step2_chat">Bước 2: Chat sửa 3D</option>
+                <option value="image_composite">Ghép ảnh thật</option>
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={loadData}
+              className="p-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 cursor-pointer"
+              title="Tải lại"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+
+            {tab === 'templates' && (
+              <button
+                type="button"
+                onClick={() =>
+                  setEditingTpl({
+                    slug: '',
+                    name: '',
+                    category: 'townhouse',
+                    tag: 'Mẫu mới',
+                    summary: '',
+                    specs_label: '5×16m • 3 tầng • 3 PN',
+                    main_hex: '#F4F3EE',
+                    accent_hex: '#B8895C',
+                    roof_hex: '#546873',
+                    sample_prompt: '',
+                    preset_json: { landWidth: 5, landDepth: 16, floors: 3, bedrooms: 3, bathrooms: 2, roofType: 'flat', facadeStyle: 'modern-box' },
+                    thumbnail_url: '/static/previews/templates/modern-townhouse-3f.svg',
+                    sort_order: templates.length + 1,
+                    is_active: true,
+                  })
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm mẫu
+              </button>
+            )}
+
+            {tab === 'catalog' && (
+              <button
+                type="button"
+                onClick={() =>
+                  setEditingCat({
+                    slug: '',
+                    asset_type: 'furniture',
+                    category: 'living',
+                    kind: '',
+                    name: '',
+                    description: '',
+                    icon: '📦',
+                    thumbnail_url: '/static/previews/catalog/item-sofa-set.svg',
+                    default_color: '#8B6F52',
+                    metadata_json: {},
+                    sort_order: catalog.length + 1,
+                    is_active: true,
+                  })
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm vật phẩm
+              </button>
+            )}
+
+            {tab === 'pricing' && (
+              <button
+                type="button"
+                onClick={() =>
+                  setEditingPrice({
+                    code: '',
+                    name: '',
+                    category: 'paint',
+                    unit: 'VNĐ/m²',
+                    unit_price: 0,
+                    coverage_rate: null,
+                    description: '',
+                    sort_order: pricingItems.length + 1,
+                    is_active: true,
+                  })
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm đơn giá
+              </button>
+            )}
+
+            {tab === 'users' && (
+              <button
+                type="button"
+                onClick={() => setShowNewUserModal(true)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Tạo User
+              </button>
+            )}
+          </div>
+        </div>
+
+        {error && (
+          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold flex items-center justify-between">
+            <span>⚠️ {error}</span>
+            <button type="button" onClick={() => setError(null)} className="cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* ==================== TAB 1: TEMPLATES ==================== */}
+        {tab === 'templates' && (
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-stone-50 border-b border-stone-200 text-stone-500 uppercase text-[10px]">
+                <tr>
+                  <th className="p-3">Ảnh &amp; Tên mẫu</th>
+                  <th className="p-3">Phân loại</th>
+                  <th className="p-3">Thông số</th>
+                  <th className="p-3">Trạng thái</th>
+                  <th className="p-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {templates.map((t) => (
+                  <tr key={t.id} className="hover:bg-stone-50/70">
+                    <td className="p-3 flex items-center gap-3">
+                      <img
+                        src={t.thumbnail_url || `/static/previews/templates/${t.slug}.svg`}
+                        alt={t.name}
+                        className="w-16 h-11 rounded-lg object-cover bg-stone-100 border border-stone-200 shrink-0"
+                      />
+                      <div>
+                        <div className="font-bold text-stone-900">{t.name}</div>
+                        <div className="text-[11px] text-stone-500 font-mono">{t.slug}</div>
+                      </div>
+                    </td>
+                    <td className="p-3">
+                      <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 font-semibold">{t.category}</span>
+                      {t.tag && <span className="ml-1 text-[10px] text-amber-700 font-bold">· {t.tag}</span>}
+                    </td>
+                    <td className="p-3 text-stone-700">{t.specs_label}</td>
+                    <td className="p-3">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await adminUpdateTemplate(t.id, { ...t, is_active: !t.is_active });
+                          loadData();
+                        }}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold cursor-pointer ${
+                          t.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-stone-100 text-stone-500'
+                        }`}
+                      >
+                        {t.is_active ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                        {t.is_active ? 'Hiển thị' : 'Đang ẩn'}
+                      </button>
+                    </td>
+                    <td className="p-3 text-right space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingTpl(t)}
+                        className="p-1.5 rounded-lg bg-stone-100 hover:bg-amber-100 text-stone-700 cursor-pointer"
+                        title="Chỉnh sửa"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!confirm(`Xóa mẫu "${t.name}"?`)) return;
+                          await adminDeleteTemplate(t.id);
+                          loadData();
+                        }}
+                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 cursor-pointer"
+                        title="Xóa"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* ==================== TAB 2: CATALOG ASSETS ==================== */}
+        {tab === 'catalog' && (
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-stone-50 border-b border-stone-200 text-stone-500 uppercase text-[10px]">
+                <tr>
+                  <th className="p-3">Ảnh &amp; Vật phẩm</th>
+                  <th className="p-3">Loại / Nhóm</th>
+                  <th className="p-3">Màu mặc định</th>
+                  <th className="p-3">Trạng thái</th>
+                  <th className="p-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {catalog.map((c) => (
+                  <tr key={c.id} className="hover:bg-stone-50/70">
+                    <td className="p-3 flex items-center gap-3">
+                      <img
+                        src={c.thumbnail_url}
+                        alt={c.name}
+                        className="w-12 h-10 rounded-lg object-contain bg-stone-100 border border-stone-200 shrink-0"
+                      />
+                      <div>
+                        <div className="font-bold text-stone-900">
+                          {c.icon} {c.name}
+                        </div>
+                        <div className="text-[11px] text-stone-500">{c.description}</div>
+                      </div>
+                    </td>
+                    <td className="p-3">
+                      <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 font-semibold">{c.asset_type}</span>
+                      <span className="ml-1 text-stone-500">({c.category})</span>
+                    </td>
+                    <td className="p-3">
+                      {c.default_color && (
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
+                          <span
+                            className="w-4 h-4 rounded-sm border border-stone-300"
+                            style={{ backgroundColor: c.default_color }}
+                          />
+                          {c.default_color}
+                        </span>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await adminUpdateCatalogAsset(c.id, { ...c, is_active: !c.is_active });
+                          loadData();
+                        }}
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold cursor-pointer ${
+                          c.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-stone-100 text-stone-500'
+                        }`}
+                      >
+                        {c.is_active ? 'Hiển thị' : 'Đang ẩn'}
+                      </button>
+                    </td>
+                    <td className="p-3 text-right space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingCat(c)}
+                        className="p-1.5 rounded-lg bg-stone-100 hover:bg-amber-100 text-stone-700 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!confirm(`Xóa vật phẩm "${c.name}"?`)) return;
+                          await adminDeleteCatalogAsset(c.id);
+                          loadData();
+                        }}
+                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* ==================== TAB 3: USERS ==================== */}
+        {tab === 'users' && (
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-stone-50 border-b border-stone-200 text-stone-500 uppercase text-[10px]">
+                <tr>
+                  <th className="p-3">Người dùng</th>
+                  <th className="p-3">Vai trò (Role)</th>
+                  <th className="p-3">Công ty / Gói</th>
+                  <th className="p-3">Trạng thái</th>
+                  <th className="p-3">Ngày tạo</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {users.map((u) => (
+                  <tr key={u.id} className="hover:bg-stone-50/70">
+                    <td className="p-3">
+                      <div className="font-bold text-stone-900">{u.full_name}</div>
+                      <div className="text-[11px] text-stone-500">{u.email}</div>
+                    </td>
+                    <td className="p-3">
+                      <select
+                        value={u.role}
+                        disabled={currentUser.role !== 'ADMIN'}
+                        onChange={async (e) => {
+                          await adminUpdateUser(u.id, { role: e.target.value as UserRole });
+                          loadData();
+                        }}
+                        className="px-2 py-1 rounded-lg border border-stone-200 text-xs font-bold bg-white"
+                      >
+                        <option value="ADMIN">ADMIN</option>
+                        <option value="COMPANY_ADMIN">COMPANY_ADMIN</option>
+                        <option value="USER">USER</option>
+                      </select>
+                    </td>
+                    <td className="p-3">
+                      <div className="text-stone-700">{u.company_name || '—'}</div>
+                      <span className="text-[10px] uppercase font-bold text-amber-700">{u.plan}</span>
+                    </td>
+                    <td className="p-3">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await adminUpdateUser(u.id, { is_active: !u.is_active });
+                          loadData();
+                        }}
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold cursor-pointer ${
+                          u.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                        }`}
+                      >
+                        {u.is_active ? 'Hoạt động' : 'Đã khóa'}
+                      </button>
+                    </td>
+                    <td className="p-3 text-stone-500">{new Date(u.created_at).toLocaleString('vi-VN')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* ==================== TAB: PRICING & MATERIALS ==================== */}
+        {tab === 'pricing' && (
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+            <div className="px-4 py-3 bg-amber-50/70 border-b border-amber-200/70 text-xs text-amber-950 flex items-center justify-between gap-2">
+              <span>
+                💡 Mọi thay đổi đơn giá ở bảng này sẽ áp dụng <strong>ngay lập tức</strong> vào công thức Bóc tách &amp; Dự toán
+                ở Bước 4 Studio và Trang chia sẻ thiết kế.
+              </span>
+            </div>
+            <table className="w-full text-left text-xs">
+              <thead className="bg-stone-50 border-b border-stone-200 text-stone-500 uppercase text-[10px]">
+                <tr>
+                  <th className="p-3">Mã (`code`)</th>
+                  <th className="p-3">Tên hạng mục / Vật liệu</th>
+                  <th className="p-3">Nhóm</th>
+                  <th className="p-3 text-right">Đơn giá / Giá trị</th>
+                  <th className="p-3">Đơn vị</th>
+                  <th className="p-3">Trạng thái</th>
+                  <th className="p-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {pricingItems.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center text-stone-400">
+                      Chưa có dữ liệu đơn giá. Hãy chạy <code>alembic upgrade head</code> và khởi động lại backend để nạp 12 hạng mục mặc định.
+                    </td>
+                  </tr>
+                ) : (
+                  pricingItems.map((item) => (
+                    <tr key={item.id} className="hover:bg-stone-50/70">
+                      <td className="p-3 font-mono text-[11px] text-stone-600">{item.code}</td>
+                      <td className="p-3">
+                        <div className="font-bold text-stone-900">{item.name}</div>
+                        {item.description && <div className="text-[11px] text-stone-500 mt-0.5">{item.description}</div>}
+                      </td>
+                      <td className="p-3">
+                        <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 font-semibold text-[10px] uppercase">
+                          {item.category}
+                        </span>
+                      </td>
+                      <td className="p-3 text-right font-mono font-extrabold text-stone-900">
+                        {item.unit_price.toLocaleString('vi-VN')}
+                      </td>
+                      <td className="p-3 text-stone-600">{item.unit}</td>
+                      <td className="p-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            item.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-stone-100 text-stone-500'
+                          }`}
+                        >
+                          {item.is_active ? 'Đang áp dụng' : 'Tạm ẩn'}
+                        </span>
+                      </td>
+                      <td className="p-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setEditingPrice(item)}
+                          className="p-1.5 rounded-lg hover:bg-amber-50 text-amber-700 cursor-pointer"
+                          title="Chỉnh sửa đơn giá"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (confirm(`Xóa hạng mục đơn giá "${item.name}"?`)) {
+                              await adminDeletePricingMaterial(item.id);
+                              loadData();
+                            }
+                          }}
+                          className="p-1.5 rounded-lg hover:bg-red-50 text-red-600 cursor-pointer"
+                          title="Xóa"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* ==================== TAB 4: AI CALL LOGS ==================== */}
+        {tab === 'logs' && (
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-stone-50 border-b border-stone-200 text-stone-500 uppercase text-[10px]">
+                <tr>
+                  <th className="p-3">Thời gian</th>
+                  <th className="p-3">Bước / Provider</th>
+                  <th className="p-3">Model / Node</th>
+                  <th className="p-3">Tokens &amp; Tốc độ</th>
+                  <th className="p-3">Trạng thái</th>
+                  <th className="p-3 text-right">Chi tiết</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {logs.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-8 text-center text-stone-400">
+                      Chưa có lịch sử gọi AI nào được ghi nhận.
+                    </td>
+                  </tr>
+                ) : (
+                  logs.map((log) => (
+                    <tr key={log.id} className="hover:bg-stone-50/70">
+                      <td className="p-3 text-stone-500 whitespace-nowrap">
+                        {new Date(log.created_at).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="p-3">
+                        <span className="font-bold text-stone-900">{log.stage}</span>
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-stone-100 text-[10px] font-mono uppercase">
+                          {log.provider}
+                        </span>
+                      </td>
+                      <td className="p-3 font-mono text-[11px] text-stone-700">
+                        {log.used_model || '—'}
+                        {log.node_base_url && <div className="text-[10px] text-stone-400">{log.node_base_url}</div>}
+                      </td>
+                      <td className="p-3 font-mono text-[11px]">
+                        <div>
+                          In: {log.input_token ?? '—'} · Out: {log.output_token ?? '—'}
+                        </div>
+                        <div className="text-[10px] text-stone-400">
+                          {log.latency_ms ? `${Math.round(log.latency_ms)} ms` : '—'}
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                            log.status === 'success'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : log.status === 'fallback'
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-red-50 text-red-700'
+                          }`}
+                        >
+                          {log.status === 'success' ? (
+                            <CheckCircle2 className="w-3 h-3" />
+                          ) : (
+                            <XCircle className="w-3 h-3" />
+                          )}
+                          {log.status}
+                        </span>
+                      </td>
+                      <td className="p-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedLog(log)}
+                          className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 font-semibold cursor-pointer"
+                        >
+                          Xem log
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </main>
+
+      {/* ==================== MODAL EDIT TEMPLATE ==================== */}
+      {editingTpl && (
+        <div className="fixed inset-0 z-50 bg-stone-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveTemplate}
+            className="bg-white rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <h3 className="font-bold text-sm">{editingTpl.id ? 'Chỉnh sửa mẫu nhà' : 'Thêm mẫu nhà mới'}</h3>
+              <button type="button" onClick={() => setEditingTpl(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <label className="block">
+                <span className="font-semibold text-stone-600">Slug (duy nhất)</span>
+                <input
+                  required
+                  value={editingTpl.slug || ''}
+                  onChange={(e) => setEditingTpl({ ...editingTpl, slug: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Tên mẫu nhà</span>
+                <input
+                  required
+                  value={editingTpl.name || ''}
+                  onChange={(e) => setEditingTpl({ ...editingTpl, name: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Danh mục</span>
+                <select
+                  value={editingTpl.category || 'townhouse'}
+                  onChange={(e) => setEditingTpl({ ...editingTpl, category: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 bg-white"
+                >
+                  <option value="curved">Bo cong / Vòm (curved)</option>
+                  <option value="townhouse">Nhà phố (townhouse)</option>
+                  <option value="villa">Biệt thự (villa)</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Nhãn nổi bật (Tag)</span>
+                <input
+                  value={editingTpl.tag || ''}
+                  onChange={(e) => setEditingTpl({ ...editingTpl, tag: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <div className="block col-span-2">
+                <span className="font-semibold text-stone-600">URL Ảnh minh họa (`thumbnail_url`)</span>
+                <div className="mt-1.5 flex items-center gap-2.5">
+                  {editingTpl.thumbnail_url ? (
+                    <img
+                      src={editingTpl.thumbnail_url}
+                      alt="Preview"
+                      className="w-16 h-11 rounded-lg object-cover border border-stone-200 bg-stone-50 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-16 h-11 rounded-lg border border-dashed border-stone-300 bg-stone-50 flex items-center justify-center text-[10px] text-stone-400 shrink-0">
+                      Trống
+                    </div>
+                  )}
+                  <input
+                    value={editingTpl.thumbnail_url || ''}
+                    onChange={(e) => setEditingTpl({ ...editingTpl, thumbnail_url: e.target.value })}
+                    placeholder="/static/uploads/templates/..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-stone-200 font-mono"
+                  />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold cursor-pointer shrink-0 transition-colors">
+                    {uploadingImageFor === 'template' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>{uploadingImageFor === 'template' ? 'Đang tải...' : 'Tải ảnh lên'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                      className="hidden"
+                      disabled={uploadingImageFor === 'template'}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        handleUploadThumbnail(f, 'template');
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+              <label className="block col-span-2">
+                <span className="font-semibold text-stone-600">Mô tả ngắn</span>
+                <textarea
+                  rows={2}
+                  value={editingTpl.summary || ''}
+                  onChange={(e) => setEditingTpl({ ...editingTpl, summary: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <label className="block col-span-2">
+                <span className="font-semibold text-stone-600">Prompt mẫu gợi ý cho AI</span>
+                <textarea
+                  rows={3}
+                  value={editingTpl.sample_prompt || ''}
+                  onChange={(e) => setEditingTpl({ ...editingTpl, sample_prompt: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-stone-100">
+              <button
+                type="button"
+                onClick={() => setEditingTpl(null)}
+                className="px-4 py-2 rounded-xl bg-stone-100 text-xs font-semibold cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-stone-900 text-white text-xs font-bold cursor-pointer"
+              >
+                Lưu vào PostgreSQL
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL EDIT CATALOG ASSET ==================== */}
+      {editingCat && (
+        <div className="fixed inset-0 z-50 bg-stone-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveCatalog}
+            className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-3 shadow-2xl text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <h3 className="font-bold text-sm">{editingCat.id ? 'Chỉnh sửa vật phẩm' : 'Thêm vật phẩm mới'}</h3>
+              <button type="button" onClick={() => setEditingCat(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block">
+                <span className="font-semibold text-stone-600">Slug</span>
+                <input
+                  required
+                  value={editingCat.slug || ''}
+                  onChange={(e) => setEditingCat({ ...editingCat, slug: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Kind (mã 3D)</span>
+                <input
+                  required
+                  value={editingCat.kind || ''}
+                  onChange={(e) => setEditingCat({ ...editingCat, kind: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
+                />
+              </label>
+              <label className="block col-span-2">
+                <span className="font-semibold text-stone-600">Tên hiển thị</span>
+                <input
+                  required
+                  value={editingCat.name || ''}
+                  onChange={(e) => setEditingCat({ ...editingCat, name: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Loại (`asset_type`)</span>
+                <select
+                  value={editingCat.asset_type || 'furniture'}
+                  onChange={(e) => setEditingCat({ ...editingCat, asset_type: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 bg-white"
+                >
+                  <option value="furniture">furniture</option>
+                  <option value="staircase">staircase</option>
+                  <option value="wall_art">wall_art</option>
+                  <option value="wallpaper">wallpaper</option>
+                  <option value="floor_tile">floor_tile</option>
+                  <option value="ceiling">ceiling</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Màu mặc định</span>
+                <input
+                  value={editingCat.default_color || ''}
+                  onChange={(e) => setEditingCat({ ...editingCat, default_color: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
+                />
+              </label>
+              <div className="block col-span-2">
+                <span className="font-semibold text-stone-600">URL Ảnh xem trước (`thumbnail_url`)</span>
+                <div className="mt-1.5 flex items-center gap-2.5">
+                  {editingCat.thumbnail_url ? (
+                    <img
+                      src={editingCat.thumbnail_url}
+                      alt="Preview"
+                      className="w-12 h-12 rounded-lg object-cover border border-stone-200 bg-stone-50 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-lg border border-dashed border-stone-300 bg-stone-50 flex items-center justify-center text-[10px] text-stone-400 shrink-0">
+                      Trống
+                    </div>
+                  )}
+                  <input
+                    required
+                    value={editingCat.thumbnail_url || ''}
+                    onChange={(e) => setEditingCat({ ...editingCat, thumbnail_url: e.target.value })}
+                    placeholder="/static/uploads/catalog/..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-stone-200 font-mono"
+                  />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold cursor-pointer shrink-0 transition-colors">
+                    {uploadingImageFor === 'catalog' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>{uploadingImageFor === 'catalog' ? 'Đang tải...' : 'Tải ảnh lên'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                      className="hidden"
+                      disabled={uploadingImageFor === 'catalog'}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        handleUploadThumbnail(f, 'catalog');
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+              <label className="block col-span-2">
+                <span className="font-semibold text-stone-600">Mô tả</span>
+                <input
+                  value={editingCat.description || ''}
+                  onChange={(e) => setEditingCat({ ...editingCat, description: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-stone-100">
+              <button type="button" onClick={() => setEditingCat(null)} className="px-4 py-2 rounded-xl bg-stone-100 cursor-pointer">
+                Hủy
+              </button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-stone-900 text-white font-bold cursor-pointer">
+                Lưu vật phẩm
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL EDIT PRICING MATERIAL ==================== */}
+      {editingPrice && (
+        <div className="fixed inset-0 z-50 bg-stone-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSavePricing}
+            className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-3 shadow-2xl text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <h3 className="font-bold text-sm">
+                {editingPrice.id ? 'Chỉnh sửa đơn giá / định mức' : 'Thêm hạng mục đơn giá mới'}
+              </h3>
+              <button type="button" onClick={() => setEditingPrice(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block">
+                <span className="font-semibold text-stone-600">Mã định danh (`code`)</span>
+                <input
+                  required
+                  value={editingPrice.code || ''}
+                  onChange={(e) => setEditingPrice({ ...editingPrice, code: e.target.value })}
+                  placeholder="paint_exterior_m2"
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Nhóm hạng mục</span>
+                <select
+                  value={editingPrice.category || 'paint'}
+                  onChange={(e) => setEditingPrice({ ...editingPrice, category: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 bg-white"
+                >
+                  <option value="paint">Sơn &amp; Định mức (paint)</option>
+                  <option value="construction">Xây dựng (construction)</option>
+                  <option value="finishing">Hoàn thiện (finishing)</option>
+                  <option value="addon">Hạng mục thêm (addon)</option>
+                </select>
+              </label>
+              <label className="block col-span-2">
+                <span className="font-semibold text-stone-600">Tên hạng mục / Vật liệu</span>
+                <input
+                  required
+                  value={editingPrice.name || ''}
+                  onChange={(e) => setEditingPrice({ ...editingPrice, name: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Đơn giá / Giá trị số</span>
+                <input
+                  required
+                  type="number"
+                  step="any"
+                  min={0}
+                  value={editingPrice.unit_price ?? 0}
+                  onChange={(e) => setEditingPrice({ ...editingPrice, unit_price: Number(e.target.value) })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono font-bold"
+                />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Đơn vị tính</span>
+                <input
+                  required
+                  value={editingPrice.unit || ''}
+                  onChange={(e) => setEditingPrice({ ...editingPrice, unit: e.target.value })}
+                  placeholder="VNĐ/m²"
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <label className="block col-span-2">
+                <span className="font-semibold text-stone-600">Mô tả / Ghi chú</span>
+                <textarea
+                  rows={2}
+                  value={editingPrice.description || ''}
+                  onChange={(e) => setEditingPrice({ ...editingPrice, description: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <label className="col-span-2 inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editingPrice.is_active ?? true}
+                  onChange={(e) => setEditingPrice({ ...editingPrice, is_active: e.target.checked })}
+                />
+                <span className="font-semibold text-stone-700">Đang áp dụng vào công thức tính</span>
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-stone-100">
+              <button type="button" onClick={() => setEditingPrice(null)} className="px-4 py-2 rounded-xl bg-stone-100 cursor-pointer">
+                Hủy
+              </button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-stone-900 text-white font-bold cursor-pointer">
+                Lưu đơn giá
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL CREATE USER ==================== */}
+      {showNewUserModal && (
+        <div className="fixed inset-0 z-50 bg-stone-950/60 flex items-center justify-center p-4">
+          <form onSubmit={handleCreateUser} className="bg-white rounded-2xl w-full max-w-md p-6 space-y-3 shadow-2xl text-xs">
+            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+              <h3 className="font-bold text-sm">Tạo tài khoản người dùng mới</h3>
+              <button type="button" onClick={() => setShowNewUserModal(false)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              required
+              placeholder="Họ và tên"
+              value={newUserForm.full_name}
+              onChange={(e) => setNewUserForm({ ...newUserForm, full_name: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl border border-stone-200"
+            />
+            <input
+              required
+              type="email"
+              placeholder="Email"
+              value={newUserForm.email}
+              onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl border border-stone-200"
+            />
+            <input
+              required
+              type="password"
+              minLength={6}
+              placeholder="Mật khẩu (>= 6 ký tự)"
+              value={newUserForm.password}
+              onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl border border-stone-200"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={newUserForm.role}
+                onChange={(e) => setNewUserForm({ ...newUserForm, role: e.target.value as UserRole })}
+                className="px-3 py-2 rounded-xl border border-stone-200 bg-white font-semibold"
+              >
+                <option value="USER">USER</option>
+                <option value="COMPANY_ADMIN">COMPANY_ADMIN</option>
+                {currentUser.role === 'ADMIN' && <option value="ADMIN">ADMIN</option>}
+              </select>
+              <input
+                placeholder="Tên công ty (nếu có)"
+                value={newUserForm.company_name}
+                onChange={(e) => setNewUserForm({ ...newUserForm, company_name: e.target.value })}
+                className="px-3 py-2 rounded-xl border border-stone-200"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-stone-100">
+              <button type="button" onClick={() => setShowNewUserModal(false)} className="px-4 py-2 rounded-xl bg-stone-100 cursor-pointer">
+                Hủy
+              </button>
+              <button type="submit" className="px-5 py-2 rounded-xl bg-stone-900 text-white font-bold cursor-pointer">
+                Tạo tài khoản
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL VIEW AI LOG DETAIL ==================== */}
+      {selectedLog && (
+        <div className="fixed inset-0 z-50 bg-stone-950/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-stone-200 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-sm">
+                  Chi tiết AI Log · {selectedLog.stage} ({selectedLog.provider})
+                </h3>
+                <p className="text-[11px] text-stone-500">
+                  {selectedLog.used_model} · {selectedLog.latency_ms ? `${Math.round(selectedLog.latency_ms)}ms` : '—'}
+                </p>
+              </div>
+              <button type="button" onClick={() => setSelectedLog(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {selectedLog.error_detail && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-mono whitespace-pre-wrap">
+                  {selectedLog.error_detail}
+                </div>
+              )}
+              <div>
+                <div className="font-bold text-stone-700 mb-1">Prompt gửi đi:</div>
+                <pre className="p-3 rounded-xl bg-stone-100 text-[11px] whitespace-pre-wrap max-h-48 overflow-y-auto">
+                  {selectedLog.prompt_text}
+                </pre>
+              </div>
+              {selectedLog.response_json && (
+                <div>
+                  <div className="font-bold text-stone-700 mb-1">JSON AI trả về:</div>
+                  <pre className="p-3 rounded-xl bg-stone-900 text-emerald-300 text-[11px] whitespace-pre-wrap max-h-56 overflow-y-auto">
+                    {JSON.stringify(selectedLog.response_json, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

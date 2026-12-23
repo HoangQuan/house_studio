@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" width="320" height="200">
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stop-color="#F6F3EC"/><stop offset="72%" stop-color="#ECE7DC"/><stop offset="100%" stop-color="#DFD9CC"/>
+  </linearGradient>
+  <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="#9BC0D4" stop-opacity="0.72"/><stop offset="100%" stop-color="#4A6C82" stop-opacity="0.88"/>
+  </linearGradient>
+</defs>
+<rect width="320" height="200" fill="url(#bg)"/>
+<polygon points="216.0,162 262.0,162 242.0,93 216.0,81" fill="#CFC8BC" opacity="0.55"/>
+<polygon points="216.0,69 234.0,77 234.0,158 216.0,162" fill="#D6D0C4"/>
+<rect x="104.0" y="69" width="112" height="93" rx="2" fill="#F3EFE8" stroke="#C8C1B4" stroke-width="1"/>
+<line x1="104.0" y1="131" x2="216.0" y2="131" stroke="#D5CFC3" stroke-width="1.2"/>
+<rect x="118.0" y="137" width="51.52" height="25" fill="url(#glass)" stroke="#373A3F" stroke-width="1.2"/>
+<rect x="180.16000000000003" y="133" width="26.88" height="29" fill="#9D8570" opacity="0.85"/>
+<line x1="104.0" y1="100" x2="216.0" y2="100" stroke="#D5CFC3" stroke-width="1.2"/>
+<rect x="116.0" y="105" width="62.720000000000006" height="21" fill="url(#glass)" stroke="#373A3F" stroke-width="1"/>
+<rect x="184.64" y="101" width="26.88" height="29" fill="#9D8570" opacity="0.9"/>
+<line x1="112.0" y1="123" x2="182.39999999999998" y2="123" stroke="#2F2C29" stroke-width="1.2"/>
+<line x1="104.0" y1="69" x2="216.0" y2="69" stroke="#D5CFC3" stroke-width="1.2"/>
+<rect x="116.0" y="74" width="62.720000000000006" height="21" fill="url(#glass)" stroke="#373A3F" stroke-width="1"/>
+<rect x="184.64" y="70" width="26.88" height="29" fill="#9D8570" opacity="0.9"/>
+<line x1="112.0" y1="92" x2="182.39999999999998" y2="92" stroke="#2F2C29" stroke-width="1.2"/>
+<rect x="101.0" y="67" width="71.68" height="66" rx="14" fill="#F3EFE8" stroke="#BFB7A8" stroke-width="1.2"/>
+<rect x="116.0" y="106" width="53.68000000000001" height="19" rx="8" fill="url(#glass)" stroke="#3F4247" stroke-width="0.9"/>
+<ellipse cx="120.0" cy="81" rx="5" ry="3" transform="rotate(-25 120.0 81)" fill="#8EA8B8"/>
+<ellipse cx="132.0" cy="89" rx="5.5" ry="3.2" transform="rotate(20 132.0 89)" fill="#8EA8B8"/>
+<ellipse cx="121.0" cy="97" rx="4.5" ry="2.8" transform="rotate(-15 121.0 97)" fill="#8EA8B8"/>
+<line x1="110.0" y1="64" x2="116.0" y2="71" stroke="#4B3A2E" stroke-width="2"/>
+<line x1="130.0" y1="64" x2="136.0" y2="71" stroke="#4B3A2E" stroke-width="2"/>
+<line x1="150.0" y1="64" x2="156.0" y2="71" stroke="#4B3A2E" stroke-width="2"/>
+<line x1="170.0" y1="64" x2="176.0" y2="71" stroke="#4B3A2E" stroke-width="2"/>
+<line x1="190.0" y1="64" x2="196.0" y2="71" stroke="#4B3A2E" stroke-width="2"/>
+<line x1="210.0" y1="64" x2="216.0" y2="71" stroke="#4B3A2E" stroke-width="2"/>
+<rect x="104.0" y="63" width="61.60000000000001" height="6" fill="#546873"/>
+<line x1="165.60000000000002" y1="61" x2="216.0" y2="61" stroke="#5A5550" stroke-width="1.5"/>
+<rect x="88.0" y="162" width="146" height="16" fill="#D4CEC3"/>
+<line x1="92.0" y1="174" x2="230.0" y2="174" stroke="#4A4642" stroke-width="2"/>
+<circle cx="84.0" cy="156" r="11" fill="#6D9165" opacity="0.88"/>
+<circle cx="240.0" cy="153" r="13" fill="#5B8054" opacity="0.85"/>
+</svg>

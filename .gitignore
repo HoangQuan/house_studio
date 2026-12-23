@@ -1,14 +1,22 @@
-*.sublime-workspace
-node_modules
-static
-*.DS_Store
-build
-*.sublime-project
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/
 *.log
 
-.vscode
-bin
-doc
-dist
-example/js/blueprint3d.js
-example/js/three.min.js
+# Python / Backend
+ai-house-api/venv/
+ai-house-api/.venv/
+**/__pycache__/
+*.py[cod]
+ai-house-api/.env
+
+# Node / Frontend
+ai-house-demo/node_modules/
+ai-house-demo/dist/
+ai-house-demo/.env
+ai-house-demo/.env.local
+
+# Docker PostgreSQL persistent data & user uploads
+pgdata/
+ai-house-api/static/uploads/

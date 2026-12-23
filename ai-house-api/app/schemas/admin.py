@@ -1,0 +1,197 @@
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+from uuid import UUID
+from pydantic import BaseModel, Field
+
+
+class UserOut(BaseModel):
+    id: UUID
+    role: str
+    full_name: str
+    username: Optional[str] = None
+    email: str
+    phone_number: Optional[str] = None
+    company_name: Optional[str] = None
+    plan: str
+    is_active: bool
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class RegisterRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=200)
+    email: str = Field(min_length=4, max_length=255)
+    password: str = Field(min_length=6, max_length=128)
+    phone_number: Optional[str] = None
+    company_name: Optional[str] = None
+
+
+class LoginRequest(BaseModel):
+    identifier: str  # email or username
+    password: str
+
+
+class GoogleAuthRequest(BaseModel):
+    id_token: str = Field(min_length=20)
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class AdminUserCreateRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=200)
+    email: str
+    username: Optional[str] = None
+    password: str = Field(min_length=6, max_length=128)
+    role: str = Field(default="USER")  # ADMIN | COMPANY_ADMIN | USER
+    phone_number: Optional[str] = None
+    company_name: Optional[str] = None
+    plan: str = Field(default="free")
+
+
+class AdminUserUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
+    role: Optional[str] = None
+    phone_number: Optional[str] = None
+    company_name: Optional[str] = None
+    plan: Optional[str] = None
+    is_active: Optional[bool] = None
+    new_password: Optional[str] = None
+
+
+class AdminTemplateUpsertRequest(BaseModel):
+    slug: str
+    name: str
+    category: str = "townhouse"
+    tag: str = ""
+    summary: str = ""
+    specs_label: str = ""
+    main_hex: str = "#F4F3EE"
+    accent_hex: str = "#B8895C"
+    roof_hex: str = "#546873"
+    sample_prompt: str = ""
+    preset_json: Dict[str, Any] = Field(default_factory=dict)
+    thumbnail_url: Optional[str] = None
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class AdminTemplateOut(BaseModel):
+    id: UUID
+    slug: str
+    name: str
+    category: str
+    tag: str
+    summary: str
+    specs_label: str
+    main_hex: str
+    accent_hex: str
+    roof_hex: str
+    sample_prompt: str
+    preset_json: Dict[str, Any]
+    thumbnail_url: Optional[str] = None
+    sort_order: int
+    is_active: bool
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AdminCatalogUpsertRequest(BaseModel):
+    slug: str
+    asset_type: str = "furniture"
+    category: str = "living"
+    kind: str
+    name: str
+    description: str = ""
+    icon: str = "📦"
+    thumbnail_url: str
+    default_color: Optional[str] = None
+    metadata_json: Dict[str, Any] = Field(default_factory=dict)
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class AdminCatalogOut(BaseModel):
+    id: UUID
+    slug: str
+    asset_type: str
+    category: str
+    kind: str
+    name: str
+    description: str
+    icon: str
+    thumbnail_url: str
+    default_color: Optional[str] = None
+    metadata_json: Dict[str, Any]
+    sort_order: int
+    is_active: bool
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AdminAICallLogDetailOut(BaseModel):
+    id: UUID
+    user_id: Optional[str] = None
+    guest_session_id: Optional[str] = None
+    design_id: Optional[UUID] = None
+    stage: str
+    provider: str
+    used_model: Optional[str] = None
+    node_base_url: Optional[str] = None
+    prompt_text: str
+    response_text: Optional[str] = None
+    response_json: Optional[Dict[str, Any]] = None
+    input_token: Optional[int] = None
+    output_token: Optional[int] = None
+    latency_ms: Optional[float] = None
+    status: str
+    http_status: Optional[int] = None
+    error_detail: Optional[str] = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class PricingMaterialOut(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    category: str
+    unit: str
+    unit_price: float
+    coverage_rate: Optional[float] = None
+    description: str
+    sort_order: int
+    is_active: bool
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class AdminPricingMaterialUpsertRequest(BaseModel):
+    code: str = Field(min_length=2, max_length=100)
+    name: str = Field(min_length=2, max_length=200)
+    category: str = "paint"  # paint | construction | finishing | addon
+    unit: str = "VNĐ/m²"
+    unit_price: float = Field(ge=0)
+    coverage_rate: Optional[float] = None
+    description: str = ""
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class AdminStatsOut(BaseModel):
+    total_users: int
+    total_templates: int
+    total_catalog_assets: int
+    total_designs: int
+    total_ai_calls: int
+    failed_ai_calls: int
+    total_input_tokens: int
+    total_output_tokens: int

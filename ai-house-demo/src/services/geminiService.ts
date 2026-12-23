@@ -1,0 +1,1391 @@
+import { PAINT_SWATCHES } from '../data/paintPalettes';
+import {
+  callBackendAIAnalyze,
+  callBackendAIChat,
+  callBackendAIComposite,
+  getSavedServerDesignId,
+} from './backendApi';
+import {
+  ArchitecturalConcept,
+  HouseConfig,
+  HouseConfigPatch,
+  PaintSwatch,
+  PaintZone,
+  RoomAction,
+  RoomType,
+} from '../types/house';
+import { computeBuildingLayout, recommendedFloorsForBedrooms } from '../utils/roomLayout';
+
+export interface InitialDesignResult {
+  patch: HouseConfigPatch;
+  appliedChanges: string[];
+  concept: ArchitecturalConcept;
+  errorNotice?: string;
+}
+
+export interface AIResponse {
+  reply: string;
+  patch: HouseConfigPatch;
+  appliedChanges: string[];
+  usedRealAI: boolean;
+  errorNotice?: string;
+}
+
+export interface CompositeResult {
+  imageUrl: string;
+  usedRealAI: boolean;
+  note: string;
+  errorNotice?: string;
+}
+
+const ENV_API_KEY = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() || '';
+const PLANNER_MODEL =
+  (import.meta.env.VITE_GEMINI_PLANNER_MODEL as string | undefined)?.trim() || 'gemini-2.5-pro';
+const CHAT_MODEL =
+  (import.meta.env.VITE_GEMINI_CHAT_MODEL as string | undefined)?.trim() || 'gemini-2.5-flash';
+const IMAGE_MODEL =
+  (import.meta.env.VITE_GEMINI_IMAGE_MODEL as string | undefined)?.trim() || 'gemini-2.5-flash-image';
+
+function parseStrictJsonFromText<T = Record<string, unknown>>(rawText: string): T {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const first = cleaned.indexOf('{');
+    const last = cleaned.lastIndexOf('}');
+    if (first !== -1 && last > first) {
+      return JSON.parse(cleaned.slice(first, last + 1)) as T;
+    }
+    throw new Error('Không phân tích được JSON từ phản hồi AI');
+  }
+}
+
+function reportAIServerLog(payload: {
+  level?: 'info' | 'error';
+  stage: string;
+  model?: string;
+  status?: number | string;
+  message: string;
+  detail?: string;
+}): void {
+  const level = payload.level || 'error';
+  if (level === 'error') {
+    console.error(`[AI-LOG][${payload.stage}]`, payload.message, payload.detail || '');
+  } else {
+    console.log(`[AI-LOG][${payload.stage}]`, payload.message);
+  }
+  try {
+    fetch('/api/ai-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, level }),
+    }).catch(() => {
+      // Ignore if running static build without Vite dev middleware
+    });
+  } catch {
+    // ignore
+  }
+}
+
+async function ensureImageDataUrl(url: string | null | undefined): Promise<string | null> {
+  if (!url) return null;
+  if (url.startsWith('data:image/')) return url;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(ENV_API_KEY);
+}
+
+const STYLE_LABELS: Record<HouseConfig['style'], string> = {
+  modern: 'Hiện đại tối giản',
+  japanese: 'Nhật Bản (Japandi)',
+  neoclassical: 'Tân cổ điển',
+  tropical: 'Nhiệt đới xanh mát',
+};
+
+const ROOF_LABELS: Record<HouseConfig['roofType'], string> = {
+  flat: 'Mái bằng',
+  japanese: 'Mái Nhật',
+  thai: 'Mái Thái',
+  'half-terrace': 'Mái lửng (kèm sân phơi)',
+  'tum-terrace': 'Tầng tum + Sân thượng',
+};
+
+/**
+ * Find closest paint swatch by hex or keyword
+ */
+function findSwatchByKeyword(text: string): PaintSwatch | null {
+  const lower = text.toLowerCase();
+  const keywordMap: Array<[string[], string]> = [
+    [['trắng sứ', 'trắng tinh', 'màu trắng'], 'dl-white-lily'],
+    [['kem ấm', 'màu kem', 'trắng kem', 'vàng kem'], 'dl-warm-cream'],
+    [['vàng cát', 'màu vàng', 'hạnh nhân'], 'dl-sandstone'],
+    [['màu be', 'beige'], 'jt-soothing-beige'],
+    [['xám sương', 'xám nhạt', 'ghi sáng'], 'dl-mist-grey'],
+    [['xám ghi', 'xám đậm', 'ghi đậm', 'màu xám'], 'dl-slate-grey'],
+    [['than chì', 'màu đen', 'đen nhám'], 'dl-charcoal'],
+    [['xanh lá', 'xô thơm', 'xanh rêu', 'xanh pastel'], 'jt-sage-green'],
+    [['xanh dương', 'xanh bắc âu', 'xanh biển'], 'jt-nordic-blue'],
+    [['xanh navy', 'xanh đậm', 'xanh than'], 'np-deep-navy'],
+    [['đất nung', 'cam đất', 'terracotta'], 'jt-terracotta'],
+    [['nâu gỗ', 'nâu xám', 'nâu nhạt'], 'np-warm-taupe'],
+    [['nâu đậm', 'nâu cà phê', 'màu nâu'], 'np-espresso'],
+    [['đỏ ngói', 'màu đỏ', 'ngói đỏ'], 'np-tile-red'],
+  ];
+
+  for (const [keywords, id] of keywordMap) {
+    if (keywords.some((k) => lower.includes(k))) {
+      return PAINT_SWATCHES.find((s) => s.id === id) || null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Smart local Vietnamese parser for Demo Mode and Step 1 initial notes
+ */
+export function parseLocalVietnameseEdit(message: string, current: HouseConfig): AIResponse {
+  const text = message.toLowerCase();
+  const patch: HouseConfigPatch = {};
+  const changes: string[] = [];
+
+  // Facade artistic style (Nhiệt đới bo cong / Vòm Địa Trung Hải / Gạch bông gió / Hiện đại)
+  if (text.includes('bo cong') || text.includes('uốn cong') || text.includes('ô thoáng hình lá') || text.includes('mảng chắn cong')) {
+    patch.facadeStyle = 'tropical-curved';
+    changes.push('Mặt tiền Nhiệt đới Bo cong nghệ thuật');
+  } else if (text.includes('vòm') || text.includes('địa trung hải') || text.includes('cổng vòm')) {
+    patch.facadeStyle = 'arch-classic';
+    changes.push('Mặt tiền Vòm Địa Trung Hải / Tân cổ điển');
+  } else if (text.includes('bông gió') || text.includes('gạch thông gió')) {
+    patch.facadeStyle = 'breeze-block';
+    changes.push('Mặt tiền Gạch bông gió chắn nắng');
+  }
+
+  // Solar panels on roof (pin mặt trời)
+  if (
+    text.includes('pin mặt trời') ||
+    text.includes('pin năng lượng') ||
+    text.includes('điện mặt trời') ||
+    text.includes('solar')
+  ) {
+    const removeSolar = text.includes('bỏ ') || text.includes('xóa ') || text.includes('gỡ ') || text.includes('không ');
+    patch.hasSolarPanels = !removeSolar;
+    changes.push(removeSolar ? 'Gỡ tấm pin năng lượng mặt trời' : 'Lắp hệ thống tấm pin năng lượng mặt trời trên mái');
+  }
+
+  // Floors
+  const floorMatch = text.match(/(\d)\s*tầng/);
+  if (floorMatch) {
+    const f = Math.max(1, Math.min(5, parseInt(floorMatch[1], 10)));
+    if (f !== current.floors) {
+      patch.floors = f;
+      changes.push(`Đổi thành ${f} tầng`);
+    }
+  } else if (text.includes('thêm 1 tầng') || text.includes('tăng tầng') || text.includes('lên tầng')) {
+    const f = Math.min(5, current.floors + 1);
+    if (f !== current.floors) {
+      patch.floors = f;
+      changes.push(`Tăng lên ${f} tầng`);
+    }
+  } else if (text.includes('bớt 1 tầng') || text.includes('giảm tầng')) {
+    const f = Math.max(1, current.floors - 1);
+    if (f !== current.floors) {
+      patch.floors = f;
+      changes.push(`Giảm xuống ${f} tầng`);
+    }
+  }
+
+  // Bedrooms (e.g. "5 phòng ngủ", "5pn", "4 ngủ")
+  const bedMatch = text.match(/(\d+)\s*(?:phòng ngủ|phong ngu|pn\b|ngủ)/);
+  if (bedMatch) {
+    const b = Math.max(1, Math.min(8, parseInt(bedMatch[1], 10)));
+    patch.bedrooms = b;
+    changes.push(`Bố trí ${b} phòng ngủ`);
+    const neededFloors = recommendedFloorsForBedrooms(b, patch.floors ?? current.floors, current.landDepth);
+    if (neededFloors > (patch.floors ?? current.floors)) {
+      patch.floors = neededFloors;
+      changes.push(`Tự động tăng lên ${neededFloors} tầng để đủ ${b} phòng ngủ`);
+    }
+  }
+
+  // Bathrooms (e.g. "3 nhà vệ sinh", "3 wc", "3 phòng tắm", "3 nvs")
+  const bathMatch = text.match(/(\d+)\s*(?:nhà vệ sinh|nha ve sinh|phòng vệ sinh|phong ve sinh|vệ sinh|ve sinh|wc\b|nvs\b|phòng tắm|toilet)/);
+  if (bathMatch) {
+    const wc = Math.max(1, Math.min(6, parseInt(bathMatch[1], 10)));
+    patch.bathrooms = wc;
+    changes.push(`Bố trí ${wc} nhà vệ sinh (WC)`);
+  }
+
+  // Dimensions (e.g. "mặt tiền 6m", "rộng 7m")
+  const widthMatch = text.match(/(?:rộng|mặt tiền|ngang)\s*(\d+(?:[.,]\d+)?)\s*m?/);
+  if (widthMatch) {
+    const w = Math.max(3.5, Math.min(18, parseFloat(widthMatch[1].replace(',', '.'))));
+    patch.landWidth = w;
+    changes.push(`Mặt tiền ${w}m`);
+  }
+
+  // House Shape (L-shape vs Rectangle / Townhouse)
+  if (text.includes('chữ l') || text.includes('chu l') || text.includes('dáng l')) {
+    patch.houseShape = 'l-shape';
+    changes.push('Chuyển sang dáng Nhà chữ L có sân góc');
+  } else if (text.includes('nhà ống') || text.includes('nha ong') || text.includes('kẹp giữa')) {
+    patch.houseShape = 'rectangle';
+    patch.sideWindowCount = 0;
+    changes.push('Tối ưu kiểu Nhà ống (tắt cửa sổ hông áp sát nhà hàng xóm)');
+  }
+
+  // Basement, Mezzanine & Elevator
+  if (text.includes('tầng hầm') || text.includes('bán hầm') || text.includes('ham de xe')) {
+    patch.hasBasement = !text.includes('bỏ ') && !text.includes('không ');
+    changes.push(patch.hasBasement ? 'Thêm tầng bán hầm để xe' : 'Bỏ tầng bán hầm');
+  }
+  if (text.includes('tầng lửng') || text.includes('tang lung') || text.includes('thông tầng')) {
+    patch.hasMezzanine = !text.includes('bỏ ') && !text.includes('không ');
+    changes.push(patch.hasMezzanine ? 'Thêm tầng lửng thông tầng' : 'Bỏ tầng lửng');
+  }
+  if (text.includes('thang máy') || text.includes('thang may') || text.includes('elevator')) {
+    patch.hasElevator = !text.includes('bỏ ') && !text.includes('không ');
+    changes.push(patch.hasElevator ? 'Thêm Thang máy gia đình xuyên tầng' : 'Bỏ thang máy gia đình');
+  }
+  if (text.includes('cầu thang bê tông') || text.includes('thang bê tông') || text.includes('bê tông đổ') || text.includes('cầu thang đúc')) {
+    patch.stairMaterial = 'concrete';
+    changes.push('Đổi sang Cầu thang bê tông đúc nguyên khối áp sát tường');
+  }
+
+  // Roof styles
+  if (text.includes('tầng tum') || text.includes('tang tum') || text.includes('tum sân thượng')) {
+    patch.roofType = 'tum-terrace';
+    changes.push('Thêm Tầng tum + Sân thượng trước/sau');
+  } else if (
+    text.includes('mái lửng') ||
+    text.includes('mai lung') ||
+    text.includes('mái nửa') ||
+    (text.includes('mái') && (text.includes('phơi') || text.includes('sân thượng')))
+  ) {
+    patch.roofType = 'half-terrace';
+    changes.push('Đổi sang Mái lửng (nửa trước mái dốc, nửa sau sân phơi thoáng)');
+  } else if (text.includes('mái nhật')) {
+    patch.roofType = 'japanese';
+    changes.push('Đổi sang Mái Nhật');
+  } else if (text.includes('mái thái')) {
+    patch.roofType = 'thai';
+    changes.push('Đổi sang Mái Thái');
+  } else if (text.includes('mái bằng') || text.includes('sân thượng')) {
+    patch.roofType = 'flat';
+    changes.push('Đổi sang Mái bằng hiện đại');
+  }
+
+  // Architectural styles
+  if (text.includes('tân cổ điển') || text.includes('cổ điển')) {
+    patch.style = 'neoclassical';
+    changes.push('Phong cách Tân cổ điển');
+  } else if (text.includes('hiện đại') || text.includes('tối giản')) {
+    patch.style = 'modern';
+    changes.push('Phong cách Hiện đại');
+  } else if (text.includes('nhật bản') || text.includes('japandi')) {
+    patch.style = 'japanese';
+    if (!patch.roofType) patch.roofType = 'japanese';
+    changes.push('Phong cách Nhật Bản');
+  } else if (text.includes('nhiệt đới') || text.includes('cây xanh') || text.includes('sân vườn')) {
+    patch.style = 'tropical';
+    patch.hasGarden = true;
+    changes.push('Phong cách Nhiệt đới nhiều cây xanh');
+  }
+
+  // Features
+  if (text.includes('bỏ ban công') || text.includes('không ban công')) {
+    patch.hasBalcony = false;
+    changes.push('Ẩn ban công');
+  } else if (text.includes('ban công')) {
+    patch.hasBalcony = true;
+    changes.push('Thêm ban công kính');
+  }
+
+  if (text.includes('lam gỗ') || text.includes('lam trang trí')) {
+    patch.hasWoodSlats = !text.includes('bỏ lam');
+    changes.push(patch.hasWoodSlats ? 'Thêm lam gỗ trang trí' : 'Bỏ lam gỗ');
+  }
+
+  if (text.includes('bỏ cổng') || text.includes('không cổng')) {
+    patch.hasGate = false;
+    changes.push('Ẩn cổng trước');
+  } else if (text.includes('thêm cổng') || text.includes('có cổng')) {
+    patch.hasGate = true;
+    changes.push('Hiển thị cổng & hàng rào');
+  }
+
+  // Garage & Car
+  if (text.includes('bỏ ô tô') || text.includes('bỏ oto') || text.includes('bỏ xe')) {
+    patch.hasCar = false;
+    changes.push('Ẩn xe ô tô');
+  } else if (text.includes('ô tô') || text.includes('oto') || text.includes('xe hơi') || text.includes('chỗ để xe') || text.includes('để xe')) {
+    patch.hasCar = true;
+    patch.hasGarage = true;
+    if (current.frontSetback < 4.5) patch.frontSetback = 4.5;
+    changes.push('Thêm chỗ để ô tô (sân 4.5m + mái che) & xe ô tô 3D');
+  }
+
+  if (text.includes('gara') || text.includes('garage')) {
+    patch.hasGarage = !text.includes('bỏ gara');
+    if (patch.hasGarage) {
+      patch.hasCar = true;
+      if (current.frontSetback < 4.5) patch.frontSetback = 4.5;
+      changes.push('Thêm gara/mái che ô tô & xe 3D');
+    } else {
+      changes.push('Ẩn mái che gara');
+    }
+  }
+
+  // Pool
+  if (text.includes('hồ bơi') || text.includes('bể bơi') || text.includes('hồ cá')) {
+    patch.hasPool = !text.includes('bỏ hồ');
+    changes.push(patch.hasPool ? 'Thêm hồ bơi / tiểu cảnh nước sân trước' : 'Ẩn hồ nước');
+  }
+
+  // Open plan & staircase position
+  if (
+    text.includes('cầu thang') ||
+    text.includes('cau thang') ||
+    text.includes('cầu than') ||
+    text.includes('lấp') ||
+    text.includes('chắn') ||
+    text.includes('mở thông') ||
+    text.includes('bỏ vách')
+  ) {
+    if (text.includes('bên trái') || text.includes('sang trái')) {
+      patch.stairPosition = 'left';
+      changes.push('Chuyển cầu thang sang bên trái');
+    } else if (text.includes('ở giữa') || text.includes('sang giữa') || text.includes('chính giữa')) {
+      patch.stairPosition = 'center';
+      changes.push('Chuyển cầu thang ra khu vực giữa nhà');
+    } else if (text.includes('cuối nhà') || text.includes('kinh doanh') || text.includes('shophouse') || text.includes('mặt bằng bán hàng')) {
+      patch.layoutPattern = 'rear-stair';
+      changes.push('Chuyển bố cục cầu thang cuối nhà (Tầng 1 thông suốt kinh doanh)');
+    } else if (text.includes('bên phải') || text.includes('sang phải')) {
+      patch.stairPosition = 'right';
+      changes.push('Chuyển cầu thang sang bên phải');
+    }
+
+    if (text.includes('thêm vách') || text.includes('ngăn kín')) {
+      patch.openPlanLiving = false;
+      changes.push('Thêm vách ngăn phòng khách (có lối đi rộng 2m)');
+    } else if (text.includes('mở thông') || text.includes('lấp') || text.includes('chắn') || text.includes('bỏ vách')) {
+      patch.openPlanLiving = true;
+      changes.push('Mở thông phòng khách – bếp – lối lên cầu thang');
+    }
+
+    // Staircase material & railing
+    if (text.includes('lan can kính') || text.includes('tay vịn kính')) {
+      patch.stairRailing = 'glass';
+      changes.push('Cập nhật lan can cầu thang kính cường lực');
+    } else if (text.includes('lan can gỗ')) {
+      patch.stairRailing = 'wood';
+      changes.push('Cập nhật lan can cầu thang gỗ');
+    } else if (text.includes('lan can sắt') || text.includes('lan can kim loại')) {
+      patch.stairRailing = 'metal';
+      changes.push('Cập nhật lan can cầu thang sắt hiện đại');
+    }
+
+    if (text.includes('cầu thang kính') || text.includes('bậc kính') || text.includes('bằng kính')) {
+      patch.stairMaterial = 'glass';
+      patch.stairRailing = 'glass';
+      changes.push('Đổi cầu thang sang vật liệu kính cường lực + lan can kính');
+    } else if (text.includes('cầu thang đá') || text.includes('đá hoa cương') || text.includes('marble')) {
+      patch.stairMaterial = 'stone';
+      changes.push('Đổi bậc cầu thang sang đá hoa cương');
+    } else if (text.includes('cầu thang sắt') || text.includes('cầu thang thép')) {
+      patch.stairMaterial = 'steel';
+      if (!patch.stairRailing) patch.stairRailing = 'metal';
+      changes.push('Đổi cầu thang sang thép/sắt hiện đại');
+    } else if (text.includes('cầu thang gỗ') || text.includes('bậc gỗ')) {
+      patch.stairMaterial = 'wood';
+      changes.push('Đổi bậc cầu thang sang gỗ ấm');
+    }
+  }
+
+  // Windows
+  if (text.includes('bỏ cửa sổ') || text.includes('ít cửa sổ')) {
+    patch.sideWindowCount = Math.max(0, (current.sideWindowCount ?? 1) - 1);
+    patch.frontExtraWindows = false;
+    changes.push(`Giảm cửa sổ hai bên xuống ${patch.sideWindowCount} cửa/tầng`);
+  } else if (text.includes('cửa sổ') || text.includes('cua so') || text.includes('thêm cửa')) {
+    const winMatch = text.match(/(\d+)\s*(?:cửa sổ|cua so)/);
+    const nextCount = winMatch
+      ? Math.max(1, Math.min(4, parseInt(winMatch[1], 10)))
+      : Math.min(4, (current.sideWindowCount ?? 1) + 1);
+    patch.sideWindowCount = nextCount;
+    patch.frontExtraWindows = true;
+    patch.windowStyle = 'large';
+    changes.push(`Thêm cửa sổ kính (${nextCount} cửa sổ mỗi bên/tầng + cửa sổ mặt tiền)`);
+  }
+
+  // Per-floor cantilever / overhang / setback parsing (e.g. "tầng 2 văng mặt trước 1.2m", "tầng 3 lùi 3m")
+  const floorOvMatch = text.match(
+    /tầng\s*(\d)\s*(?:văng|đua|nhô|thò|mở rộng|lùi|thu hẹp)[^0-9.,]*?(\d+(?:[.,]\d+)?)\s*m/
+  );
+  if (floorOvMatch) {
+    const flNum = Math.max(1, Math.min(5, parseInt(floorOvMatch[1], 10)));
+    const rawVal = parseFloat(floorOvMatch[2].replace(',', '.'));
+    const isSetback = text.includes('lùi') || text.includes('thu hẹp');
+    const signed = isSetback ? -Math.min(3.5, rawVal) : Math.min(2.5, rawVal);
+    const prevOv = current.floorOverrides?.[flNum] || { frontDelta: 0, backDelta: 0, leftDelta: 0, rightDelta: 0 };
+    const nextOv = { ...prevOv };
+
+    if (text.includes('mặt sau') || text.includes('phía sau')) {
+      nextOv.backDelta = signed;
+      changes.push(`Tầng ${flNum} ${isSetback ? 'lùi' : 'văng'} mặt sau ${rawVal}m`);
+    } else if (text.includes('2 bên') || text.includes('hai bên')) {
+      nextOv.leftDelta = signed;
+      nextOv.rightDelta = signed;
+      changes.push(`Tầng ${flNum} ${isSetback ? 'thu hẹp' : 'văng'} hai bên ${rawVal}m`);
+    } else if (text.includes('bên trái')) {
+      nextOv.leftDelta = signed;
+      changes.push(`Tầng ${flNum} ${isSetback ? 'thu hẹp' : 'văng'} bên trái ${rawVal}m`);
+    } else if (text.includes('bên phải')) {
+      nextOv.rightDelta = signed;
+      changes.push(`Tầng ${flNum} ${isSetback ? 'thu hẹp' : 'văng'} bên phải ${rawVal}m`);
+    } else {
+      nextOv.frontDelta = signed;
+      changes.push(`Tầng ${flNum} ${isSetback ? 'lùi' : 'văng'} mặt trước ${rawVal}m`);
+    }
+
+    patch.floorOverrides = {
+      ...(current.floorOverrides || {}),
+      [flNum]: nextOv,
+    };
+  }
+
+  // Explicit per-floor Room Actions (e.g. "thêm phòng đọc sách tầng 3", "thêm phòng gym tầng 2", "xóa phòng ngủ 2", "làm phòng khách rộng hơn")
+  const roomActions: RoomAction[] = [];
+  const floorRefMatch = text.match(/tầng\s*(\d)/);
+  const targetFloorNum = floorRefMatch ? Math.max(1, Math.min(5, parseInt(floorRefMatch[1], 10))) : undefined;
+
+  if (text.includes('thêm') || text.includes('có phòng thờ') || text.includes('phòng thờ')) {
+    const roomKindMap: Array<[string[], RoomType, string]> = [
+      [['giặt phơi', 'phòng giặt', 'sân phơi', 'phơi đồ'], 'laundry', 'Phòng giặt & Sân phơi'],
+      [['thay đồ', 'walk-in', 'closet'], 'dressing', 'Phòng thay đồ'],
+      [['karaoke', 'giải trí', 'rạp phim', 'xem phim'], 'entertainment', 'Phòng giải trí / Karaoke'],
+      [['trẻ em', 'phòng bé', 'phòng con'], 'kids', 'Phòng trẻ em'],
+      [['giếng trời', 'tiểu cảnh'], 'skylight', 'Giếng trời tiểu cảnh'],
+      [['phòng trà', 'sinh hoạt chung', 'shc'], 'tea-room', 'Phòng trà / SHC'],
+      [['ban công chill', 'lô gia', 'sân thượng chill'], 'balcony', 'Ban công / Lô gia'],
+      [['gara trong nhà', 'phòng gara'], 'garage-room', 'Gara ô tô trong nhà'],
+      [['đọc sách', 'làm việc', 'thư viện', 'học tập', 'study'], 'study', 'Phòng đọc sách'],
+      [['gym', 'tập thể dục', 'thể thao', 'yoga'], 'gym', 'Phòng Gym'],
+      [['phòng thờ', 'phong tho'], 'altar', 'Phòng thờ'],
+      [['phòng kho', 'kho chứa', 'nhà kho'], 'storage', 'Phòng kho'],
+      [['nhà vệ sinh', 'phòng vệ sinh', 'wc', 'toilet'], 'bathroom', 'WC mới'],
+      [['phòng ngủ', 'phong ngu'], 'bedroom', 'Phòng ngủ mới'],
+    ];
+
+    for (const [keywords, rType, rLabel] of roomKindMap) {
+      if (keywords.some((k) => text.includes(k))) {
+        if (rType === 'bedroom' && /(\d+)\s*(?:phòng ngủ|phong ngu)/.test(text) && !text.includes('thêm 1')) {
+          continue;
+        }
+        if (rType !== 'altar' && !text.includes('thêm')) {
+          continue;
+        }
+        const fl = targetFloorNum ?? Math.min(5, patch.floors ?? current.floors);
+        roomActions.push({ action: 'add', floor: fl, type: rType, label: rLabel });
+        changes.push(`Thêm ${rLabel} vào Tầng ${fl}`);
+        break;
+      }
+    }
+  }
+
+  if (text.includes('xóa ') || text.includes('bỏ ')) {
+    const delMatch = text.match(/(?:xóa|bỏ)\s+(phòng\s+[^\.,;]+|wc\s*\d*)/);
+    if (delMatch) {
+      const targetName = delMatch[1].trim();
+      roomActions.push({ action: 'remove', floor: targetFloorNum, labelMatch: targetName });
+      changes.push(`Xóa "${targetName}"`);
+    }
+  }
+
+  if (text.includes('rộng hơn') || text.includes('to hơn') || text.includes('lớn hơn')) {
+    const targetName = text.includes('phòng khách')
+      ? 'Phòng khách'
+      : text.includes('bếp')
+      ? 'Bếp'
+      : text.includes('phòng ngủ')
+      ? 'Phòng ngủ'
+      : '';
+    if (targetName) {
+      roomActions.push({ action: 'resize', floor: targetFloorNum, labelMatch: targetName, weight: 1.65 });
+      changes.push(`Mở rộng kích thước ${targetName}`);
+    }
+  }
+
+  if (roomActions.length > 0) {
+    patch.roomActions = roomActions;
+  }
+
+  // Rooftop garden
+  if (text.includes('vườn sân thượng') || text.includes('cây sân thượng')) {
+    patch.hasRooftopGarden = true;
+    changes.push('Thêm vườn cây sân thượng');
+  }
+
+  // Lighting
+  if (text.includes('buổi tối') || text.includes('ban đêm') || text.includes('bật đèn')) {
+    patch.lighting = 'night';
+    changes.push('Chế độ ánh sáng buổi tối (bật đèn mặt tiền)');
+  } else if (text.includes('hoàng hôn') || text.includes('buổi chiều') || text.includes('nắng chiều')) {
+    patch.lighting = 'sunset';
+    changes.push('Ánh sáng hoàng hôn');
+  } else if (text.includes('ban ngày') || text.includes('buổi sáng')) {
+    patch.lighting = 'day';
+    changes.push('Ánh sáng ban ngày');
+  }
+
+  // Paint colors
+  const matchedSwatch = findSwatchByKeyword(text);
+  if (matchedSwatch) {
+    let targetZone: PaintZone = 'mainWall';
+    if (text.includes('mái')) targetZone = 'roof';
+    else if (text.includes('cổng') || text.includes('hàng rào')) targetZone = 'gate';
+    else if (text.includes('nhấn') || text.includes('cột')) targetZone = 'accentWall';
+    else if (text.includes('viền') || text.includes('phào')) targetZone = 'trim';
+
+    patch.paint = { [targetZone]: matchedSwatch };
+    changes.push(`Sơn ${targetZone === 'mainWall' ? 'tường chính' : targetZone === 'roof' ? 'mái' : targetZone === 'gate' ? 'cổng' : targetZone === 'accentWall' ? 'tường nhấn' : 'viền'} màu ${matchedSwatch.name} (${matchedSwatch.brand} ${matchedSwatch.code})`);
+  }
+
+  // Feng shui / general paint advice
+  if (text.includes('mệnh mộc') || text.includes('mệnh hỏa')) {
+    const green = PAINT_SWATCHES.find((s) => s.id === 'jt-sage-green')!;
+    const cream = PAINT_SWATCHES.find((s) => s.id === 'dl-warm-cream')!;
+    patch.paint = { mainWall: cream, accentWall: green };
+    changes.push('Phối màu hợp mệnh: Kem ấm + Xanh xô thơm');
+  } else if (text.includes('mệnh kim') || text.includes('mệnh thủy')) {
+    const white = PAINT_SWATCHES.find((s) => s.id === 'dl-white-lily')!;
+    const blue = PAINT_SWATCHES.find((s) => s.id === 'jt-nordic-blue')!;
+    patch.paint = { mainWall: white, accentWall: blue };
+    changes.push('Phối màu hợp mệnh: Trắng sứ + Xanh Bắc Âu');
+  } else if (text.includes('mệnh thổ')) {
+    const sand = PAINT_SWATCHES.find((s) => s.id === 'dl-sandstone')!;
+    const brown = PAINT_SWATCHES.find((s) => s.id === 'np-espresso')!;
+    patch.paint = { mainWall: sand, accentWall: brown };
+    changes.push('Phối màu hợp mệnh: Vàng cát + Nâu cà phê');
+  }
+
+  const reply =
+    changes.length > 0
+      ? `Mình đã cập nhật mô hình 3D theo yêu cầu của bạn (${changes.join(', ')}). Bạn có thể xoay mô hình để kiểm tra hoặc bấm "Cập nhật ảnh ghép" để xem trên khu đất thật nhé!`
+      : `Mình đã ghi nhận ý tưởng "${message}". Ở chế độ Demo, bạn có thể thử các lệnh cụ thể như: "đổi sang mái Nhật", "tăng lên 3 tầng", "sơn tường màu kem ấm", "phối màu hợp mệnh Mộc", hoặc "bật đèn buổi tối". Hoặc nhập Gemini API Key ở góc trên để trò chuyện tự do với AI thật!`;
+
+  return { reply, patch, appliedChanges: changes, usedRealAI: false };
+}
+
+/**
+ * Deep architectural analysis of the Step 1 initial prompt + land specifications.
+ * Uses Gemini 2.5 Flash when API key is provided to design a cohesive concept brief + exact 3D config patch.
+ */
+export async function analyzeInitialDesignPrompt(
+  config: HouseConfig,
+  landPhotoUrl?: string | null,
+  apiKey = ENV_API_KEY
+): Promise<InitialDesignResult> {
+  const effectiveKey = apiKey.trim() || ENV_API_KEY;
+  const localParsed = parseLocalVietnameseEdit(config.userNotes || '', config);
+  const mergedPreview: HouseConfig = {
+    ...config,
+    ...localParsed.patch,
+    paint: config.paint,
+    interior: config.interior,
+  };
+
+  const buildFallbackConcept = (): ArchitecturalConcept => ({
+    title: `Biệt thự / Nhà phố ${STYLE_LABELS[mergedPreview.style]} ${mergedPreview.floors} tầng`,
+    tagline: `Thiết kế tối ưu cho khu đất ${mergedPreview.landWidth}m × ${mergedPreview.landDepth}m với ${mergedPreview.bedrooms} phòng ngủ, ${mergedPreview.bathrooms} WC và không gian mở đón sáng tự nhiên.`,
+    highlights: [
+      `Kiến trúc ${STYLE_LABELS[mergedPreview.style]} kết hợp ${ROOF_LABELS[mergedPreview.roofType]} thanh thoát`,
+      `Phòng khách liên thông bếp & cầu thang giúp không gian rộng thoáng`,
+      mergedPreview.hasGarage || mergedPreview.hasCar
+        ? `Bố trí sân trước ${mergedPreview.frontSetback}m kèm khu vực đỗ ô tô có mái che`
+        : `Sân trước ${mergedPreview.frontSetback}m đệm cây xanh giảm bụi và nắng gắt`,
+    ],
+    colorStory: `Tông chủ đạo ${config.paint.mainWall.name} kết hợp điểm nhấn ${config.paint.accentWall.name}, hài hòa ánh sáng tự nhiên.`,
+    usedRealAI: false,
+  });
+
+  const resolvedLandDataUrl = await ensureImageDataUrl(landPhotoUrl);
+  const photoMatch = resolvedLandDataUrl?.startsWith('data:image/')
+    ? resolvedLandDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/)
+    : null;
+  const hasPhoto = Boolean(photoMatch);
+
+  const prompt = `Bạn là Kiến trúc sư trưởng (Lead Architect) tại Việt Nam.
+Khách hàng vừa gửi ${hasPhoto ? 'ẢNH CHỤP THỰC TẾ KHU ĐẤT kèm ' : ''}thông số khu đất và mong muốn ban đầu cho ngôi nhà mơ ước của họ:
+- Khu đất: Mặt tiền ${config.landWidth}m × Chiều sâu ${config.landDepth}m (sân trước dự kiến ${config.frontSetback}m)
+- Số tầng dự kiến: ${config.floors} tầng | Phòng ngủ: ${config.bedrooms} | Nhà vệ sinh: ${config.bathrooms}
+- Phong cách chọn sơ bộ: ${STYLE_LABELS[config.style]} | Kiểu mái: ${ROOF_LABELS[config.roofType]}
+- Ghi chú chi tiết của chủ nhà: "${config.userNotes || 'Thiết kế đẹp, hiện đại, thoáng sáng'}"
+
+${
+  hasPhoto
+    ? `NHIỆM VỤ PHÂN TÍCH HIỆN TRẠNG ẢNH ĐẤT THẬT (RẤT QUAN TRỌNG):
+Hãy quan sát kỹ bức ảnh khu đất đính kèm:
+1. Nếu thấy 2 bên trái/phải ĐÃ CÓ NHÀ HÀNG XÓM XÂY KÍN ÁP SÁT (đất nhà ống phố):
+   - Kết luận siteType: "Nhà ống kẹp giữa 2 nhà phố"
+   - BẮT BUỘC đặt patch.sideWindowCount = 0 (tuyệt đối KHÔNG mở cửa sổ hông đâm sang tường nhà hàng xóm!), patch.houseShape = "rectangle", patch.frontSetback = 1.5 (xây sát mặt tiền ngang bằng nhà hàng xóm, không chừa sân quá sâu), patch.windowStyle = "large", patch.frontExtraWindows = true, patch.hasBalcony = true.
+   - Nếu chủ nhà không bắt buộc mái Nhật/Thái thì ưu tiên patch.roofType = "flat" (mái bằng hiện đại xây kín hết bề ngang đất áp sát 2 nhà bên cạnh).
+   - Đề xuất số tầng hài hòa với nhà hàng xóm (VD 3-4 tầng nếu hai bên là nhà 3-4 tầng, trừ khi chủ nhà yêu cầu rõ số tầng khác).
+2. Nếu thấy ĐẤT LÔ GÓC (2 mặt tiền thoáng):
+   - Kết luận siteType: "Lô góc 2 mặt tiền", đặt patch.sideWindowCount = 2.
+3. Nếu thấy ĐẤT RỘNG THOÁNG 3-4 MẶT / ĐẤT VƯỜN (không bị nhà kẹp sát 2 bên):
+   - Kết luận siteType: "Đất rộng thoáng 3-4 mặt (Biệt thự / Nhà vườn)"
+   - Đặt patch.sideWindowCount = 2 hoặc 3, có thể chọn patch.houseShape = "l-shape" (nếu đất rộng ≥ 7m hoặc chủ nhà muốn nhà chữ L/sân vườn) hoặc "rectangle", patch.hasGarden = true.
+`
+    : ''
+}
+Hãy phân tích sâu hiện trạng đất + mong muốn của chủ nhà và thiết kế một PHƯƠNG ÁN KIẾN TRÚC THẬT ẤN TƯỢNG (MAKE-WOW), đầy đủ công năng từng tầng ngay lần đầu tiên!
+Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
+{
+  "concept": {
+    "title": "Tên phương án kiến trúc ấn tượng, chuyên nghiệp (VD: Nhà Phố Hiện Đại 3 Tầng Có Thang Máy & Sân Phơi hoặc Biệt Thự Chữ L Mái Nhật)",
+    "tagline": "1 câu mô tả tinh thần kiến trúc thật cuốn hút (tối đa 28 từ)",
+    "highlights": [
+      "Điểm nhấn kiến trúc 1 ngắn gọn",
+      "Điểm nhấn công năng 2 ngắn gọn",
+      "Điểm nhấn ánh sáng/cảnh quan 3 ngắn gọn"
+    ],
+    "colorStory": "Giải thích ngắn gọn lý do chọn bảng màu sơn phù hợp phong cách này",
+    "siteAnalysis": {
+      "siteType": "Nhà ống kẹp giữa 2 nhà phố | Lô góc 2 mặt tiền | Đất rộng thoáng 3-4 mặt",
+      "neighborNotes": "1 câu nhận xét cụ thể về hiện trạng khu đất/nhà hàng xóm trong ảnh và giải pháp kiến trúc đã áp dụng"
+    }
+  },
+  "appliedChanges": ["Danh sách ngắn các yếu tố nổi bật đã thiết kế theo ảnh đất & yêu cầu (tối đa 5 mục)"],
+  "patch": {
+    // ĐẶC BIỆT QUAN TRỌNG — HÃY CHỦ ĐỘNG THIẾT KẾ MẶT BẰNG PHÒNG TỪNG TẦNG BẰNG "roomActions" (set_floor_rooms) ĐỂ MẶT CẮT 3D HIỂN THỊ CHUẨN, HỢP LÝ & ĐÚNG YÊU CẦU NHẤT!
+    // Danh sách 16 loại phòng hỗ trợ:
+    // "living" (Phòng khách + TV), "kitchen" (Bếp & Phòng ăn), "bedroom" (Phòng ngủ), "bathroom" (WC),
+    // "altar" (Phòng thờ), "study" (Phòng đọc sách/làm việc), "gym" (Phòng Gym/Yoga), "storage" (Phòng kho),
+    // "laundry" (Phòng giặt/Sân phơi), "balcony" (Ban công/Lô gia), "dressing" (Phòng thay đồ Walk-in),
+    // "entertainment" (Phòng giải trí/Karaoke), "kids" (Phòng trẻ em giường tầng),
+    // "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh), "tea-room" (Phòng trà/Sinh hoạt chung).
+    // QUY TẮC BỐ TRÍ PHÒNG ĐẸP & THỰC TẾ:
+    // - Phần tử ĐẦU TIÊN (index 0) luôn nằm ở MẶT TIỀN phía cửa chính; phần tử cuối ở phía sau.
+    // - Tầng 1: Phòng khách (hoặc Gara nếu có xe trong nhà) ở trước → Bếp & Phòng ăn → WC 1 (thêm Phòng ngủ 1 nếu nhà nhiều phòng ngủ/có người lớn tuổi).
+    // - Tầng trên: Phòng ngủ Master rộng đón sáng mặt tiền + các Phòng ngủ phụ + WC riêng/chung + các phòng chức năng chủ nhà nhắc tới (Phòng thờ tầng cao nhất phía trước, Sân phơi/Phòng giặt phía sau, Phòng làm việc, Gym...).
+    // - Đảm bảo tổng số phòng ngủ & WC khớp chính xác yêu cầu chủ nhà, không bỏ sót bất kỳ mong muốn nào trong userNotes!
+    // Ví dụ roomActions:
+    // "roomActions": [
+    //   { "action": "set_floor_rooms", "floor": 1, "rooms": [
+    //     { "type": "living", "label": "Phòng khách", "weight": 1.3 },
+    //     { "type": "kitchen", "label": "Bếp & Phòng ăn", "weight": 1.1 },
+    //     { "type": "bathroom", "label": "WC 1", "weight": 0.9 }
+    //   ]},
+    //   { "action": "set_floor_rooms", "floor": 2, "rooms": [
+    //     { "type": "bedroom", "label": "Phòng ngủ Master", "weight": 1.3 },
+    //     { "type": "bedroom", "label": "Phòng ngủ 2", "weight": 1.0 },
+    //     { "type": "bathroom", "label": "WC 2", "weight": 0.9 }
+    //   ]}
+    // ],
+    // Các trường kiến trúc khác:
+    // floors (1-5), hasBasement (boolean), hasMezzanine (boolean), hasElevator (boolean),
+    // bedrooms (1-8), bathrooms (1-6), frontSetback (1.5-8),
+    // houseShape ("rectangle"|"l-shape"),
+    // style ("modern"|"japanese"|"neoclassical"|"tropical"),
+    // facadeStyle ("modern-box"|"tropical-curved"|"arch-classic"|"breeze-block" — chọn "tropical-curved" nếu chủ nhà muốn nhà nhiệt đới bo cong/ô thoáng/giàn lam, "arch-classic" nếu muốn vòm cong Địa Trung Hải/tân cổ điển, "breeze-block" nếu muốn gạch bông gió, mặc định "modern-box"),
+    // roofType ("flat"|"japanese"|"thai"|"half-terrace"|"tum-terrace"),
+    // hasBalcony (boolean), hasWoodSlats (boolean), hasGate (boolean), hasGarden (boolean),
+    // hasGarage (boolean), hasCar (boolean), hasPool (boolean), hasRooftopGarden (boolean), hasSolarPanels (boolean — lắp tấm pin năng lượng mặt trời trên mái),
+    // openPlanLiving (boolean, nên đặt true để phòng khách - bếp thông thoáng hiện đại),
+    // layoutPattern ("mid-stair"|"rear-stair"|"side-villa" — chọn "mid-stair" cho nhà phố/nhà ống tiêu chuẩn để cầu thang gọn giữa nhà chia 2 phòng trước-sau rộng hết mặt tiền; chọn "rear-stair" nếu chủ nhà muốn Tầng 1 thông suốt làm cửa hàng/kinh doanh/shophouse hoặc cầu thang cuối nhà; chọn "side-villa" cho biệt thự mặt tiền >= 7.8m),
+    // stairPosition ("left"|"center"|"right"),
+    // stairMaterial ("concrete"|"wood"|"stone"|"glass"|"steel" — mặc định ưu tiên "concrete" cầu thang bê tông đúc sẵn áp tường trừ khi chủ nhà chọn loại khác),
+    // stairRailing ("glass"|"wood"|"metal"|"none"),
+    // floorOverrides: { "2": { frontDelta: 1.2, backDelta: 0, leftDelta: 0, rightDelta: 0 } },
+    // windowStyle ("large"|"classic"|"minimal"), sideWindowCount (0-4, BẮT BUỘC = 0 nếu kẹp giữa 2 nhà!), frontExtraWindows (boolean),
+    // interiorWallColor ("#F7F4EC" hoặc tông sáng ấm),
+    // paint: { mainWall?: "#HEX", accentWall?: "#HEX", trim?: "#HEX", roof?: "#HEX", gate?: "#HEX" }
+    // LƯU Ý MÀU SƠN: Ưu tiên tông SÁNG SỦA, ẤM ÁP chuẩn gu chủ nhà Việt Nam (trắng sứ #F4F3EE, kem ấm #EFE6D5, vàng cát #DDD0B8, phào trắng #F7F7F5, mái xanh đá #546873 hoặc đỏ ngói #8C3B2B, cổng nâu xám sáng #8F8275). TUYỆT ĐỐI TRÁNH chọn màu đen xì (#1E2A38, #2B2D42, #111111...) cho mái/cổng trừ khi chủ nhà yêu cầu rõ màu đen!
+  }
+}`;
+
+  const reqParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [{ text: prompt }];
+  if (photoMatch) {
+    reqParts.push({ inlineData: { mimeType: photoMatch[1], data: photoMatch[2] } });
+  }
+
+  // 1. Ưu tiên gọi Backend Python (ai-house-api: Muse AI + Gemini server-side + lưu ai_call_logs vào PostgreSQL)
+  const backendRes = await callBackendAIAnalyze({
+    prompt,
+    config_json: config,
+    land_photo_url: hasPhoto ? resolvedLandDataUrl : null,
+    design_id: getSavedServerDesignId(),
+  });
+  if (backendRes) {
+    if (backendRes.ok && backendRes.parsed_json) {
+      const parsed = backendRes.parsed_json as {
+        patch?: HouseConfigPatch;
+        appliedChanges?: string[];
+        concept?: {
+          title?: string;
+          tagline?: string;
+          highlights?: string[];
+          colorStory?: string;
+          siteAnalysis?: { siteType?: string; neighborNotes?: string };
+        };
+      };
+      return {
+        patch: { ...localParsed.patch, ...(parsed.patch || {}) },
+        appliedChanges:
+          Array.isArray(parsed.appliedChanges) && parsed.appliedChanges.length > 0
+            ? parsed.appliedChanges
+            : localParsed.appliedChanges,
+        concept: {
+          title: parsed.concept?.title || buildFallbackConcept().title,
+          tagline: parsed.concept?.tagline || buildFallbackConcept().tagline,
+          highlights: Array.isArray(parsed.concept?.highlights)
+            ? parsed.concept.highlights.slice(0, 3)
+            : buildFallbackConcept().highlights,
+          colorStory: parsed.concept?.colorStory || buildFallbackConcept().colorStory,
+          siteAnalysis: parsed.concept?.siteAnalysis?.siteType
+            ? {
+                siteType: String(parsed.concept.siteAnalysis.siteType),
+                neighborNotes: String(parsed.concept.siteAnalysis.neighborNotes || ''),
+              }
+            : undefined,
+          usedRealAI: true,
+        },
+      };
+    }
+    return {
+      patch: localParsed.patch,
+      appliedChanges: localParsed.appliedChanges,
+      concept: buildFallbackConcept(),
+      errorNotice:
+        backendRes.error_notice ||
+        'Chưa thể kết nối tới dịch vụ AI lúc này — hệ thống tạm dựng phương án theo thông số cơ bản.',
+    };
+  }
+
+  if (!effectiveKey) {
+    await new Promise((r) => setTimeout(r, 450));
+    return {
+      patch: localParsed.patch,
+      appliedChanges: localParsed.appliedChanges,
+      concept: buildFallbackConcept(),
+    };
+  }
+
+  try {
+    // Use configured planner model (default gemini-2.5-pro) with Multimodal Vision + fallback to chat model
+    let res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(PLANNER_MODEL)}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: reqParts }],
+          generationConfig: {
+            temperature: 0.45,
+            responseMimeType: 'application/json',
+          },
+        }),
+      }
+    );
+
+    if (!res.ok && PLANNER_MODEL !== CHAT_MODEL) {
+      res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(CHAT_MODEL)}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: reqParts }],
+            generationConfig: {
+              temperature: 0.45,
+              responseMimeType: 'application/json',
+            },
+          }),
+        }
+      );
+    }
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      reportAIServerLog({
+        stage: 'step1-analyze',
+        model: PLANNER_MODEL,
+        status: res.status,
+        message: `Gemini API HTTP ${res.status}`,
+        detail: errBody,
+      });
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    const rawText: string = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+
+    const parsed = parseStrictJsonFromText<{
+      patch?: HouseConfigPatch;
+      appliedChanges?: string[];
+      concept?: {
+        title?: string;
+        tagline?: string;
+        highlights?: string[];
+        colorStory?: string;
+        siteAnalysis?: { siteType?: string; neighborNotes?: string };
+      };
+    }>(rawText);
+
+    // Merge local deterministic parsing (so explicit counts like "5 phòng ngủ" are never missed) with Gemini's richer patch
+    const combinedPatch: HouseConfigPatch = {
+      ...localParsed.patch,
+      ...(parsed.patch || {}),
+    };
+
+    return {
+      patch: combinedPatch,
+      appliedChanges:
+        Array.isArray(parsed.appliedChanges) && parsed.appliedChanges.length > 0
+          ? parsed.appliedChanges
+          : localParsed.appliedChanges,
+      concept: {
+        title: parsed.concept?.title || buildFallbackConcept().title,
+        tagline: parsed.concept?.tagline || buildFallbackConcept().tagline,
+        highlights: Array.isArray(parsed.concept?.highlights)
+          ? parsed.concept.highlights.slice(0, 3)
+          : buildFallbackConcept().highlights,
+        colorStory: parsed.concept?.colorStory || buildFallbackConcept().colorStory,
+        siteAnalysis: parsed.concept?.siteAnalysis?.siteType
+          ? {
+              siteType: String(parsed.concept.siteAnalysis.siteType),
+              neighborNotes: String(parsed.concept.siteAnalysis.neighborNotes || ''),
+            }
+          : undefined,
+        usedRealAI: true,
+      },
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    reportAIServerLog({
+      stage: 'step1-analyze',
+      model: PLANNER_MODEL,
+      message: 'Initial prompt AI analysis failed; falling back to local parser',
+      detail: errMsg,
+    });
+    return {
+      patch: localParsed.patch,
+      appliedChanges: localParsed.appliedChanges,
+      concept: buildFallbackConcept(),
+      errorNotice: 'Chưa thể kết nối tới dịch vụ AI lúc này — hệ thống tạm dựng phương án theo thông số cơ bản.',
+    };
+  }
+}
+
+/**
+ * Chat with Gemini AI (or local Demo fallback) to advise and patch HouseConfig JSON
+ */
+export async function chatAndPatchHouse(
+  userMessage: string,
+  currentConfig: HouseConfig,
+  apiKey = ENV_API_KEY
+): Promise<AIResponse> {
+  const effectiveKey = apiKey.trim() || ENV_API_KEY;
+  const currentLayouts = computeBuildingLayout(currentConfig);
+  const systemPrompt = `Bạn là Kiến trúc sư & Chuyên gia phối màu sơn AI tại Việt Nam.
+Người dùng đang thiết kế ngôi nhà trên mảnh đất ${currentConfig.landWidth}m x ${currentConfig.landDepth}m.
+Cấu hình hiện tại & Danh sách phòng thực tế từng tầng (JSON):
+${JSON.stringify({
+  landWidth: currentConfig.landWidth,
+  landDepth: currentConfig.landDepth,
+  frontSetback: currentConfig.frontSetback,
+  floors: currentConfig.floors,
+  bedrooms: currentConfig.bedrooms,
+  bathrooms: currentConfig.bathrooms,
+  style: currentConfig.style,
+  roofType: currentConfig.roofType,
+  hasBalcony: currentConfig.hasBalcony,
+  hasWoodSlats: currentConfig.hasWoodSlats,
+  hasGate: currentConfig.hasGate,
+  hasGarden: currentConfig.hasGarden,
+  hasGarage: currentConfig.hasGarage,
+  hasCar: currentConfig.hasCar,
+  hasPool: currentConfig.hasPool,
+  hasRooftopGarden: currentConfig.hasRooftopGarden,
+  interiorWallColor: currentConfig.interiorWallColor,
+  openPlanLiving: currentConfig.openPlanLiving,
+  layoutPattern: currentConfig.layoutPattern || (currentConfig.landWidth >= 7.8 ? 'side-villa' : 'mid-stair'),
+  stairPosition: currentConfig.stairPosition,
+  stairMaterial: currentConfig.stairMaterial,
+  stairRailing: currentConfig.stairRailing,
+  windowStyle: currentConfig.windowStyle,
+  sideWindowCount: currentConfig.sideWindowCount,
+  frontExtraWindows: currentConfig.frontExtraWindows,
+  lighting: currentConfig.lighting,
+  floorsLayout: currentLayouts.map((fl) => ({
+    floor: fl.floor,
+    areaM2: fl.totalAreaM2,
+    rooms: fl.rooms.map((r) => ({ label: r.label, type: r.type, size: `${r.width}x${r.depth}m (${r.areaM2}m2)` })),
+  })),
+  paint: {
+    mainWall: currentConfig.paint.mainWall.hex,
+    accentWall: currentConfig.paint.accentWall.hex,
+    trim: currentConfig.paint.trim.hex,
+    roof: currentConfig.paint.roof.hex,
+    gate: currentConfig.paint.gate.hex,
+  },
+})}
+
+QUAN TRỌNG:
+- Bạn PHẢI cập nhật các trường tương ứng trong "patch" để mô hình 2D & 3D thay đổi thật sự!
+- Nếu người dùng muốn THÊM / XÓA / ĐỔI TÊN / MỞ RỘNG / ĐỔI VỊ TRÍ / SẮP XẾP LẠI thứ tự các phòng trên một tầng (VD: "để phòng thờ trước mặt từ cửa vào, phòng ăn lùi lại", "tầng 1 chưa có bếp", "thêm phòng đọc sách tầng 3", "đổi vị trí phòng khách và bếp") -> PHẢI dùng mảng "roomActions" trong patch!
+  LƯU Ý QUAN TRỌNG VỀ THỨ TỰ PHÒNG: Trong mảng rooms của mỗi tầng, phần tử ĐẦU TIÊN (index 0) luôn nằm ở PHÍA TRƯỚC MẶT TỪ CỬA CHÍNH ĐI VÀO, các phần tử tiếp theo đi dần về phía sau.
+  Các kiểu phòng hỗ trợ (16 loại): "living" (Phòng khách + TV), "kitchen" (Bếp + Bàn ăn), "bedroom" (Phòng ngủ), "bathroom" (WC), "altar" (Phòng thờ), "study" (Phòng đọc sách/làm việc), "gym" (Phòng Gym/Yoga), "storage" (Phòng kho), "laundry" (Phòng giặt/Sân phơi), "balcony" (Ban công/Lô gia mở), "dressing" (Phòng thay đồ Walk-in), "entertainment" (Phòng giải trí/Karaoke/Rạp phim), "kids" (Phòng trẻ em có giường tầng), "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh thông tầng), "tea-room" (Phòng trà/Sinh hoạt chung).
+  NẾU người dùng đòi 1 phòng đặc biệt chưa có tên sẵn (VD: "phòng thu âm", "phòng trưng bày rượu", "phòng nuôi mèo"), HÃY TỰ THÊM qua roomActions dùng type gần nhất ("study" | "entertainment" | "storage") và giữ nguyên label tiếng Việt đúng yêu cầu!
+  Ví dụ roomActions:
+  [
+    { "action": "set_floor_rooms", "floor": 1, "rooms": [
+      { "type": "altar", "label": "Phòng thờ", "weight": 0.9 },
+      { "type": "living", "label": "Phòng khách (có Tivi)", "weight": 1.2 },
+      { "type": "kitchen", "label": "Bếp & Phòng ăn", "weight": 1.0 },
+      { "type": "bathroom", "label": "WC 1", "weight": 1.0 }
+    ]},
+    { "action": "swap", "floor": 1, "labelA": "Phòng ăn", "labelB": "Phòng thờ" },
+    { "action": "add", "floor": 3, "type": "study", "label": "Phòng đọc sách", "weight": 1.0 },
+    { "action": "remove", "floor": 2, "labelMatch": "Phòng ngủ 2" }
+  ]
+- Nếu người dùng nhắc chưa thấy Tivi hoặc Bếp nấu -> dùng "set_floor_rooms" đảm bảo Tầng 1 có phòng type "living" (có Tivi) và "kitchen" (có Bếp nấu), đồng thời đặt interior: { tvOn: true, hiddenObjects: [] } để đảm bảo không bị ẩn!
+- Nếu người dùng yêu cầu số phòng ngủ (VD: 5 phòng ngủ) hoặc số nhà vệ sinh (VD: 3 nhà vệ sinh / 3 WC) -> đặt bedrooms và bathrooms chính xác, đồng thời tăng floors (tối đa 5) nếu số tầng hiện tại chưa đủ chứa hết số phòng ngủ đó.
+- Nếu người dùng mô tả văng tầng / đua sàn / lùi tầng (VD: "tầng 2 văng mặt trước 1.2m", "tầng 2 đua hai bên 0.8m", "tầng 3 lùi lại 3m làm sân thượng") -> PHẢI ghi vào "floorOverrides" (key là số tầng "1".."5", mỗi tầng có { frontDelta, backDelta, leftDelta, rightDelta } với số dương = văng ra, số âm = lùi vào)!
+- Nếu người dùng góp ý về vách ngăn chắn lối đi, lấp đường vào cầu thang, muốn mở thông phòng khách, hoặc đổi vị trí cầu thang -> PHẢI đặt openPlanLiving và/hoặc stairPosition ("left" | "center" | "right").
+- Nếu người dùng muốn đổi vật liệu cầu thang hoặc lan can cầu thang (VD: cầu thang bê tông đúc sẵn, cầu thang kính, lan can kính, cầu thang đá, cầu thang sắt, lan can gỗ) -> PHẢI đặt stairMaterial ("concrete"|"wood"|"stone"|"glass"|"steel") và stairRailing ("glass"|"wood"|"metal"|"none") trong patch!
+- Nếu người dùng muốn thêm thang máy / thang máy gia đình / thang máy kính -> PHẢI đặt hasElevator: true trong patch!
+- Nếu người dùng đòi thêm cửa sổ / cửa kính / lấy sáng -> tăng sideWindowCount (tối đa 4), đặt frontExtraWindows: true và windowStyle: "large".
+- Nếu người dùng đòi thêm ô tô / chỗ để ô tô / gara -> đặt hasGarage: true, hasCar: true và nếu frontSetback < 4.5 thì tăng frontSetback: 4.5.
+- Nếu người dùng đòi hồ bơi / hồ cá -> đặt hasPool: true.
+- Nếu người dùng đòi sơn màu bên trong phòng -> đặt interiorWallColor: "#HEX".
+- Nếu người dùng muốn mái lửng / nửa mái nửa sân phơi / mái có chỗ phơi quần áo -> PHẢI đặt roofType: "half-terrace" trong patch!
+- Nếu người dùng muốn tầng tum + sân thượng -> PHẢI đặt roofType: "tum-terrace"!
+- Nếu người dùng muốn tầng lửng thông tầng -> đặt hasMezzanine: true; muốn tầng hầm / bán hầm để xe -> đặt hasBasement: true!
+- QUY TẮC TRUNG THỰC TUYỆT ĐỐI: CHỈ nói đã cập nhật trên 3D những gì bạn thực sự ghi vào "patch" JSON và KHÁC với cấu hình hiện tại. Nếu người dùng yêu cầu kết cấu đặc biệt chưa có trong schema (VD: "thang máy kính", "cầu thang xoắn ốc", "nhà hình tròn"), PHẢI trả về patch: {} và trả lời trung thực rằng hệ thống 3D hiện chưa hỗ trợ tính năng đó (kèm gợi ý giải pháp gần nhất).
+
+Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không giải thích ngoài JSON) theo định dạng:
+{
+  "reply": "Câu trả lời thân thiện, ngắn gọn bằng tiếng Việt (2-3 câu)",
+  "appliedChanges": ["Danh sách ngắn các thay đổi đã áp dụng"],
+  "patch": {
+    // Chỉ bao gồm các trường cần thay đổi:
+    // floors (1-5), hasBasement (boolean), hasMezzanine (boolean), hasElevator (boolean), bedrooms (1-8), bathrooms (1-6), landWidth (3.5-18), landDepth (8-30), frontSetback (1.5-8),
+    // houseShape ("rectangle"|"l-shape"),
+    // style ("modern"|"japanese"|"neoclassical"|"tropical"),
+    // facadeStyle ("modern-box"|"tropical-curved"|"arch-classic"|"breeze-block"),
+    // roofType ("flat"|"japanese"|"thai"|"half-terrace"|"tum-terrace"), hasBalcony (boolean), hasWoodSlats (boolean),
+    // hasGate (boolean), hasGarden (boolean), hasGarage (boolean), hasCar (boolean),
+    // hasPool (boolean), hasRooftopGarden (boolean), hasSolarPanels (boolean), interiorWallColor ("#HEX"),
+    // openPlanLiving (boolean), layoutPattern ("mid-stair"|"rear-stair"|"side-villa"), stairPosition ("left"|"center"|"right"),
+    // stairMaterial ("concrete"|"wood"|"stone"|"glass"|"steel"), stairRailing ("glass"|"wood"|"metal"|"none"),
+    // floorOverrides: { "2": { frontDelta: 1.2, backDelta: 0.6, leftDelta: 0, rightDelta: 0 } },
+    // windowStyle ("large"|"classic"|"minimal"), sideWindowCount (0-4), frontExtraWindows (boolean),
+    // lighting ("day"|"sunset"|"night"),
+    // paint: { mainWall?: "#HEX", accentWall?: "#HEX", trim?: "#HEX", roof?: "#HEX", gate?: "#HEX" }
+  }
+}`;
+
+  // 1. Ưu tiên gọi Backend Python (Muse AI + Gemini server-side + lưu ai_call_logs vào PostgreSQL)
+  const fullPrompt = `${systemPrompt}\n\nYêu cầu của chủ nhà: "${userMessage}"`;
+  const backendRes = await callBackendAIChat({
+    prompt: fullPrompt,
+    user_message: userMessage,
+    config_json: currentConfig,
+    design_id: getSavedServerDesignId(),
+  });
+  if (backendRes) {
+    if (backendRes.ok && backendRes.parsed_json) {
+      const parsed = backendRes.parsed_json as {
+        reply?: string;
+        patch?: HouseConfigPatch;
+        appliedChanges?: string[];
+      };
+      return {
+        reply: parsed.reply || 'Mình đã cập nhật thiết kế theo yêu cầu của bạn.',
+        patch: parsed.patch || {},
+        appliedChanges: Array.isArray(parsed.appliedChanges) ? parsed.appliedChanges : [],
+        usedRealAI: true,
+      };
+    }
+    const fallback = parseLocalVietnameseEdit(userMessage, currentConfig);
+    return {
+      ...fallback,
+      errorNotice:
+        backendRes.error_notice ||
+        'Hiện không kết nối được với trợ lý AI — tạm xử lý bằng bộ phân tích cơ bản. Vui lòng thử lại sau.',
+      reply: `⚠️ Hiện chưa kết nối được với trợ lý AI (tạm xử lý nhanh theo từ khóa). ${fallback.reply}`,
+    };
+  }
+
+  if (!effectiveKey) {
+    await new Promise((r) => setTimeout(r, 450));
+    return parseLocalVietnameseEdit(userMessage, currentConfig);
+  }
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(CHAT_MODEL)}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+          generationConfig: {
+            temperature: 0.4,
+            responseMimeType: 'application/json',
+          },
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      reportAIServerLog({
+        stage: 'chat',
+        model: CHAT_MODEL,
+        status: res.status,
+        message: `Gemini Chat API HTTP ${res.status}`,
+        detail: errBody,
+      });
+      throw new Error(`Gemini API HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    const rawText: string = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+
+    const parsed = parseStrictJsonFromText<{
+      reply?: string;
+      patch?: HouseConfigPatch;
+      appliedChanges?: string[];
+    }>(rawText);
+
+    return {
+      reply: parsed.reply || 'Mình đã cập nhật thiết kế theo yêu cầu của bạn.',
+      patch: parsed.patch || {},
+      appliedChanges: Array.isArray(parsed.appliedChanges) ? parsed.appliedChanges : [],
+      usedRealAI: true,
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    reportAIServerLog({
+      stage: 'chat',
+      model: CHAT_MODEL,
+      message: 'Chat AI request failed; falling back to local parser',
+      detail: errMsg,
+    });
+    const fallback = parseLocalVietnameseEdit(userMessage, currentConfig);
+    return {
+      ...fallback,
+      errorNotice: 'Hiện không kết nối được với trợ lý AI — tạm xử lý bằng bộ phân tích cơ bản. Vui lòng thử lại sau.',
+      reply: `⚠️ Hiện chưa kết nối được với trợ lý AI (tạm xử lý nhanh theo từ khóa). ${fallback.reply}`,
+    };
+  }
+}
+
+/**
+ * Demo-mode photorealistic-style compositor: overlays transparent 3D snapshot onto the uploaded land photo
+ */
+async function composite3DOntoLandLocally(
+  landPhotoUrl: string,
+  houseSnapshotUrl: string,
+  config: HouseConfig
+): Promise<string> {
+  const loadImage = (src: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = src;
+    });
+
+  const [landImg, houseImg] = await Promise.all([loadImage(landPhotoUrl), loadImage(houseSnapshotUrl)]);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 640;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return landPhotoUrl;
+
+  // Draw land photo covering canvas
+  const scale = Math.max(canvas.width / landImg.width, canvas.height / landImg.height);
+  const lw = landImg.width * scale;
+  const lh = landImg.height * scale;
+  ctx.drawImage(landImg, (canvas.width - lw) / 2, (canvas.height - lh) / 2, lw, lh);
+
+  // Subtle lighting tint for sunset/night
+  if (config.lighting === 'sunset') {
+    ctx.fillStyle = 'rgba(230, 120, 45, 0.16)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  } else if (config.lighting === 'night') {
+    ctx.fillStyle = 'rgba(12, 22, 44, 0.48)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  // Ground contact shadow ellipse
+  ctx.save();
+  const shadowGrad = ctx.createRadialGradient(512, 485, 40, 512, 485, 290);
+  shadowGrad.addColorStop(0, 'rgba(15, 15, 15, 0.45)');
+  shadowGrad.addColorStop(1, 'rgba(15, 15, 15, 0)');
+  ctx.fillStyle = shadowGrad;
+  ctx.beginPath();
+  ctx.ellipse(512, 485, 290, 52, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Draw transparent 3D house snapshot positioned on the land plot
+  const houseScale = Math.min(760 / houseImg.width, 500 / houseImg.height);
+  const hw = houseImg.width * houseScale;
+  const hh = houseImg.height * houseScale;
+  ctx.drawImage(houseImg, (canvas.width - hw) / 2, 525 - hh, hw, hh);
+
+  // Clean architectural info watermark
+  ctx.fillStyle = 'rgba(28, 25, 23, 0.72)';
+  ctx.fillRect(20, 20, 395, 38);
+  ctx.fillStyle = '#FAFAF9';
+  ctx.font = '600 13px Inter, sans-serif';
+  ctx.fillText(
+    `Phối cảnh 3D ghép trên đất • ${config.landWidth}x${config.landDepth}m • ${config.floors} tầng • ${ROOF_LABELS[config.roofType]}`,
+    34,
+    44
+  );
+
+  return canvas.toDataURL('image/jpeg', 0.92);
+}
+
+/**
+ * Generates an AI photorealistic house composited onto the uploaded land photo.
+ * Uses Gemini Image Generation when API key is provided, or composites the live 3D model in Demo mode.
+ */
+export async function generateLandComposite(
+  landPhotoUrl: string,
+  houseSnapshotUrl: string | null,
+  config: HouseConfig,
+  apiKey = ENV_API_KEY,
+  forceLocal3DOverlay = false
+): Promise<CompositeResult> {
+  const effectiveKey = apiKey.trim() || ENV_API_KEY;
+  const resolvedLandPhoto = (await ensureImageDataUrl(landPhotoUrl)) || landPhotoUrl;
+  if (!forceLocal3DOverlay && resolvedLandPhoto.startsWith('data:image/')) {
+    const match = resolvedLandPhoto.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (match) {
+      const mimeType = match[1];
+      const base64Data = match[2];
+
+      // Also extract 3D house reference snapshot if available so Gemini STRICTLY matches the 3D geometry & exact layout!
+      const ref3DMatch = houseSnapshotUrl?.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      const has3DRef = Boolean(ref3DMatch);
+      const carSideDesc = config.landWidth >= 6 ? 'strictly on the LEFT side of the front yard' : 'centered in the front yard';
+      const poolSideDesc = config.hasCar || config.hasGarage ? 'on the RIGHT side of the front yard' : 'centered in the front yard';
+
+      const negativeConstraints = [
+        !config.hasCar ? 'STRICTLY NO CAR, SUV, or parked vehicle anywhere on the property.' : '',
+        !config.hasPool ? 'STRICTLY NO SWIMMING POOL, pond, or water basin.' : '',
+        !config.hasGarage ? 'STRICTLY NO CARPORT or covered garage canopy.' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const isEnclosedTownhouse = (config.sideWindowCount ?? 1) === 0;
+
+      const prompt = `STRICT ARCHITECTURAL COMPOSITING TASK:
+- IMAGE 1 is the real uploaded photograph of an empty plot of land in Vietnam.
+${
+  has3DRef
+    ? '- IMAGE 2 is the EXACT 3D architectural model designed by the homeowner. You MUST use IMAGE 2 as the strict structural, geometric, color, and layout blueprint!'
+    : ''
+}
+
+CRITICAL CONSISTENCY RULES:
+1. STRICTLY PRESERVE IMAGE 1's exact real-world background: sky, street, sidewalk, power poles, power lines, and BOTH neighboring houses on the left and right. DO NOT encroach onto, overlap, or alter the neighboring houses.
+2. ${
+        isEnclosedTownhouse
+          ? 'FULL-WIDTH WALL-TO-WALL TOWNHOUSE RULE (CRITICAL): The empty dirt lot in IMAGE 1 is sandwiched between two neighboring buildings. The new house MUST fill 100% of the horizontal width of the empty plot — touching and sealing flush wall-to-wall from the LEFT neighbor wall to the RIGHT neighbor wall with ZERO empty dirt strips, ZERO side gaps, ZERO side alleys, and ZERO side windows!'
+          : 'Fit the house cleanly inside the empty plot matching exact camera perspective and natural lighting.'
+      }
+3. ${
+        has3DRef
+          ? 'STRICTLY MATCH IMAGE 2 in every architectural detail: exact number of floors, exact roof shape, exact balcony/window style, exact paint colors, and exact front gate. Convert IMAGE 2 from a 3D model into a realistic real-world photograph sitting naturally on IMAGE 1.'
+          : 'Build the house realistically on the empty plot matching exact camera perspective and lighting.'
+      }
+4. FORBIDDEN EXTRAS: ${negativeConstraints || 'Do not invent extra structures not specified below.'}
+
+Exact House Specifications (synchronized with the 3D model):
+- Plot: ${config.landWidth}m wide × ${config.landDepth}m deep, front yard setback ${config.frontSetback}m
+- Structure: EXACTLY ${config.floors} floors, ${config.houseShape === 'l-shape' ? 'L-shaped house with protruding front-left wing and sheltered front-right courtyard' : 'full-width rectangular townhouse/villa footprint'}, ${STYLE_LABELS[config.style]}, ${ROOF_LABELS[config.roofType]}
+- Exterior paint: main wall ${config.paint.mainWall.hex}, accent wall ${config.paint.accentWall.hex}, trim ${config.paint.trim.hex}, roof ${config.paint.roof.hex}
+- Side walls & windows: ${
+        isEnclosedTownhouse
+          ? 'ENCLOSED URBAN TOWNHOUSE: 100% full-width wall-to-wall flush with left & right neighbors, ZERO side windows, ZERO side dirt gaps'
+          : `${config.sideWindowCount} side windows per floor, frame color ${config.interior?.windowFrameColor || '#26292E'}`
+      }
+- Exact yard elements: ${[
+        config.hasGarage ? `covered glass carport ${carSideDesc}` : '',
+        config.hasCar ? `white SUV parked ${carSideDesc}` : '',
+        config.hasPool ? `small courtyard pool ${poolSideDesc}` : '',
+        config.hasGate ? 'front gate & fence spanning 100% plot width' : 'open frontage',
+        config.hasGarden ? 'modest potted greenery' : '',
+      ]
+        .filter(Boolean)
+        .join(', ')}
+- Lighting: ${config.lighting === 'night' ? 'evening twilight matching the photo with warm house facade lights turned on' : config.lighting === 'sunset' ? 'warm late afternoon golden sunlight' : 'natural daylight matching IMAGE 1'}
+Output ONLY the final photorealistic composited photograph.`;
+
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+        { text: prompt },
+        { inlineData: { mimeType, data: base64Data } },
+      ];
+      if (ref3DMatch) {
+        parts.push({ inlineData: { mimeType: ref3DMatch[1], data: ref3DMatch[2] } });
+      }
+
+      // 1. Ưu tiên gọi Backend Python (/api/v1/ai/composite) để bảo mật API key & lưu log vào PostgreSQL
+      const backendComp = await callBackendAIComposite({
+        prompt,
+        land_photo_url: resolvedLandPhoto,
+        house_snapshot_url: houseSnapshotUrl,
+        design_id: getSavedServerDesignId(),
+      });
+      if (backendComp) {
+        if (backendComp.ok && backendComp.image_url) {
+          return {
+            imageUrl: backendComp.image_url,
+            usedRealAI: true,
+            note: has3DRef
+              ? 'Ảnh phối cảnh AI được dựng đồng bộ trực tiếp từ mô hình 3D hiện tại trên nền khu đất thật.'
+              : 'Ảnh phối cảnh được tạo bởi Gemini AI trên đúng nền khu đất của bạn.',
+          };
+        }
+        if (houseSnapshotUrl) {
+          const compositeUrl = await composite3DOntoLandLocally(landPhotoUrl, houseSnapshotUrl, config);
+          return {
+            imageUrl: compositeUrl,
+            usedRealAI: false,
+            errorNotice:
+              backendComp.error_notice ||
+              'Chưa thể tạo ảnh phối cảnh AI lúc này — đang tạm hiển thị bản ghép 3D. Vui lòng thử lại sau.',
+            note: '⚠️ Kết nối AI tạo ảnh đang gặp sự cố — tạm hiển thị ghép khối 3D lên ảnh đất. Bấm "Cập nhật ảnh ghép" để thử lại.',
+          };
+        }
+      }
+
+      if (!effectiveKey) {
+        // Backend chưa chạy & không có key dự phòng ở frontend -> nhảy xuống fallback 3D
+      } else {
+        let imageAiFailed = false;
+        try {
+          const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(IMAGE_MODEL)}:generateContent?key=${encodeURIComponent(effectiveKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts }],
+              generationConfig: {
+                responseModalities: ['IMAGE', 'TEXT'],
+              },
+            }),
+          }
+        );
+
+        if (res.ok) {
+          const data = await res.json();
+          const outParts = data?.candidates?.[0]?.content?.parts || [];
+          const imagePart = outParts.find((p: { inlineData?: { data: string; mimeType: string } }) => p.inlineData?.data);
+          if (imagePart?.inlineData) {
+            reportAIServerLog({
+              level: 'info',
+              stage: 'image-composite',
+              model: IMAGE_MODEL,
+              status: 200,
+              message: 'Generated AI photorealistic land composite successfully',
+            });
+            return {
+              imageUrl: `data:${imagePart.inlineData.mimeType || 'image/png'};base64,${imagePart.inlineData.data}`,
+              usedRealAI: true,
+              note: has3DRef
+                ? 'Ảnh phối cảnh AI được dựng đồng bộ trực tiếp từ mô hình 3D hiện tại trên nền khu đất thật.'
+                : 'Ảnh phối cảnh được tạo bởi Gemini AI trên đúng nền khu đất của bạn.',
+            };
+          }
+          imageAiFailed = true;
+          reportAIServerLog({
+            stage: 'image-composite',
+            model: IMAGE_MODEL,
+            status: res.status,
+            message: 'Gemini Image API returned 200 but contained no image data',
+            detail: JSON.stringify(data).slice(0, 1800),
+          });
+        } else {
+          imageAiFailed = true;
+          const errBody = await res.text().catch(() => '');
+          reportAIServerLog({
+            stage: 'image-composite',
+            model: IMAGE_MODEL,
+            status: res.status,
+            message: `Gemini Image API HTTP ${res.status}`,
+            detail: errBody,
+          });
+        }
+      } catch (err) {
+        imageAiFailed = true;
+        reportAIServerLog({
+          stage: 'image-composite',
+          model: IMAGE_MODEL,
+          message: 'Gemini Image API threw an exception',
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      // If AI image generation failed, surface a clear generic error notice alongside the local 3D fallback
+        if (imageAiFailed && houseSnapshotUrl) {
+          await new Promise((r) => setTimeout(r, 300));
+          const compositeUrl = await composite3DOntoLandLocally(landPhotoUrl, houseSnapshotUrl, config);
+          return {
+            imageUrl: compositeUrl,
+            usedRealAI: false,
+            errorNotice: 'Chưa thể tạo ảnh phối cảnh AI lúc này — đang tạm hiển thị bản ghép 3D. Vui lòng thử lại sau.',
+            note: '⚠️ Kết nối AI tạo ảnh đang gặp sự cố — tạm hiển thị ghép khối 3D lên ảnh đất. Bấm "Cập nhật ảnh ghép" để thử lại.',
+          };
+        }
+      }
+    }
+  }
+
+  // Fallback / Demo Mode: composite live 3D snapshot onto the land photo
+  await new Promise((r) => setTimeout(r, 600));
+  if (houseSnapshotUrl) {
+    const compositeUrl = await composite3DOntoLandLocally(landPhotoUrl, houseSnapshotUrl, config);
+    return {
+      imageUrl: compositeUrl,
+      usedRealAI: false,
+      note: forceLocal3DOverlay
+        ? 'Đang hiển thị ghép mô hình 3D trực tiếp lên ảnh khu đất gốc.'
+        : 'Chế độ Demo: Đang ghép trực tiếp mô hình 3D thật (đúng tỷ lệ & màu sơn) lên ảnh khu đất.',
+    };
+  }
+
+  return {
+    imageUrl: landPhotoUrl,
+    usedRealAI: false,
+    note: 'Chưa có ảnh chụp mô hình 3D để ghép.',
+  };
+}

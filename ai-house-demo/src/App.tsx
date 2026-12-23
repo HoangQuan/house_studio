@@ -1,0 +1,3027 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Box,
+  Building2,
+  Calculator,
+  Car,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  DoorOpen,
+  Download,
+  FileUp,
+  FolderOpen,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  LayoutGrid,
+  Loader2,
+  Lock,
+  Maximize2,
+  Minimize2,
+  Moon,
+  Paintbrush,
+  Redo2,
+  RotateCcw,
+  Save,
+  Send,
+  Share2,
+  Shield,
+  Sparkles,
+  Sun,
+  Sunset,
+  Trash2,
+  Undo2,
+  Upload,
+  Wand2,
+  X,
+} from 'lucide-react';
+import { AboutContactPage } from './components/AboutContactPage';
+import { AdminPage } from './components/AdminPage';
+import { Floorplan2DViewer } from './components/Floorplan2DViewer';
+import { DesignDetailPage } from './components/DesignDetailPage';
+import { HomePage } from './components/HomePage';
+import { House3DViewer, House3DViewerHandle } from './components/House3DViewer';
+import { LandPolygonEditor } from './components/LandPolygonEditor';
+import { LoginModal } from './components/LoginModal';
+import { AuthUser, clearAuthSession, fetchMeApi, getStoredUser } from './services/authApi';
+import { applyPageSEO } from './utils/seo';
+import {
+  createSampleLandPhotoDataUrl,
+  DEFAULT_PAINT_CONFIG,
+  getRecommendedLandPreset,
+  LandPhotoPreset,
+  PAINT_PRESETS,
+  PAINT_SWATCHES,
+  PAINT_ZONE_LABELS,
+  REAL_LAND_PHOTOS,
+} from './data/paintPalettes';
+import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES, HouseTemplate } from './data/houseTemplates';
+import { analyzeInitialDesignPrompt, chatAndPatchHouse, generateLandComposite } from './services/geminiService';
+import {
+  fetchPublicPricingMaterials,
+  getSavedServerDesignId,
+  PublicPricingMaterial,
+  syncDesignToBackend,
+} from './services/backendApi';
+import {
+  ArchitecturalConcept,
+  CameraViewMode,
+  ChatMessage,
+  FacadeStyle,
+  HouseConfig,
+  HouseConfigPatch,
+  HouseStyle,
+  LightingMode,
+  PaintBrand,
+  PaintSwatch,
+  PaintZone,
+  RoofType,
+} from './types/house';
+import { calculatePaintEstimate, formatVND, generateFloorSummaries } from './utils/calculations';
+import { createRectPolygon, getPolygonBounds } from './utils/landPolygon';
+import {
+  applyRoomActionsWithValidation,
+  computeBuildingLayout,
+  getFloorRoomSpecs,
+  validateArchitecturalJson,
+} from './utils/roomLayout';
+import {
+  createCompactThumbnail,
+  deleteSavedDesign,
+  exportDesignAsJson,
+  listSavedDesigns,
+  loadAutoDraft,
+  saveAutoDraft,
+  SavedDesign,
+  upsertSavedDesign,
+} from './utils/storage';
+
+const INITIAL_CONFIG: HouseConfig = {
+  landWidth: 5,
+  landDepth: 16,
+  frontSetback: 3,
+  floors: 3,
+  floorHeight: 3.4,
+  bedrooms: 3,
+  bathrooms: 2,
+  style: 'modern',
+  facadeStyle: 'modern-box',
+  studioBackdrop: 'studio',
+  roofType: 'flat',
+  hasBalcony: true,
+  hasWoodSlats: true,
+  hasGate: true,
+  hasGarden: true,
+  hasGarage: false,
+  hasCar: false,
+  hasPool: false,
+  hasRooftopGarden: false,
+  interiorWallColor: '#F7F4EC',
+  interior: {
+    tvOn: true,
+    tvChannel: 'nature',
+    tvMount: 'wall',
+    tvSizeInch: 75,
+    sofaStyle: 'l-shape',
+    sofaColor: '#6E7B85',
+    bedStyle: 'modern',
+    bedColor: '#A38F78',
+    kitchenCabinetColor: '#F2EFE9',
+    floorTile: 'marble-white',
+    doorOpen: false,
+    doorMechanism: 'swing',
+    doorMaterial: 'glass-alu',
+    doorWidth: 2.6,
+    doorHeight: 2.55,
+    windowOpen: false,
+    windowMechanism: 'casement',
+    windowFrameColor: '#26292E',
+    windowGlassTint: 'clear-blue',
+    lightsOn: true,
+    lightFixtureStyle: 'modern-ring',
+    bulbType: 'warm-3000k',
+    lightIntensity: 1.15,
+  },
+  openPlanLiving: true,
+  stairPosition: 'left',
+  stairMaterial: 'concrete',
+  stairRailing: 'glass',
+  windowStyle: 'large',
+  sideWindowCount: 2,
+  frontExtraWindows: false,
+  paint: DEFAULT_PAINT_CONFIG,
+  lighting: 'day',
+  userNotes: 'Nhà 3 tầng hiện đại, có sân để xe, thoáng sáng, 3 phòng ngủ',
+};
+
+const STEPS = [
+  { id: 1, label: 'Khu đất & Yêu cầu', icon: Upload },
+  { id: 2, label: 'Ý tưởng 3D & Ghép đất', icon: Building2 },
+  { id: 3, label: 'Phối màu sơn', icon: Paintbrush },
+  { id: 4, label: 'Tóm tắt & Dự toán', icon: Calculator },
+];
+
+function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextConfig: HouseConfig; realAppliedNotes: string[] } {
+  const nextPaint = { ...prev.paint };
+  const realAppliedNotes: string[] = [];
+
+  if (patch.paint) {
+    (Object.keys(patch.paint) as PaintZone[]).forEach((zone) => {
+      const val = patch.paint?.[zone];
+      if (!val) return;
+      if (typeof val === 'string') {
+        const matched = PAINT_SWATCHES.find((s) => s.hex.toLowerCase() === val.toLowerCase());
+        nextPaint[zone] = matched || {
+          id: `custom-${zone}-${val}`,
+          brand: 'Dulux',
+          code: val.toUpperCase(),
+          name: `Màu AI gợi ý (${val.toUpperCase()})`,
+          hex: val,
+          tone: 'neutral',
+        };
+      } else {
+        nextPaint[zone] = val;
+      }
+      realAppliedNotes.push(`Đổi màu ${PAINT_ZONE_LABELS[zone].label}`);
+    });
+  }
+
+  const { roomActions, paint: _paint, interior: interiorPatch, ...restPatch } = patch;
+  let merged: HouseConfig = {
+    ...prev,
+    ...restPatch,
+    paint: nextPaint,
+    interior: interiorPatch
+      ? {
+          ...(prev.interior || INITIAL_CONFIG.interior),
+          ...interiorPatch,
+        }
+      : prev.interior,
+  };
+
+  if (Object.keys(restPatch).length > 0) {
+    if (restPatch.floors && restPatch.floors !== prev.floors) realAppliedNotes.push(`Đổi thành ${restPatch.floors} tầng`);
+    if (restPatch.roofType && restPatch.roofType !== prev.roofType) realAppliedNotes.push(`Đổi kiểu mái`);
+    if (restPatch.facadeStyle && restPatch.facadeStyle !== prev.facadeStyle) {
+      realAppliedNotes.push(`Đổi mặt tiền: ${FACADE_STYLE_LABELS[restPatch.facadeStyle].label}`);
+    }
+    if (restPatch.floorOverrides) realAppliedNotes.push(`Cập nhật văng sàn / tường tầng`);
+    if (restPatch.stairPosition && restPatch.stairPosition !== prev.stairPosition) realAppliedNotes.push(`Dời cầu thang`);
+    if (restPatch.stairMaterial && restPatch.stairMaterial !== prev.stairMaterial) realAppliedNotes.push(`Đổi chất liệu cầu thang`);
+    if (restPatch.stairRailing && restPatch.stairRailing !== prev.stairRailing) realAppliedNotes.push(`Đổi lan can cầu thang`);
+    if (restPatch.hasCar && !prev.hasCar) realAppliedNotes.push(`Thêm ô tô 3D`);
+    if (restPatch.hasGarage && !prev.hasGarage) realAppliedNotes.push(`Thêm gara có mái che`);
+    if (restPatch.hasPool && !prev.hasPool) realAppliedNotes.push(`Thêm hồ bơi`);
+    if (restPatch.hasBasement !== undefined && restPatch.hasBasement !== prev.hasBasement) {
+      realAppliedNotes.push(restPatch.hasBasement ? `Thêm tầng bán hầm để xe` : `Bỏ tầng bán hầm`);
+    }
+    if (restPatch.hasMezzanine !== undefined && restPatch.hasMezzanine !== prev.hasMezzanine) {
+      realAppliedNotes.push(restPatch.hasMezzanine ? `Thêm tầng lửng thông tầng` : `Bỏ tầng lửng`);
+    }
+    if (restPatch.hasElevator !== undefined && restPatch.hasElevator !== prev.hasElevator) {
+      realAppliedNotes.push(restPatch.hasElevator ? `Thêm Thang máy gia đình xuyên tầng` : `Bỏ thang máy gia đình`);
+    }
+    if (restPatch.hasSolarPanels !== undefined && restPatch.hasSolarPanels !== prev.hasSolarPanels) {
+      realAppliedNotes.push(restPatch.hasSolarPanels ? `Lắp tấm pin năng lượng mặt trời trên mái` : `Gỡ tấm pin mặt trời`);
+    }
+    if (restPatch.houseShape && restPatch.houseShape !== prev.houseShape) {
+      realAppliedNotes.push(restPatch.houseShape === 'l-shape' ? `Chuyển sang dáng Nhà chữ L` : `Chuyển sang dáng Nhà vuông/ống`);
+    }
+    if (restPatch.sideWindowCount !== undefined && restPatch.sideWindowCount !== prev.sideWindowCount) {
+      realAppliedNotes.push(`Cập nhật ${restPatch.sideWindowCount} cửa sổ/bên`);
+    }
+  }
+
+  if (interiorPatch) {
+    realAppliedNotes.push(`Cập nhật nội thất (TV / Cửa / Sàn)`);
+  }
+
+  if (roomActions && roomActions.length > 0) {
+    const res = applyRoomActionsWithValidation(merged, roomActions);
+    merged = res.nextConfig;
+    realAppliedNotes.push(...res.appliedNotes);
+  }
+
+  return { nextConfig: merged, realAppliedNotes };
+}
+
+interface DimensionInputProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (val: number) => void;
+}
+
+function DimensionInput({ label, value, min, max, onChange }: DimensionInputProps) {
+  const [text, setText] = useState(String(value));
+  const [isFocused, setIsFocused] = useState(false);
+
+  useEffect(() => {
+    if (!isFocused) {
+      setText(String(value));
+    }
+  }, [value, isFocused]);
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value.replace(',', '.');
+    if (raw === '' || /^\d*\.?\d*$/.test(raw)) {
+      setText(raw);
+      const parsed = parseFloat(raw);
+      if (!Number.isNaN(parsed) && parsed > 0) {
+        onChange(parsed);
+      }
+    }
+  };
+
+  const handleBlur = () => {
+    setIsFocused(false);
+    const parsed = parseFloat(text);
+    const clamped = Number.isNaN(parsed) ? min : Math.min(max, Math.max(min, parsed));
+    onChange(clamped);
+    setText(String(clamped));
+  };
+
+  return (
+    <label className="block bg-stone-50 p-3 rounded-xl border border-stone-200 focus-within:border-stone-500 focus-within:bg-white transition-colors">
+      <span className="text-[11px] font-medium text-stone-500 block">{label}</span>
+      <input
+        type="text"
+        inputMode="decimal"
+        value={text}
+        onFocus={() => setIsFocused(true)}
+        onChange={handleChange}
+        onBlur={handleBlur}
+        className="mt-1 w-full bg-transparent text-lg font-bold text-stone-900 focus:outline-none"
+      />
+    </label>
+  );
+}
+
+const MAX_HISTORY = 60;
+const HISTORY_COALESCE_MS = 450;
+
+export default function App() {
+  const [routePath, setRoutePath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname || '/' : '/'
+  );
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getStoredUser());
+  const [showLoginModal, setShowLoginModal] = useState(false);
+
+  useEffect(() => {
+    fetchMeApi().then((u) => {
+      if (u) setCurrentUser(u);
+    });
+  }, []);
+  const navigate = useCallback((nextPath: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setRoutePath(nextPath);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => setRoutePath(window.location.pathname || '/');
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (routePath === '/studio') {
+      applyPageSEO({
+        title: 'Trình thiết kế nhà 3D Studio — Ngôi Nhà Số',
+        description:
+          'Thiết kế nhà 3D tương tác bằng tiếng Việt cùng Kiến trúc sư AI: xem mặt cắt từng tầng, kéo tường, đặt nội thất, phối màu sơn Dulux/Jotun/Nippon và ghép ảnh khu đất thật.',
+        canonicalPath: '/studio',
+      });
+    }
+  }, [routePath]);
+
+  const [step, setStep] = useState<number>(1);
+  const lastEditTimeRef = useRef<number>(0);
+  const [history, setHistory] = useState<{
+    past: HouseConfig[];
+    present: HouseConfig;
+    future: HouseConfig[];
+  }>(() => {
+    const draft = loadAutoDraft();
+    const initial = draft ? { ...INITIAL_CONFIG, ...draft } : INITIAL_CONFIG;
+    return { past: [], present: initial, future: [] };
+  });
+
+  const config = history.present;
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
+
+  const setConfig = useCallback((updater: React.SetStateAction<HouseConfig>) => {
+    const now = Date.now();
+    setHistory((prev) => {
+      const next = typeof updater === 'function' ? updater(prev.present) : updater;
+      if (next === prev.present) return prev;
+      // Coalesce rapid continuous edits (wall/furniture dragging, sliders) within 450ms into a single undo step
+      const shouldCoalesce = now - lastEditTimeRef.current < HISTORY_COALESCE_MS && prev.past.length > 0;
+      lastEditTimeRef.current = now;
+      if (shouldCoalesce) {
+        return {
+          past: prev.past,
+          present: next,
+          future: [],
+        };
+      }
+      const nextPast = [...prev.past, prev.present];
+      if (nextPast.length > MAX_HISTORY) nextPast.shift();
+      return {
+        past: nextPast,
+        present: next,
+        future: [],
+      };
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    lastEditTimeRef.current = 0;
+    setHistory((prev) => {
+      if (prev.past.length === 0) return prev;
+      const previous = prev.past[prev.past.length - 1];
+      return {
+        past: prev.past.slice(0, -1),
+        present: previous,
+        future: [prev.present, ...prev.future].slice(0, MAX_HISTORY),
+      };
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    lastEditTimeRef.current = 0;
+    setHistory((prev) => {
+      if (prev.future.length === 0) return prev;
+      const [next, ...restFuture] = prev.future;
+      return {
+        past: [...prev.past, prev.present].slice(-MAX_HISTORY),
+        present: next,
+        future: restFuture,
+      };
+    });
+  }, []);
+  const [savedDesigns, setSavedDesigns] = useState<SavedDesign[]>(() => listSavedDesigns());
+  const [currentDesignId, setCurrentDesignId] = useState<string | null>(null);
+  const [showSaveModal, setShowSaveModal] = useState(false);
+  const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [saveNameInput, setSaveNameInput] = useState('');
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [landPhoto, setLandPhoto] = useState<string>(() => createSampleLandPhotoDataUrl('townhouse'));
+  const [hasCustomLandPhoto, setHasCustomLandPhoto] = useState<boolean>(false);
+  const [compositeImage, setCompositeImage] = useState<string>('');
+  const [compositeNote, setCompositeNote] = useState<string>('');
+  const [viewMode, setViewMode] = useState<'3d' | '2d' | 'composite'>('3d');
+  const [step1LeftTab, setStep1LeftTab] = useState<'photo' | 'draw2d'>('photo');
+  const [templateFilter, setTemplateFilter] = useState<'all' | 'townhouse' | 'villa' | 'curved'>('all');
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const [concept, setConcept] = useState<ArchitecturalConcept | null>(null);
+  const [isStartingFromStep1, setIsStartingFromStep1] = useState(false);
+  const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>('exterior');
+  const [cutawayFloor, setCutawayFloor] = useState<number>(1);
+  const [selectedRoomId, setSelectedRoomId] = useState<string>('f1-living');
+  const [showBeforeLand, setShowBeforeLand] = useState(false);
+  const [autoRotate, setAutoRotate] = useState(false);
+  const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
+
+  // Paint step states
+  const [activePaintZone, setActivePaintZone] = useState<PaintZone>('mainWall');
+  const [activeBrand, setActiveBrand] = useState<PaintBrand>('Dulux');
+
+  // AI API Key & Model configured strictly via .env (end users never enter API keys)
+  const apiKey = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() || '';
+  const [aiErrorBanner, setAiErrorBanner] = useState<string | null>(null);
+  const [isGeneratingComposite, setIsGeneratingComposite] = useState(false);
+
+  // Chat states
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      id: 'welcome',
+      role: 'assistant',
+      content:
+        'Xin chào! Mình là trợ lý kiến trúc AI. Bạn cứ nhập yêu cầu tự nhiên như "đổi sang mái Nhật", "tăng lên 3 tầng", "sơn màu kem ấm" hoặc "phối màu hợp mệnh Mộc" — mô hình 3D sẽ cập nhật ngay lập tức!',
+      timestamp: Date.now(),
+    },
+  ]);
+  const [chatInput, setChatInput] = useState('');
+  const [isChatLoading, setIsChatLoading] = useState(false);
+
+  const viewerRef = useRef<House3DViewerHandle>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+  const generateBtnRef = useRef<HTMLButtonElement>(null);
+  const [highlightGenerateBtn, setHighlightGenerateBtn] = useState(false);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  // Automatically match real-world land photo (Townhouse / Villa / Garden) when user hasn't uploaded or manually chosen a land preset
+  const [manualLandPreset, setManualLandPreset] = useState<LandPhotoPreset | null>(null);
+  useEffect(() => {
+    if (hasCustomLandPhoto || manualLandPreset) return;
+    const preset = getRecommendedLandPreset(config);
+    const targetUrl = REAL_LAND_PHOTOS[preset].url;
+    setLandPhoto((prev) => (prev !== targetUrl ? targetUrl : prev));
+  }, [config.landWidth, config.floors, config.houseShape, hasCustomLandPhoto, manualLandPreset]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  // Auto-save current draft to localStorage + debounced sync to PostgreSQL backend (ai-house-api)
+  const [serverDesignId, setServerDesignId] = useState<string | null>(() => getSavedServerDesignId());
+  const [isPublicDesign, setIsPublicDesign] = useState<boolean>(false);
+  useEffect(() => {
+    saveAutoDraft(config);
+    const timer = setTimeout(() => {
+      syncDesignToBackend({
+        designId: serverDesignId,
+        userId: currentUser?.id,
+        authorName: currentUser?.full_name,
+        name: concept?.title || `Bản nháp nhà ${config.landWidth}×${config.landDepth}m (${config.floors} tầng)`,
+        status: 'draft',
+        isPublic: isPublicDesign,
+        source: 'autosave_draft',
+        templateSlug: activeTemplateId,
+        config,
+        concept,
+        createRevision: false,
+      }).then((saved) => {
+        if (saved?.id && saved.id !== serverDesignId) {
+          setServerDesignId(saved.id);
+        }
+      });
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [config, concept, activeTemplateId, serverDesignId, isPublicDesign, currentUser]);
+
+  // Allow exiting fullscreen preview with Escape key
+  useEffect(() => {
+    if (!isPreviewFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsPreviewFullscreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isPreviewFullscreen]);
+
+  // Global Undo / Redo keyboard shortcuts (Cmd+Z / Ctrl+Z, Cmd+Shift+Z / Ctrl+Y)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (canUndo) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.metaKey)) {
+        if (canRedo) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canUndo, canRedo, handleUndo, handleRedo]);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 2800);
+  };
+
+  const openSaveDialog = () => {
+    const existing = savedDesigns.find((d) => d.id === currentDesignId);
+    const defaultName =
+      existing?.name ||
+      `Nhà ${config.floors} tầng ${config.landWidth}×${config.landDepth}m (${
+        config.roofType === 'flat' ? 'Mái bằng' : config.roofType === 'japanese' ? 'Mái Nhật' : 'Mái Thái'
+      })`;
+    setSaveNameInput(defaultName);
+    setShowSaveModal(true);
+  };
+
+  const handleConfirmSave = async (asNewCopy = false) => {
+    const name = saveNameInput.trim() || `Thiết kế ${new Date().toLocaleDateString('vi-VN')}`;
+    const rawPreview = compositeImage || viewerRef.current?.captureSnapshot(false) || landPhoto;
+    const thumbnail = await createCompactThumbnail(rawPreview, 360);
+    const id = !asNewCopy && currentDesignId ? currentDesignId : `design-${Date.now()}`;
+
+    const design: SavedDesign = {
+      id,
+      name,
+      savedAt: Date.now(),
+      config,
+      thumbnail,
+      messages: messages.slice(-20),
+    };
+
+    const updated = upsertSavedDesign(design);
+    setSavedDesigns(updated);
+    setCurrentDesignId(id);
+    setShowSaveModal(false);
+    showToast(`Đã lưu "${name}" vào máy!`);
+  };
+
+  const handleLoadDesign = (design: SavedDesign) => {
+    setConfig({ ...INITIAL_CONFIG, ...design.config });
+    setCurrentDesignId(design.id);
+    if (design.messages && design.messages.length > 0) {
+      setMessages(design.messages);
+    }
+    setCompositeImage('');
+    setViewMode('3d');
+    setStep(2);
+    setShowLibraryModal(false);
+    showToast(`Đã mở lại thiết kế "${design.name}"`);
+  };
+
+  const handleDeleteDesign = (id: string) => {
+    const updated = deleteSavedDesign(id);
+    setSavedDesigns(updated);
+    if (currentDesignId === id) setCurrentDesignId(null);
+    showToast('Đã xóa thiết kế đã lưu');
+  };
+
+  const handleImportJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (!parsed?.config?.landWidth) throw new Error('Invalid file');
+        const imported: SavedDesign = {
+          id: `design-${Date.now()}`,
+          name: parsed.name || file.name.replace(/\.json$/i, ''),
+          savedAt: Date.now(),
+          config: { ...INITIAL_CONFIG, ...parsed.config },
+          thumbnail: parsed.thumbnail,
+          messages: Array.isArray(parsed.messages) ? parsed.messages : undefined,
+        };
+        const updated = upsertSavedDesign(imported);
+        setSavedDesigns(updated);
+        handleLoadDesign(imported);
+      } catch {
+        showToast('File JSON không hợp lệ!');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const [pricingMaterials, setPricingMaterials] = useState<PublicPricingMaterial[]>([]);
+  useEffect(() => {
+    fetchPublicPricingMaterials().then((rows) => {
+      if (rows.length > 0) setPricingMaterials(rows);
+    });
+  }, []);
+
+  const buildingLayouts = useMemo(() => computeBuildingLayout(config), [config]);
+  const allRooms = useMemo(() => buildingLayouts.flatMap((fl) => fl.rooms), [buildingLayouts]);
+  const floorSummaries = useMemo(() => generateFloorSummaries(config), [config]);
+  const paintEstimate = useMemo(() => calculatePaintEstimate(config, pricingMaterials), [config, pricingMaterials]);
+
+  const handleLandPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLandPhoto(reader.result);
+        setHasCustomLandPhoto(true);
+        setManualLandPreset(null);
+        setCompositeImage('');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleGenerateComposite = async (switchToCompositeTab = true, forceLocal3DOverlay = false) => {
+    if (!landPhoto) return;
+    setIsGeneratingComposite(true);
+    try {
+      // Ensure clean exterior camera angle before capturing 3D house snapshot
+      if (cameraViewMode !== 'exterior') {
+        setCameraViewMode('exterior');
+        await new Promise((r) => setTimeout(r, 140));
+      } else {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      const snapshot = viewerRef.current?.captureSnapshot(true) || null;
+      const result = await generateLandComposite(landPhoto, snapshot, config, apiKey, forceLocal3DOverlay);
+      setCompositeImage(result.imageUrl);
+      setCompositeNote(result.note);
+      if (result.errorNotice) {
+        setAiErrorBanner(result.errorNotice);
+      } else if (result.usedRealAI) {
+        setAiErrorBanner(null);
+      }
+      if (switchToCompositeTab) {
+        setViewMode('composite');
+        setShowBeforeLand(false);
+      }
+    } finally {
+      setIsGeneratingComposite(false);
+    }
+  };
+
+  const handleApplyReferenceTemplate = (tpl: HouseTemplate) => {
+    setActiveTemplateId(tpl.id);
+    setManualLandPreset(null);
+    setConfig((prev) => ({
+      ...prev,
+      ...tpl.preset,
+      landPolygon: undefined,
+      customRoomsByFloor: undefined,
+      userNotes: tpl.samplePrompt,
+      paint: {
+        ...prev.paint,
+        mainWall: {
+          ...prev.paint.mainWall,
+          hex: tpl.mainHex,
+          name: `Tông mẫu (${tpl.mainHex})`,
+        },
+        accentWall: {
+          ...prev.paint.accentWall,
+          hex: tpl.accentHex,
+          name: `Điểm nhấn (${tpl.accentHex})`,
+        },
+        roof: {
+          ...prev.paint.roof,
+          hex: tpl.roofHex,
+          name: `Mái (${tpl.roofHex})`,
+        },
+      },
+    }));
+    setHighlightGenerateBtn(true);
+    if (highlightTimerRef.current) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => setHighlightGenerateBtn(false), 12000);
+
+    // Smooth-scroll back up so the user sees the filled specs & animated AI Generate button
+    window.setTimeout(() => {
+      if (window.innerWidth < 1024 && generateBtnRef.current) {
+        generateBtnRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }, 60);
+
+    showToast(`💡 Đã áp dụng mẫu "${tpl.name}" — bấm "Tạo phương án kiến trúc 3D bằng AI" để dựng nhà ngay!`);
+  };
+
+  const handleStartFromStep1 = async () => {
+    if (isStartingFromStep1) return;
+    setHighlightGenerateBtn(false);
+    setIsStartingFromStep1(true);
+    try {
+      // Reset stale per-house interior items, walls, doors, floor overrides & custom rooms from any previous design!
+      const freshBaseConfig: HouseConfig = {
+        ...config,
+        floorOverrides: undefined,
+        customRoomsByFloor: undefined,
+        hasCar: false,
+        hasGarage: false,
+        hasPool: false,
+        interior: {
+          ...config.interior,
+          placedItems: [],
+          objectOffsets: {},
+          hiddenObjects: [],
+          removedWalls: [],
+          punchedWalls: [],
+          removedDoors: [],
+          removedWindows: [],
+          windowOffsets: {},
+          mainDoorOffsetX: 0,
+        },
+      };
+
+      const result = await analyzeInitialDesignPrompt(freshBaseConfig, landPhoto, apiKey);
+      if (result.errorNotice) {
+        setAiErrorBanner(result.errorNotice);
+      } else if (result.concept.usedRealAI) {
+        setAiErrorBanner(null);
+      }
+      let nextConfig = freshBaseConfig;
+      let repairNotes: string[] = [];
+      if (result.patch && Object.keys(result.patch).length > 0) {
+        const applied = applyConfigPatch(freshBaseConfig, result.patch);
+        const validated = validateArchitecturalJson(applied.nextConfig);
+        nextConfig = validated.config;
+        repairNotes = validated.repairNotes;
+      }
+      setConfig(nextConfig);
+      setConcept(result.concept);
+      setCompositeImage('');
+      setCompositeNote('');
+      setViewMode('3d');
+      setCameraViewMode('cutaway');
+      setCutawayFloor(1);
+      setStep(2);
+
+      const allInitChanges = [...result.appliedChanges, ...repairNotes];
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `init-${Date.now()}`,
+          role: 'assistant',
+          content: `✨ Đã dựng xong phương án "${result.concept.title}" (${nextConfig.landWidth}m × ${nextConfig.landDepth}m, ${nextConfig.floors} tầng, ${nextConfig.bedrooms} PN, ${nextConfig.bathrooms} WC) ở chế độ Mặt cắt 3D Tầng 1! Bạn xem bố trí các phòng từng tầng, kéo chỉnh hoặc chat thêm cho thật ưng ý — khi nào thấy ổn hãy bấm "Ghép lên ảnh đất" ở góc trên để AI vẽ phối cảnh thực tế nhé!`,
+          appliedChanges: allInitChanges.length > 0 ? allInitChanges : undefined,
+          timestamp: Date.now(),
+        },
+      ]);
+    } finally {
+      setIsStartingFromStep1(false);
+    }
+  };
+
+  const handleSendChat = async (overrideText?: string) => {
+    const text = (overrideText ?? chatInput).trim();
+    if (!text || isChatLoading) return;
+
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      content: text,
+      timestamp: Date.now(),
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setChatInput('');
+    setIsChatLoading(true);
+
+    try {
+      const res = await chatAndPatchHouse(text, config, apiKey);
+      if (res.errorNotice) {
+        setAiErrorBanner(res.errorNotice);
+      } else if (res.usedRealAI) {
+        setAiErrorBanner(null);
+      }
+      let verifiedChanges: string[] = [];
+      if (res.patch && Object.keys(res.patch).length > 0) {
+        const applied = applyConfigPatch(config, res.patch);
+        const validated = validateArchitecturalJson(applied.nextConfig);
+        setConfig(validated.config);
+        verifiedChanges = [...applied.realAppliedNotes, ...validated.repairNotes];
+      }
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          content:
+            verifiedChanges.length > 0
+              ? res.reply
+              : `${res.reply}\n\n⚠️ Lưu ý hệ thống: Chưa có trường JSON 3D nào thay đổi (có thể trùng cấu hình hiện tại hoặc yêu cầu cần chỉnh thủ công trên mô hình 3D).`,
+          appliedChanges: verifiedChanges.length > 0 ? verifiedChanges : undefined,
+          timestamp: Date.now(),
+        },
+      ]);
+    } finally {
+      setIsChatLoading(false);
+    }
+  };
+
+  const handleSelectSwatch = (swatch: PaintSwatch) => {
+    setConfig((prev) => ({
+      ...prev,
+      paint: {
+        ...prev.paint,
+        [activePaintZone]: swatch,
+      },
+    }));
+  };
+
+  const handleDownloadPreview = () => {
+    const url = viewMode === 'composite' && compositeImage ? compositeImage : viewerRef.current?.captureSnapshot(false);
+    if (!url) return;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ai-home-${config.landWidth}x${config.landDepth}-${config.floors}tang.png`;
+    a.click();
+  };
+
+  const quickPromptsStep2 = [
+    'Thêm phòng đọc sách tầng 3',
+    'Tầng 2 văng mặt trước 1.2m',
+    'Thêm ô tô & chỗ để xe',
+    'Đổi cầu thang kính lan can kính',
+    'Bật đèn buổi tối',
+  ];
+
+  const quickPromptsStep3 = [
+    'Sơn tường màu kem ấm',
+    'Sơn tường nhấn xám ghi đậm',
+    'Phối màu hợp mệnh Mộc',
+    'Phối màu hợp mệnh Kim',
+    'Xem ánh sáng hoàng hôn',
+  ];
+
+  const handleTogglePublicDesign = async () => {
+    if (!currentUser) {
+      showToast('🔒 Vui lòng đăng nhập để đặt chế độ Công khai cho thiết kế!');
+      setShowLoginModal(true);
+      return;
+    }
+    const nextPublic = !isPublicDesign;
+    setIsPublicDesign(nextPublic);
+    const rawSnap = viewerRef.current?.captureSnapshot(false) || undefined;
+    const thumb = rawSnap ? await createCompactThumbnail(rawSnap) : undefined;
+    const saved = await syncDesignToBackend({
+      designId: serverDesignId,
+      userId: currentUser.id,
+      authorName: currentUser.full_name,
+      name: concept?.title || `Nhà ${config.landWidth}×${config.landDepth}m (${config.floors} tầng)`,
+      status: nextPublic ? 'published' : 'draft',
+      isPublic: nextPublic,
+      source: 'manual',
+      revisionNote: nextPublic ? 'Đặt chế độ Công khai lên Trang chủ' : 'Chuyển về chế độ Riêng tư',
+      templateSlug: activeTemplateId,
+      config,
+      concept,
+      thumbnailUrl: thumb,
+      createRevision: false,
+    });
+    if (saved?.id) setServerDesignId(saved.id);
+    showToast(
+      nextPublic
+        ? '🌐 Đã đặt chế độ Công khai — thiết kế sẽ hiển thị trên Bảng xếp hạng Trang chủ!'
+        : '🔒 Đã chuyển về Riêng tư (ẩn khỏi Trang chủ, ai có link chia sẻ vẫn xem được).'
+    );
+  };
+
+  const handleShareDesign = async () => {
+    if (!currentUser) {
+      showToast('🔒 Vui lòng đăng nhập để chia sẻ thiết kế cho bạn bè!');
+      setShowLoginModal(true);
+      return;
+    }
+    const rawSnap = viewerRef.current?.captureSnapshot(false) || undefined;
+    const thumb = rawSnap ? await createCompactThumbnail(rawSnap) : undefined;
+    const designTitle = concept?.title || `Nhà ${config.landWidth}×${config.landDepth}m (${config.floors} tầng)`;
+
+    // 1. Try saving to PostgreSQL backend first for cross-device sharing
+    const serverSaved = await syncDesignToBackend({
+      designId: serverDesignId,
+      userId: currentUser.id,
+      authorName: currentUser.full_name,
+      name: designTitle,
+      status: 'published',
+      isPublic: isPublicDesign,
+      source: 'manual',
+      revisionNote: 'Xuất bản link tham quan 3D',
+      templateSlug: activeTemplateId,
+      config,
+      concept,
+      thumbnailUrl: thumb,
+      createRevision: true,
+    });
+
+    let shareId = serverSaved?.id || '';
+    if (serverSaved?.id) {
+      setServerDesignId(serverSaved.id);
+    } else {
+      // 2. Fallback to localStorage saved design so sharing & preview works seamlessly offline too
+      const localId = currentDesignId || `design-${Date.now()}`;
+      const updatedList = upsertSavedDesign({
+        id: localId,
+        name: designTitle,
+        savedAt: Date.now(),
+        config,
+        thumbnail: thumb,
+      });
+      setCurrentDesignId(localId);
+      setSavedDesigns(updatedList);
+      shareId = localId;
+    }
+
+    const shareUrl = `${window.location.origin}/design/${shareId}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('🔗 Đã sao chép link tham quan 3D! Đang mở trang chi tiết...');
+    } catch {
+      showToast('🔗 Đang mở trang chi tiết tham quan 3D...');
+    }
+    navigate(`/design/${shareId}`);
+  };
+
+  if (routePath === '/') {
+    return (
+      <>
+        <HomePage
+          currentUser={currentUser}
+          onStartStudio={() => {
+            setStep(1);
+            navigate('/studio');
+          }}
+          onTryTemplateInStudio={(tpl) => {
+            handleApplyReferenceTemplate(tpl);
+            setStep(1);
+            navigate('/studio');
+          }}
+          onViewTemplateDetail={(slug) => navigate(`/design/tpl-${slug}`)}
+          onViewPublicDesign={(designId) => navigate(`/design/${designId}`)}
+          onOpenAbout={() => navigate('/gioi-thieu')}
+          onOpenLogin={() => setShowLoginModal(true)}
+          onOpenAdmin={() => navigate('/admin')}
+        />
+        {showLoginModal && (
+          <LoginModal
+            onClose={() => setShowLoginModal(false)}
+            onSuccess={(u) => {
+              setCurrentUser(u);
+              setShowLoginModal(false);
+              if (u.role === 'ADMIN' || u.role === 'COMPANY_ADMIN') {
+                navigate('/admin');
+              }
+            }}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (routePath === '/gioi-thieu' || routePath === '/about' || routePath === '/lien-he') {
+    return (
+      <AboutContactPage
+        onBackHome={() => navigate('/')}
+        onStartStudio={() => {
+          setStep(1);
+          navigate('/studio');
+        }}
+      />
+    );
+  }
+
+  if (routePath === '/admin') {
+    return (
+      <>
+        <AdminPage
+          currentUser={currentUser}
+          onBackHome={() => navigate('/')}
+          onOpenLogin={() => setShowLoginModal(true)}
+          onLogout={() => {
+            clearAuthSession();
+            setCurrentUser(null);
+            navigate('/');
+          }}
+        />
+        {showLoginModal && (
+          <LoginModal
+            onClose={() => setShowLoginModal(false)}
+            onSuccess={(u) => {
+              setCurrentUser(u);
+              setShowLoginModal(false);
+            }}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (routePath.startsWith('/design/')) {
+    const slugOrId = decodeURIComponent(routePath.slice('/design/'.length).replace(/\/+$/, ''));
+    return (
+      <>
+        <DesignDetailPage
+          designSlugOrId={slugOrId}
+          baseInitialConfig={INITIAL_CONFIG}
+          currentUser={currentUser}
+          onOpenLogin={() => setShowLoginModal(true)}
+          onBackHome={() => navigate('/')}
+          onCloneToStudio={(clonedCfg, clonedConcept, clonedTitle) => {
+            setConfig(clonedCfg);
+            setConcept(clonedConcept);
+            setStep(2);
+            setViewMode('3d');
+            setCameraViewMode('cutaway');
+            setCutawayFloor(1);
+            showToast(`✨ Đã mở "${clonedTitle}" trong AI Studio — bạn có thể chỉnh sửa tự do!`);
+            navigate('/studio');
+          }}
+        />
+        {showLoginModal && (
+          <LoginModal
+            onClose={() => setShowLoginModal(false)}
+            onSuccess={(u) => {
+              setCurrentUser(u);
+              setShowLoginModal(false);
+            }}
+          />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-stone-50 text-stone-900">
+      {/* ================= HEADER ================= */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200">
+        {/* Row 1: Brand + Actions */}
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              title="Quay về Trang chủ giới thiệu"
+              className="flex items-center gap-2 text-left hover:opacity-85 transition-opacity cursor-pointer shrink-0"
+            >
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-stone-900 text-amber-400 flex items-center justify-center shadow-sm shrink-0">
+                <Sparkles className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div className="whitespace-nowrap">
+                <h1 className="font-extrabold text-sm sm:text-base leading-tight tracking-tight">Ngôi Nhà Số</h1>
+                <p className="hidden lg:block text-[11px] text-stone-500 leading-tight">
+                  Từ ảnh khu đất đến 3D &amp; màu sơn
+                </p>
+              </div>
+            </button>
+
+            <span
+              className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border whitespace-nowrap shrink-0 ${
+                apiKey
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-stone-100 border-stone-200 text-stone-600'
+              }`}
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>{apiKey ? 'AI Kiến trúc sư' : 'Chế độ Demo'}</span>
+            </span>
+          </div>
+
+          {/* Right Action Buttons: Undo / Redo / Admin / Visibility / Share / Save / Library */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <div className="flex items-center bg-stone-100 p-0.5 rounded-lg border border-stone-200 shrink-0">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                title={canUndo ? `Hoàn tác (${history.past.length} bước • ⌘Z / Ctrl+Z)` : 'Chưa có thao tác để hoàn tác'}
+                className="p-1.5 rounded-md text-stone-700 hover:bg-white hover:shadow-xs disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:shadow-none disabled:cursor-not-allowed transition-all cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!canRedo}
+                title={canRedo ? `Làm lại (${history.future.length} bước • ⇧⌘Z / Ctrl+Y)` : 'Chưa có thao tác để làm lại'}
+                className="p-1.5 rounded-md text-stone-700 hover:bg-white hover:shadow-xs disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:shadow-none disabled:cursor-not-allowed transition-all cursor-pointer"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {currentUser && (currentUser.role === 'ADMIN' || currentUser.role === 'COMPANY_ADMIN') && (
+              <button
+                type="button"
+                onClick={() => navigate('/admin')}
+                title="Mở trang Quản trị hệ thống"
+                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-stone-900 hover:bg-stone-800 text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Admin</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleTogglePublicDesign}
+              title={
+                isPublicDesign
+                  ? 'Đang Công khai trên Bảng xếp hạng Trang chủ (Bấm để ẩn khỏi Trang chủ)'
+                  : 'Đang Riêng tư — ẩn khỏi Trang chủ, ai có link chia sẻ vẫn xem được (Bấm để Công khai)'
+              }
+              className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isPublicDesign
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : 'bg-white hover:bg-stone-100 text-stone-700 border-stone-200'
+              }`}
+            >
+              {isPublicDesign ? (
+                <Globe className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+              )}
+              <span className="hidden md:inline">{isPublicDesign ? 'Công khai' : 'Riêng tư'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleShareDesign}
+              title="Tạo link trang tham quan 3D chuẩn SEO để chia sẻ"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Share2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Chia sẻ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openSaveDialog}
+              title="Lưu thiết kế hiện tại vào máy"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Save className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Lưu</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowLibraryModal(true)}
+              title="Mở danh sách thiết kế đã lưu"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-stone-100 text-stone-800 border border-stone-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span className="hidden md:inline">Đã lưu</span>
+              {savedDesigns.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-stone-900 text-white text-[10px] font-bold">
+                  {savedDesigns.length}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Clean Responsive 4-Step Progress Stepper (never wraps or overflows) */}
+        <nav
+          aria-label="Các bước thiết kế"
+          className="border-t border-stone-100 bg-stone-50/90"
+        >
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 py-1.5 flex items-center justify-start md:justify-center gap-1.5 overflow-x-auto">
+            {STEPS.map((s) => {
+              const Icon = s.icon;
+              const isActive = step === s.id;
+              const isDone = step > s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setStep(s.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-stone-900 text-white shadow-xs'
+                      : isDone
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+                      : 'bg-white text-stone-600 border border-stone-200/80 hover:text-stone-900 hover:bg-stone-100'
+                  }`}
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
+                      isActive
+                        ? 'bg-amber-400 text-stone-950'
+                        : isDone
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-stone-200 text-stone-600'
+                    }`}
+                  >
+                    {isDone ? <Check className="w-2.5 h-2.5" /> : s.id}
+                  </span>
+                  <Icon className="w-3.5 h-3.5 hidden sm:block shrink-0" />
+                  <span>{s.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </header>
+
+      {/* ================= MAIN CONTENT ================= */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+        {aiErrorBanner && (
+          <div className="mb-4 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs shadow-xs">
+            <span className="font-medium">⚠️ {aiErrorBanner}</span>
+            <button
+              type="button"
+              onClick={() => setAiErrorBanner(null)}
+              title="Đóng thông báo"
+              className="p-1 rounded-lg hover:bg-amber-200/60 text-amber-800 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        {/* ==================== STEP 1: LAND & SPECS ==================== */}
+        {step === 1 && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Left: Land Photo Upload OR 2D Drag-and-Drop Land Shape Editor */}
+            <div className="lg:col-span-6 bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setStep1LeftTab('photo')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      step1LeftTab === 'photo'
+                        ? 'bg-white text-stone-900 shadow-xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    1. Ảnh khu đất
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!config.landPolygon) {
+                        setConfig((prev) => ({
+                          ...prev,
+                          landPolygon: createRectPolygon(prev.landWidth, prev.landDepth),
+                        }));
+                      }
+                      setStep1LeftTab('draw2d');
+                    }}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      step1LeftTab === 'draw2d'
+                        ? 'bg-amber-500 text-white shadow-xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    Vẽ dáng đất 2D (Kéo thả)
+                  </button>
+                </div>
+
+                {step1LeftTab === 'photo' && (
+                  <div className="flex flex-wrap items-center gap-1 bg-stone-100 p-0.5 rounded-lg">
+                    {(['townhouse', 'villa', 'garden'] as LandPhotoPreset[]).map((preset) => {
+                      const active = !hasCustomLandPhoto && landPhoto === REAL_LAND_PHOTOS[preset].url;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            setHasCustomLandPhoto(false);
+                            setManualLandPreset(preset);
+                            setLandPhoto(REAL_LAND_PHOTOS[preset].url);
+                            setCompositeImage('');
+                          }}
+                          className={`text-[11px] font-semibold px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                            active ? 'bg-white text-amber-800 shadow-xs' : 'text-stone-600 hover:text-stone-900'
+                          }`}
+                        >
+                          {REAL_LAND_PHOTOS[preset].label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {step1LeftTab === 'photo' ? (
+                <>
+                  <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-stone-100 border-2 border-dashed border-stone-300 group">
+                    {landPhoto ? (
+                      <img src={landPhoto} alt="Khu đất" className="w-full h-full object-cover" />
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center text-stone-400">
+                        <ImageIcon className="w-10 h-10 mb-2" />
+                        <span className="text-sm">Chưa có ảnh khu đất</span>
+                      </div>
+                    )}
+
+                    <label className="absolute inset-0 bg-stone-900/0 group-hover:bg-stone-900/40 transition-all flex items-center justify-center cursor-pointer">
+                      <span className="opacity-0 group-hover:opacity-100 transition-opacity bg-white text-stone-900 px-4 py-2 rounded-xl text-xs font-semibold shadow-md flex items-center gap-2">
+                        <Upload className="w-4 h-4" />
+                        Tải ảnh khu đất từ máy
+                      </span>
+                      <input type="file" accept="image/*" onChange={handleLandPhotoUpload} className="hidden" />
+                    </label>
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs text-stone-500 bg-stone-50 p-3 rounded-xl">
+                    <span>
+                      Đất bị méo, nở hậu hoặc thừa thẹo? Chuyển sang tab{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!config.landPolygon) {
+                            setConfig((prev) => ({
+                              ...prev,
+                              landPolygon: createRectPolygon(prev.landWidth, prev.landDepth),
+                            }));
+                          }
+                          setStep1LeftTab('draw2d');
+                        }}
+                        className="font-semibold text-amber-700 underline cursor-pointer"
+                      >
+                        Vẽ dáng đất 2D
+                      </button>{' '}
+                      để kéo thả đúng hình dáng thật!
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <LandPolygonEditor
+                  polygon={config.landPolygon || createRectPolygon(config.landWidth, config.landDepth)}
+                  landWidth={config.landWidth}
+                  landDepth={config.landDepth}
+                  onChange={(nextPoly) => {
+                    const bounds = getPolygonBounds(nextPoly);
+                    setConfig((prev) => ({
+                      ...prev,
+                      landPolygon: nextPoly,
+                      landWidth: Math.max(3.5, Math.min(18, bounds.width)),
+                      landDepth: Math.max(8, Math.min(30, bounds.depth)),
+                    }));
+                  }}
+                />
+              )}
+            </div>
+
+            {/* Right: Specs & Requirements */}
+            <div className="lg:col-span-6 bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-5">
+              <div>
+                <h2 className="font-semibold text-base">2. Thông số kỹ thuật & Mong muốn</h2>
+                <p className="text-xs text-stone-500 mt-0.5">
+                  Nhập kích thước thật để hệ thống dựng đúng tỷ lệ và tính dự toán sơn chính xác
+                </p>
+              </div>
+
+              {/* Dimensions Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <DimensionInput
+                  label="Mặt tiền (m)"
+                  value={config.landWidth}
+                  min={3.5}
+                  max={18}
+                  onChange={(val) => setConfig((prev) => ({ ...prev, landWidth: val, landPolygon: undefined }))}
+                />
+                <DimensionInput
+                  label="Chiều sâu (m)"
+                  value={config.landDepth}
+                  min={8}
+                  max={30}
+                  onChange={(val) => setConfig((prev) => ({ ...prev, landDepth: val, landPolygon: undefined }))}
+                />
+                <DimensionInput
+                  label="Sân trước (m)"
+                  value={config.frontSetback}
+                  min={1.5}
+                  max={8}
+                  onChange={(val) => setConfig((prev) => ({ ...prev, frontSetback: val }))}
+                />
+                <label className="block bg-stone-50 p-3 rounded-xl border border-stone-200">
+                  <span className="text-[11px] font-medium text-stone-500 block">Số tầng</span>
+                  <select
+                    value={config.floors}
+                    onChange={(e) => setConfig({ ...config, floors: Number(e.target.value) })}
+                    className="mt-1 w-full bg-transparent text-lg font-bold text-stone-900 focus:outline-none cursor-pointer"
+                  >
+                    <option value={1}>1 tầng</option>
+                    <option value={2}>2 tầng</option>
+                    <option value={3}>3 tầng</option>
+                    <option value={4}>4 tầng</option>
+                    <option value={5}>5 tầng</option>
+                  </select>
+                </label>
+              </div>
+
+              {/* Bedrooms & Bathrooms Quick Selectors */}
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block bg-stone-50 p-3 rounded-xl border border-stone-200">
+                  <span className="text-[11px] font-medium text-stone-500 block">Số phòng ngủ</span>
+                  <select
+                    value={config.bedrooms}
+                    onChange={(e) => setConfig({ ...config, bedrooms: Number(e.target.value) })}
+                    className="mt-1 w-full bg-transparent text-base font-bold text-stone-900 focus:outline-none cursor-pointer"
+                  >
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                      <option key={n} value={n}>
+                        {n} phòng ngủ
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block bg-stone-50 p-3 rounded-xl border border-stone-200">
+                  <span className="text-[11px] font-medium text-stone-500 block">Số nhà vệ sinh (WC)</span>
+                  <select
+                    value={config.bathrooms}
+                    onChange={(e) => setConfig({ ...config, bathrooms: Number(e.target.value) })}
+                    className="mt-1 w-full bg-transparent text-base font-bold text-stone-900 focus:outline-none cursor-pointer"
+                  >
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>
+                        {n} nhà vệ sinh
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {/* Style Selection */}
+              <div>
+                <span className="text-xs font-semibold text-stone-700 block mb-2">Phong cách kiến trúc</span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(
+                    [
+                      ['modern', 'Hiện đại'],
+                      ['japanese', 'Nhật Bản'],
+                      ['neoclassical', 'Tân cổ điển'],
+                      ['tropical', 'Nhiệt đới'],
+                    ] as Array<[HouseStyle, string]>
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      onClick={() =>
+                        setConfig({
+                          ...config,
+                          style: val,
+                          roofType: val === 'japanese' ? 'japanese' : val === 'neoclassical' ? 'thai' : config.roofType,
+                        })
+                      }
+                      className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                        config.style === val
+                          ? 'bg-stone-900 text-white border-stone-900 shadow-sm'
+                          : 'bg-white text-stone-700 border-stone-200 hover:border-stone-400'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Roof Selection */}
+              <div>
+                <span className="text-xs font-semibold text-stone-700 block mb-2">Kiểu mái</span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['flat', 'Mái bằng (Sân thượng)'],
+                      ['japanese', 'Mái Nhật (4 dốc)'],
+                      ['thai', 'Mái Thái (Chữ A)'],
+                    ] as Array<[RoofType, string]>
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      onClick={() => setConfig({ ...config, roofType: val })}
+                      className={`py-2 px-3 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
+                        config.roofType === val
+                          ? 'bg-amber-50 text-amber-900 border-amber-400 font-semibold'
+                          : 'bg-white text-stone-600 border-stone-200 hover:border-stone-400'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Hero Free-form Prompt Box (Centerpiece for detailed homeowner requirements!) */}
+              <div className="p-3.5 rounded-2xl bg-amber-50/70 border-2 border-amber-300/80 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-amber-600" />
+                    Mô tả chi tiết ngôi nhà mong muốn (Prompt tự do cho AI)
+                  </label>
+                  <span className="text-[10px] font-semibold bg-amber-200/80 text-amber-900 px-2 py-0.5 rounded-full">
+                    Quan trọng nhất
+                  </span>
+                </div>
+                <textarea
+                  rows={4}
+                  value={config.userNotes}
+                  onChange={(e) => setConfig({ ...config, userNotes: e.target.value })}
+                  placeholder="Mô tả càng chi tiết, AI dựng 3D & phối cảnh càng sát ý! VD: Nhà 3 tầng phong cách nhiệt đới, tầng 2 văng mặt trước 1.2m, tầng 3 lùi 3m làm sân thượng trồng cây, có gara ô tô, cầu thang kính, 5 phòng ngủ và 3 nhà vệ sinh..."
+                  className="w-full rounded-xl border border-amber-300 bg-white p-3 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'mặt tiền nhiệt đới bo cong',
+                    'ban công vòm Địa Trung Hải',
+                    'gạch bông gió chắn nắng',
+                    'tầng 2 văng mặt trước 1.2m',
+                    'có thang máy gia đình',
+                    'có gara và ô tô',
+                  ].map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          userNotes: prev.userNotes.toLowerCase().includes(chip.toLowerCase())
+                            ? prev.userNotes
+                            : prev.userNotes.trim()
+                            ? `${prev.userNotes.trim()}, ${chip}`
+                            : chip,
+                        }))
+                      }
+                      className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white border border-amber-200 text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer"
+                    >
+                      + {chip}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                {highlightGenerateBtn && !isStartingFromStep1 && (
+                  <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-3 py-1 animate-bounce">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                    Đã điền thông số mẫu — Bấm nút bên dưới để dựng nhà 3D ngay!
+                  </div>
+                )}
+                <button
+                  ref={generateBtnRef}
+                  onClick={handleStartFromStep1}
+                  disabled={isStartingFromStep1}
+                  className={`ai-cta-btn w-full py-3.5 px-5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-70 ${
+                    highlightGenerateBtn && !isStartingFromStep1
+                      ? 'ai-cta-btn-active bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-500 text-stone-950 border-2 border-amber-300 shadow-lg'
+                      : 'bg-stone-900 hover:bg-stone-800 text-white shadow-md'
+                  }`}
+                >
+                  {isStartingFromStep1 ? (
+                    <>
+                      <Loader2 className="w-4 h-4 text-amber-400 animate-spin" />
+                      Kiến trúc sư AI đang phân tích yêu cầu &amp; lên phương án...
+                    </>
+                  ) : (
+                    <>
+                      <Wand2
+                        className={`w-4 h-4 ${
+                          highlightGenerateBtn ? 'text-stone-950 animate-pulse' : 'text-amber-400'
+                        }`}
+                      />
+                      <span>Tạo phương án kiến trúc 3D bằng AI</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Bottom Full-Width: 10 Reference House Templates Gallery (Inspiration for AI Prompt) */}
+            <div className="lg:col-span-12 bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-amber-500" />
+                    Thư viện 10 mẫu nhà đẹp tham khảo
+                  </h3>
+                  <p className="text-xs text-stone-500">
+                    Bấm chọn 1 mẫu để lấy cảm hứng điền nhanh thông số & gợi ý prompt — anh/chị vẫn thoải mái viết thêm yêu cầu riêng cho AI ở ô trên.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+                  {(
+                    [
+                      ['all', 'Tất cả (10)'],
+                      ['curved', 'Bo cong / Vòm'],
+                      ['townhouse', 'Nhà phố'],
+                      ['villa', 'Biệt thự'],
+                    ] as const
+                  ).map(([cat, label]) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setTemplateFilter(cat)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        templateFilter === cat
+                          ? 'bg-white text-stone-900 shadow-xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                {HOUSE_TEMPLATES.filter((t) => templateFilter === 'all' || t.category === templateFilter).map((tpl) => {
+                  const isSelected = activeTemplateId === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => handleApplyReferenceTemplate(tpl)}
+                      className={`text-left rounded-xl border p-3 transition-all cursor-pointer flex flex-col justify-between gap-2 hover:shadow-md ${
+                        isSelected
+                          ? 'border-amber-500 bg-amber-50/60 ring-2 ring-amber-400/40'
+                          : 'border-stone-200 bg-stone-50/40 hover:border-stone-400 hover:bg-white'
+                      }`}
+                    >
+                      <div className="space-y-1.5">
+                        {/* Visual Architectural Preview Image (from Seeder / PostgreSQL) */}
+                        <div className="relative w-full h-24 rounded-lg overflow-hidden bg-stone-100 border border-stone-200/80">
+                          <img
+                            src={tpl.thumbnailUrl || `/static/previews/templates/${tpl.id}.svg`}
+                            alt={tpl.name}
+                            loading="lazy"
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute top-1.5 left-1.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-stone-900/85 text-white backdrop-blur-xs">
+                            {tpl.tag}
+                          </span>
+                          <div className="absolute bottom-1.5 right-1.5 flex items-center gap-0.5 bg-white/90 px-1 py-0.5 rounded-full shadow-xs">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-stone-300"
+                              style={{ backgroundColor: tpl.mainHex }}
+                              title="Màu sơn chính"
+                            />
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-stone-300"
+                              style={{ backgroundColor: tpl.accentHex }}
+                              title="Điểm nhấn"
+                            />
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-stone-300"
+                              style={{ backgroundColor: tpl.roofHex }}
+                              title="Màu mái"
+                            />
+                          </div>
+                        </div>
+                        <div className="text-xs font-bold text-stone-900 leading-snug">{tpl.name}</div>
+                        <div className="text-[11px] font-semibold text-amber-800">{tpl.specsLabel}</div>
+                        <p className="text-[11px] text-stone-600 line-clamp-2 leading-relaxed">{tpl.summary}</p>
+                      </div>
+                      <div className="pt-1.5 border-t border-stone-200/70 flex items-center justify-between text-[10px] font-semibold text-stone-500">
+                        <span>{FACADE_STYLE_LABELS[tpl.preset.facadeStyle].short}</span>
+                        <span className={isSelected ? 'text-amber-700' : 'text-stone-800'}>
+                          {isSelected ? '✓ Đã chọn' : 'Thử mẫu →'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== STEP 2 & STEP 3: INTERACTIVE 3D + 2D BLUEPRINT + AI COMPOSITE ==================== */}
+        {(step === 2 || step === 3) && (
+          <div className="space-y-4">
+            {/* Architect Concept Brief Banner (Generated from Step 1 prompt) */}
+            {concept && step === 2 && (
+              <div className="bg-gradient-to-r from-stone-900 via-stone-800 to-stone-900 text-white rounded-2xl p-4 sm:p-5 shadow-md border border-stone-700/80 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1.5 max-w-2xl">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30">
+                      <Sparkles className="w-3 h-3" />
+                      {concept.usedRealAI ? 'Đề xuất từ Kiến trúc sư Gemini AI' : 'Phương án kiến trúc đề xuất'}
+                    </span>
+                    <span className="text-[11px] text-stone-400">
+                      {config.landWidth}m × {config.landDepth}m • {config.floors} tầng • {config.bedrooms} PN • {config.bathrooms} WC
+                    </span>
+                  </div>
+                  <h2 className="text-base sm:text-lg font-bold tracking-tight text-white">{concept.title}</h2>
+                  <p className="text-xs text-stone-300 leading-relaxed">{concept.tagline}</p>
+                  {concept.siteAnalysis && (
+                    <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 bg-amber-500/20 border border-amber-400/40 text-amber-200 px-2.5 py-1 rounded-lg text-[11px]">
+                      <span className="font-bold">📍 AI đọc ảnh đất: {concept.siteAnalysis.siteType}</span>
+                      {concept.siteAnalysis.neighborNotes && (
+                        <span className="text-stone-200">— {concept.siteAnalysis.neighborNotes}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 lg:max-w-md lg:justify-end">
+                  {concept.highlights.map((h, i) => (
+                    <span
+                      key={i}
+                      className="text-[11px] bg-white/10 text-stone-100 border border-white/15 px-2.5 py-1 rounded-lg"
+                    >
+                      ✓ {h}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* LEFT VIEWPORT (7 cols, or Fullscreen overlay when expanded) */}
+            <div
+              className={
+                isPreviewFullscreen
+                  ? 'fixed inset-0 z-50 bg-stone-950/95 backdrop-blur-sm p-3 sm:p-4 flex flex-col gap-2.5'
+                  : 'lg:col-span-7 flex flex-col gap-3'
+              }
+            >
+              {/* Mode Switcher Bar: 3 Crystal-Clear Views */}
+              <div className="bg-white rounded-2xl border border-stone-200 p-2 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+                <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+                  <button
+                    onClick={() => {
+                      if (!compositeImage) {
+                        handleGenerateComposite(true);
+                      } else {
+                        setViewMode('composite');
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      viewMode === 'composite'
+                        ? 'bg-white text-stone-900 shadow-sm'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    Phối cảnh trên đất
+                  </button>
+                  <button
+                    onClick={() => setViewMode('2d')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      viewMode === '2d' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    Mặt bằng 2D
+                  </button>
+                  <button
+                    onClick={() => setViewMode('3d')}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      viewMode === '3d' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <Box className="w-3.5 h-3.5" />
+                    Mô hình 3D
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {/* Lighting Switcher */}
+                  <div className="flex items-center bg-stone-100 p-1 rounded-lg">
+                    {(
+                      [
+                        ['day', Sun, 'Ban ngày'],
+                        ['sunset', Sunset, 'Hoàng hôn'],
+                        ['night', Moon, 'Buổi tối'],
+                      ] as Array<[LightingMode, typeof Sun, string]>
+                    ).map(([mode, Icon, title]) => (
+                      <button
+                        key={mode}
+                        title={title}
+                        onClick={() => setConfig({ ...config, lighting: mode })}
+                        className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                          config.lighting === mode ? 'bg-white text-amber-600 shadow-sm' : 'text-stone-500 hover:text-stone-800'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    onClick={() => handleGenerateComposite(true)}
+                    disabled={isGeneratingComposite}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer shadow-sm"
+                  >
+                    {isGeneratingComposite ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    {compositeImage ? 'Cập nhật ảnh ghép' : 'Ghép lên ảnh đất'}
+                  </button>
+
+                  {isPreviewFullscreen && (
+                    <div className="flex items-center bg-stone-100 p-0.5 rounded-lg border border-stone-200">
+                      <button
+                        type="button"
+                        onClick={handleUndo}
+                        disabled={!canUndo}
+                        title={canUndo ? `Hoàn tác (${history.past.length} bước • ⌘Z)` : 'Hoàn tác'}
+                        className="p-1.5 rounded-md text-stone-700 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <Undo2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRedo}
+                        disabled={!canRedo}
+                        title={canRedo ? `Làm lại (${history.future.length} bước • ⇧⌘Z)` : 'Làm lại'}
+                        className="p-1.5 rounded-md text-stone-700 hover:bg-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <Redo2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={() => setIsPreviewFullscreen((v) => !v)}
+                    title={isPreviewFullscreen ? 'Thu nhỏ (Esc)' : 'Mở rộng toàn màn hình'}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                      isPreviewFullscreen
+                        ? 'bg-stone-900 text-white border-stone-900 hover:bg-stone-800'
+                        : 'bg-stone-100 hover:bg-stone-200 text-stone-800 border-stone-200'
+                    }`}
+                  >
+                    {isPreviewFullscreen ? (
+                      <>
+                        <Minimize2 className="w-3.5 h-3.5" />
+                        <span>Thu nhỏ</span>
+                      </>
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Interior / Walkthrough Camera Mode Bar (when in 3D view) */}
+              {viewMode === '3d' && (
+                <div className="bg-white rounded-2xl border border-stone-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => setCameraViewMode('exterior')}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        cameraViewMode === 'exterior'
+                          ? 'bg-stone-900 text-white shadow-xs'
+                          : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                      }`}
+                    >
+                      <Building2 className="w-3.5 h-3.5" />
+                      Ngoại thất
+                    </button>
+                    <button
+                      onClick={() => setCameraViewMode('cutaway')}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        cameraViewMode === 'cutaway'
+                          ? 'bg-stone-900 text-white shadow-xs'
+                          : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                      }`}
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      Mặt cắt phòng
+                    </button>
+                    <button
+                      onClick={() => setCameraViewMode('inside')}
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        cameraViewMode === 'inside'
+                          ? 'bg-amber-500 text-white shadow-xs'
+                          : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                      }`}
+                    >
+                      <DoorOpen className="w-3.5 h-3.5" />
+                      Đi vào trong nhà
+                    </button>
+                  </div>
+
+                  {/* Sub-controls for Cutaway Floor or Inside Room */}
+                  {cameraViewMode === 'cutaway' && (
+                    <div className="flex items-center gap-1">
+                      {Array.from({ length: config.floors }, (_, i) => i + 1).map((fl) => (
+                        <button
+                          key={fl}
+                          onClick={() => setCutawayFloor(fl)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                            cutawayFloor === fl
+                              ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                              : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                          }`}
+                        >
+                          Tầng {fl}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {cameraViewMode === 'inside' && (
+                    <div className="w-full flex items-center gap-1.5 overflow-x-auto pt-1 pb-0.5 border-t border-stone-100">
+                      {allRooms.map((rm) => (
+                        <button
+                          key={rm.id}
+                          onClick={() => setSelectedRoomId(rm.id)}
+                          title={`${rm.label} (${rm.width}m × ${rm.depth}m = ${rm.areaM2} m²)`}
+                          className={`whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                            selectedRoomId === rm.id
+                              ? 'bg-amber-500 text-white shadow-xs'
+                              : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
+                          }`}
+                        >
+                          T{rm.floor} • {rm.label} ({rm.areaM2}m²)
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Main 3D / Composite Stage */}
+              <div
+                className={`relative bg-stone-200 rounded-2xl border border-stone-200 overflow-hidden shadow-sm ${
+                  isPreviewFullscreen ? 'flex-1 min-h-0' : 'h-[360px] sm:h-[500px] lg:h-[540px]'
+                }`}
+              >
+                {/* Keep 3D Viewer mounted so snapshot works instantly even when viewing composite */}
+                <div className={`w-full h-full ${viewMode === '3d' ? 'block' : 'invisible absolute inset-0'}`}>
+                  <House3DViewer
+                    ref={viewerRef}
+                    config={config}
+                    activePaintZone={step === 3 ? activePaintZone : null}
+                    onSelectPaintZone={(zone) => {
+                      setActivePaintZone(zone);
+                      if (step === 2) setStep(3);
+                    }}
+                    onEnterRoom={(roomId) => {
+                      setSelectedRoomId(roomId);
+                      setCameraViewMode('inside');
+                    }}
+                    onUpdateInterior={(patch) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        interior: {
+                          ...(prev.interior || INITIAL_CONFIG.interior),
+                          ...patch,
+                        },
+                      }))
+                    }
+                    onUpdateInteriorWallColor={(hex) =>
+                      setConfig((prev) => ({ ...prev, interiorWallColor: hex }))
+                    }
+                    onUpdateWindowConfig={(patch) =>
+                      setConfig((prev) => ({ ...prev, ...patch }))
+                    }
+                    onUpdateStairConfig={(patch) =>
+                      setConfig((prev) => ({ ...prev, ...patch }))
+                    }
+                    onUpdateRoofConfig={(patch) =>
+                      setConfig((prev) => ({ ...prev, ...patch }))
+                    }
+                    onUpdateFloorOverride={(floorNum, patch) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        floorOverrides: {
+                          ...(prev.floorOverrides || {}),
+                          [floorNum]: {
+                            frontDelta: 0,
+                            backDelta: 0,
+                            leftDelta: 0,
+                            rightDelta: 0,
+                            splitShift: 0,
+                            ...(prev.floorOverrides?.[floorNum] || {}),
+                            ...patch,
+                          },
+                        },
+                      }))
+                    }
+                    onResizeRoomWeight={(floorNum, roomId, nextWeight) =>
+                      setConfig((prev) => {
+                        const existing = getFloorRoomSpecs(prev, floorNum);
+                        const clamped = Math.max(0.45, Math.min(2.6, Math.round(nextWeight * 20) / 20));
+                        const updated = existing.map((r) =>
+                          r.id === roomId ? { ...r, weight: clamped } : r
+                        );
+                        return {
+                          ...prev,
+                          customRoomsByFloor: {
+                            ...(prev.customRoomsByFloor || {}),
+                            [floorNum]: updated,
+                          },
+                        };
+                      })
+                    }
+                    autoRotate={autoRotate}
+                    cameraViewMode={cameraViewMode}
+                    cutawayFloor={cutawayFloor}
+                    selectedRoomId={selectedRoomId}
+                  />
+                </div>
+
+                {/* 2D Architectural Floorplan View */}
+                {viewMode === '2d' && (
+                  <div className="w-full h-full relative bg-[#F8F6F1]">
+                    <Floorplan2DViewer
+                      config={config}
+                      selectedFloor={cutawayFloor}
+                      onSelectFloor={setCutawayFloor}
+                      onEnterRoom={(roomId) => {
+                        setSelectedRoomId(roomId);
+                        setViewMode('3d');
+                        setCameraViewMode('inside');
+                      }}
+                      onUpdateFloorOverride={(floorNum, patch) =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          floorOverrides: {
+                            ...(prev.floorOverrides || {}),
+                            [floorNum]: {
+                              frontDelta: 0,
+                              backDelta: 0,
+                              leftDelta: 0,
+                              rightDelta: 0,
+                              splitShift: 0,
+                              ...(prev.floorOverrides?.[floorNum] || {}),
+                              ...patch,
+                            },
+                          },
+                        }))
+                      }
+                      onApplyRoomAction={(action) => {
+                        setConfig((prev) => {
+                          const { nextConfig, appliedNotes } = applyRoomActionsWithValidation(prev, [action]);
+                          if (appliedNotes[0]) showToast(appliedNotes[0]);
+                          return nextConfig;
+                        });
+                      }}
+                      onToggleRemoveWall={(wallId) => {
+                        setConfig((prev) => {
+                          const cur = new Set(prev.interior?.removedWalls || []);
+                          const removing = !cur.has(wallId);
+                          if (removing) cur.add(wallId);
+                          else cur.delete(wallId);
+                          showToast(removing ? 'Đã xóa vách ngăn (mở thông phòng)' : 'Đã khôi phục vách ngăn');
+                          return {
+                            ...prev,
+                            interior: {
+                              ...(prev.interior || INITIAL_CONFIG.interior),
+                              removedWalls: Array.from(cur),
+                            },
+                          };
+                        });
+                      }}
+                    />
+                  </div>
+                )}
+
+                {/* Composite Image Overlay */}
+                {viewMode === 'composite' && (
+                  <div className="w-full h-full relative bg-stone-900 flex items-center justify-center">
+                    {isGeneratingComposite ? (
+                      <div className="text-center text-white space-y-3 p-6">
+                        <Loader2 className="w-10 h-10 animate-spin mx-auto text-amber-400" />
+                        <p className="text-sm font-medium">
+                          {apiKey
+                            ? 'AI đang ghép ngôi nhà lên ảnh khu đất thật...'
+                            : 'Đang ghép phối cảnh 3D lên ảnh khu đất...'}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <img
+                          src={showBeforeLand ? landPhoto : compositeImage || landPhoto}
+                          alt="Phối cảnh ghép đất"
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
+                          <div className="bg-stone-900/75 backdrop-blur-sm text-stone-100 text-[11px] px-3 py-1.5 rounded-lg max-w-md">
+                            {compositeNote}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {apiKey && (
+                              <button
+                                onClick={() => handleGenerateComposite(true, true)}
+                                disabled={isGeneratingComposite}
+                                title="Ghép trực tiếp khối 3D lên ảnh chụp gốc mà không để AI vẽ lại bối cảnh"
+                                className="bg-amber-500 hover:bg-amber-600 text-white px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md cursor-pointer"
+                              >
+                                Ghép 3D giữ 100% ảnh gốc
+                              </button>
+                            )}
+                            <button
+                              onMouseDown={() => setShowBeforeLand(true)}
+                              onMouseUp={() => setShowBeforeLand(false)}
+                              onMouseLeave={() => setShowBeforeLand(false)}
+                              onClick={() => setShowBeforeLand((v) => !v)}
+                              className="bg-white/95 text-stone-900 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md cursor-pointer"
+                            >
+                              {showBeforeLand ? 'Đang xem: Đất gốc' : 'So sánh đất gốc'}
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Bottom 3D Quick Controls */}
+                {viewMode === '3d' && (
+                  <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between pointer-events-none">
+                    <div className="pointer-events-auto flex items-center gap-1.5 bg-white/90 backdrop-blur-sm border border-stone-200 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 shadow-sm">
+                      <span className="font-semibold">
+                        {config.landWidth}m × {config.landDepth}m
+                      </span>
+                      <span className="text-stone-300">|</span>
+                      <span>{config.floors} tầng</span>
+                      <span className="text-stone-300">|</span>
+                      <span>
+                        {config.bedrooms} PN • {config.bathrooms} WC
+                      </span>
+                      <span className="text-stone-300">|</span>
+                      <span>
+                        {config.roofType === 'flat'
+                          ? 'Mái bằng'
+                          : config.roofType === 'tum-terrace'
+                          ? 'Tầng tum + Sân thượng'
+                          : config.roofType === 'half-terrace'
+                          ? 'Mái lửng (Sân phơi)'
+                          : config.roofType === 'japanese'
+                          ? 'Mái Nhật'
+                          : 'Mái Thái'}
+                      </span>
+                    </div>
+
+                    <div className="pointer-events-auto flex items-center gap-1.5">
+                      <button
+                        onClick={() => setAutoRotate((v) => !v)}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border shadow-sm transition-colors cursor-pointer ${
+                          autoRotate
+                            ? 'bg-stone-900 text-white border-stone-900'
+                            : 'bg-white/90 text-stone-700 border-stone-200 hover:bg-white'
+                        }`}
+                      >
+                        {autoRotate ? 'Đang tự xoay' : 'Tự xoay'}
+                      </button>
+                      <button
+                        onClick={() => viewerRef.current?.resetCamera()}
+                        title="Đặt lại góc nhìn"
+                        className="p-1.5 rounded-xl bg-white/90 hover:bg-white border border-stone-200 text-stone-700 shadow-sm cursor-pointer"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={handleDownloadPreview}
+                        title="Tải ảnh hiện tại"
+                        className="p-1.5 rounded-xl bg-white/90 hover:bg-white border border-stone-200 text-stone-700 shadow-sm cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Architectural Toggles (Step 2) */}
+              {step === 2 && !isPreviewFullscreen && (
+                <div className="bg-white rounded-2xl border border-stone-200 p-3.5 flex flex-wrap items-center gap-2 shadow-sm">
+                  <span className="text-xs font-semibold text-stone-500 mr-1 flex items-center gap-1">
+                    <Layers className="w-3.5 h-3.5" /> Chỉnh nhanh:
+                  </span>
+                  {[1, 2, 3, 4, 5].map((f) => (
+                    <button
+                      key={f}
+                      onClick={() => setConfig({ ...config, floors: f })}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+                        config.floors === f
+                          ? 'bg-stone-900 text-white border-stone-900'
+                          : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                      }`}
+                    >
+                      {f} tầng
+                    </button>
+                  ))}
+                  <button
+                    onClick={() =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        houseShape: prev.houseShape === 'l-shape' ? 'rectangle' : 'l-shape',
+                      }))
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      config.houseShape === 'l-shape'
+                        ? 'bg-amber-500 text-white border-amber-500'
+                        : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                    }`}
+                  >
+                    {config.houseShape === 'l-shape' ? '✓ Dáng chữ L' : '+ Dáng chữ L'}
+                  </button>
+                  <span className="text-stone-300">|</span>
+                  {(
+                    [
+                      ['hasBalcony', 'Ban công'],
+                      ['hasWoodSlats', 'Lam gỗ'],
+                      ['hasGate', 'Cổng'],
+                      ['hasGarden', 'Cây xanh'],
+                      ['hasPool', 'Hồ bơi'],
+                      ['hasSolarPanels', '☀️ Pin mặt trời'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setConfig({ ...config, [key]: !config[key] })}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+                        config[key]
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-stone-50 text-stone-500 border-stone-200'
+                      }`}
+                    >
+                      {config[key] ? '✓ ' : '+ '}
+                      {label}
+                    </button>
+                  ))}
+                  <button
+                    onClick={() =>
+                      setConfig((prev) => {
+                        const next = !(prev.hasCar || prev.hasGarage);
+                        return {
+                          ...prev,
+                          hasCar: next,
+                          hasGarage: next,
+                          frontSetback: next && prev.frontSetback < 4.5 ? 4.5 : prev.frontSetback,
+                        };
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border flex items-center gap-1 cursor-pointer ${
+                      config.hasCar || config.hasGarage
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-stone-50 text-stone-500 border-stone-200'
+                    }`}
+                  >
+                    <Car className="w-3.5 h-3.5" />
+                    {config.hasCar || config.hasGarage ? '✓ Ô tô & Gara' : '+ Ô tô & Gara'}
+                  </button>
+                  <button
+                    onClick={() =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        sideWindowCount: ((prev.sideWindowCount ?? 1) % 4) + 1,
+                        frontExtraWindows: true,
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-lg text-xs font-medium border bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100 cursor-pointer"
+                  >
+                    + Cửa sổ ({config.sideWindowCount ?? 2}/bên)
+                  </button>
+                  <span className="text-stone-300">|</span>
+                  <span className="text-[11px] font-semibold text-stone-500">Mặt tiền:</span>
+                  {(['modern-box', 'tropical-curved', 'arch-classic', 'breeze-block'] as FacadeStyle[]).map((fs) => (
+                    <button
+                      key={fs}
+                      type="button"
+                      title={FACADE_STYLE_LABELS[fs].desc}
+                      onClick={() => setConfig((prev) => ({ ...prev, facadeStyle: fs }))}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        (config.facadeStyle || 'modern-box') === fs
+                          ? 'bg-amber-500 text-white border-amber-500'
+                          : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                      }`}
+                    >
+                      {FACADE_STYLE_LABELS[fs].short}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        studioBackdrop: prev.studioBackdrop === 'garden' ? 'studio' : 'garden',
+                      }))
+                    }
+                    title="Chuyển đổi giữa nền Studio Kiến trúc (trắng kem) và nền Sân cỏ"
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border bg-stone-100 text-stone-700 border-stone-200 hover:bg-stone-200 cursor-pointer"
+                  >
+                    {config.studioBackdrop === 'garden' ? '🌿 Nền Sân vườn' : '🏛️ Nền Studio'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* RIGHT PANEL (5 cols): AI CHAT in Step 2, PAINT STUDIO in Step 3 */}
+            <div className="lg:col-span-5 flex flex-col gap-3">
+              {step === 2 ? (
+                <div className="bg-white rounded-2xl border border-stone-200 shadow-sm flex flex-col h-[520px] sm:h-[580px] overflow-hidden">
+                  <div className="px-4 py-3 border-b border-stone-100 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center">
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-semibold">Trợ lý Kiến trúc AI</h3>
+                        <p className="text-[11px] text-stone-500">Chat để chỉnh sửa trực tiếp ngôi nhà</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Chat Messages */}
+                  <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                    {messages.map((m) => (
+                      <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
+                        <div
+                          className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                            m.role === 'user'
+                              ? 'bg-stone-900 text-white rounded-br-sm'
+                              : 'bg-stone-100 text-stone-800 rounded-bl-sm'
+                          }`}
+                        >
+                          {m.content}
+                        </div>
+                        {m.appliedChanges && m.appliedChanges.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1.5 max-w-[88%]">
+                            {m.appliedChanges.map((c, idx) => (
+                              <span
+                                key={idx}
+                                className="text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full"
+                              >
+                                ✓ {c}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {isChatLoading && (
+                      <div className="flex items-center gap-2 text-xs text-stone-400">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> AI đang phân tích & cập nhật 3D...
+                      </div>
+                    )}
+                    <div ref={chatEndRef} />
+                  </div>
+
+                  {/* Quick Prompt Chips */}
+                  <div className="px-4 py-2 border-t border-stone-100 flex flex-wrap gap-1.5 bg-stone-50/70">
+                    {quickPromptsStep2.map((q) => (
+                      <button
+                        key={q}
+                        onClick={() => handleSendChat(q)}
+                        className="text-[11px] px-2.5 py-1 rounded-full bg-white border border-stone-200 text-stone-700 hover:border-stone-400 hover:bg-stone-100 transition-colors cursor-pointer"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Chat Input */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleSendChat();
+                    }}
+                    className="p-3 border-t border-stone-200 flex gap-2 bg-white"
+                  >
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder="VD: Đổi sang mái Nhật, mặt tiền 6m..."
+                      className="flex-1 text-xs px-3.5 py-2.5 rounded-xl bg-stone-100 focus:bg-white border border-transparent focus:border-stone-300 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isChatLoading || !chatInput.trim()}
+                      className="px-3.5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white cursor-pointer"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </form>
+                </div>
+              ) : (
+                /* ==================== STEP 3 RIGHT PANEL: PAINT STUDIO ==================== */
+                <div className="bg-white rounded-2xl border border-stone-200 shadow-sm p-4 flex flex-col gap-4 h-full">
+                  <div>
+                    <h3 className="font-semibold text-sm flex items-center gap-2">
+                      <Paintbrush className="w-4 h-4 text-amber-600" />
+                      Xưởng phối màu sơn ngoại thất
+                    </h3>
+                    <p className="text-[11px] text-stone-500 mt-0.5">
+                      Chọn vùng cần sơn (hoặc click thẳng lên nhà 3D) rồi chọn mã màu thật
+                    </p>
+                  </div>
+
+                  {/* 1. Paint Zone Selector */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {(Object.keys(PAINT_ZONE_LABELS) as PaintZone[]).map((zone) => {
+                      const swatch = config.paint[zone];
+                      const active = activePaintZone === zone;
+                      return (
+                        <button
+                          key={zone}
+                          onClick={() => setActivePaintZone(zone)}
+                          className={`flex items-center gap-2 p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                            active
+                              ? 'border-stone-900 bg-stone-900 text-white shadow-sm'
+                              : 'border-stone-200 bg-stone-50 hover:border-stone-400 text-stone-800'
+                          }`}
+                        >
+                          <span
+                            className="w-5 h-5 rounded-md border border-black/15 shrink-0"
+                            style={{ backgroundColor: swatch.hex }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold truncate">{PAINT_ZONE_LABELS[zone].label}</div>
+                            <div className={`text-[10px] truncate ${active ? 'text-stone-300' : 'text-stone-500'}`}>
+                              {swatch.code}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* 1.5 Custom Color Picker (Exterior active zone + Interior walls) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-stone-50 border border-stone-200">
+                    <div>
+                      <span className="text-[11px] font-semibold text-stone-700 block mb-1.5">
+                        Chọn màu tự do ({PAINT_ZONE_LABELS[activePaintZone].label})
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <label className="relative w-10 h-9 rounded-lg overflow-hidden border border-stone-300 shadow-xs cursor-pointer shrink-0">
+                          <input
+                            type="color"
+                            value={config.paint[activePaintZone].hex}
+                            onChange={(e) => {
+                              const hex = e.target.value.toUpperCase();
+                              handleSelectSwatch({
+                                id: `custom-${activePaintZone}-${hex}`,
+                                brand: activeBrand,
+                                code: hex,
+                                name: `Màu tự chọn (${hex})`,
+                                hex,
+                                tone: 'neutral',
+                              });
+                            }}
+                            className="absolute -inset-2 w-14 h-14 cursor-pointer"
+                          />
+                        </label>
+                        <input
+                          type="text"
+                          value={config.paint[activePaintZone].hex}
+                          onChange={(e) => {
+                            const val = e.target.value.trim();
+                            if (/^#[0-9A-Fa-f]{6}$/.test(val)) {
+                              handleSelectSwatch({
+                                id: `custom-${activePaintZone}-${val.toUpperCase()}`,
+                                brand: activeBrand,
+                                code: val.toUpperCase(),
+                                name: `Màu tự chọn (${val.toUpperCase()})`,
+                                hex: val.toUpperCase(),
+                                tone: 'neutral',
+                              });
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-stone-200 text-xs font-mono font-semibold text-stone-800 focus:outline-none focus:border-stone-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="text-[11px] font-semibold text-stone-700 block mb-1.5">
+                        Màu sơn tường nội thất (bên trong)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <label className="relative w-10 h-9 rounded-lg overflow-hidden border border-stone-300 shadow-xs cursor-pointer shrink-0">
+                          <input
+                            type="color"
+                            value={config.interiorWallColor}
+                            onChange={(e) =>
+                              setConfig((prev) => ({ ...prev, interiorWallColor: e.target.value.toUpperCase() }))
+                            }
+                            className="absolute -inset-2 w-14 h-14 cursor-pointer"
+                          />
+                        </label>
+                        <span className="flex-1 px-2.5 py-1.5 rounded-lg bg-white border border-stone-200 text-xs font-mono font-semibold text-stone-700">
+                          {config.interiorWallColor}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 2. Curated Presets */}
+                  <div>
+                    <span className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider block mb-2">
+                      Bộ màu kiến trúc sư gợi ý
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      {PAINT_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          onClick={() => setConfig((prev) => ({ ...prev, paint: preset.paint }))}
+                          className="p-2.5 rounded-xl border border-stone-200 hover:border-stone-400 bg-stone-50/70 text-left transition-all cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1 mb-1.5">
+                            {[
+                              preset.paint.mainWall.hex,
+                              preset.paint.accentWall.hex,
+                              preset.paint.trim.hex,
+                              preset.paint.roof.hex,
+                            ].map((hex, i) => (
+                              <span
+                                key={i}
+                                className="w-4 h-4 rounded-full border border-black/15"
+                                style={{ backgroundColor: hex }}
+                              />
+                            ))}
+                          </div>
+                          <div className="text-xs font-semibold text-stone-800 leading-tight">{preset.name}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 3. Brand Swatches */}
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider">
+                        Bảng màu hãng sơn
+                      </span>
+                      <div className="flex gap-1 bg-stone-100 p-0.5 rounded-lg">
+                        {(['Dulux', 'Jotun', 'Nippon'] as PaintBrand[]).map((brand) => (
+                          <button
+                            key={brand}
+                            onClick={() => setActiveBrand(brand)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                              activeBrand === brand ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-500'
+                            }`}
+                          >
+                            {brand}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      {PAINT_SWATCHES.filter((s) => s.brand === activeBrand).map((swatch) => {
+                        const isSelected = config.paint[activePaintZone].id === swatch.id;
+                        return (
+                          <button
+                            key={swatch.id}
+                            onClick={() => handleSelectSwatch(swatch)}
+                            className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                              isSelected
+                                ? 'border-stone-900 ring-2 ring-stone-900/15 bg-stone-50'
+                                : 'border-stone-200 hover:border-stone-400'
+                            }`}
+                          >
+                            <div
+                              className="w-full h-9 rounded-lg border border-black/10 mb-1.5 flex items-center justify-center"
+                              style={{ backgroundColor: swatch.hex }}
+                            >
+                              {isSelected && (
+                                <Check
+                                  className={`w-4 h-4 ${swatch.tone === 'dark' ? 'text-white' : 'text-stone-900'}`}
+                                />
+                              )}
+                            </div>
+                            <div className="text-[11px] font-semibold text-stone-800 truncate">{swatch.name}</div>
+                            <div className="text-[10px] text-stone-500">{swatch.code}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 4. Mini AI Paint Assistant */}
+                  <div className="mt-auto pt-3 border-t border-stone-100 space-y-2">
+                    <div className="flex flex-wrap gap-1">
+                      {quickPromptsStep3.map((q) => (
+                        <button
+                          key={q}
+                          onClick={() => handleSendChat(q)}
+                          className="text-[11px] px-2 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 cursor-pointer"
+                        >
+                          ✨ {q}
+                        </button>
+                      ))}
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleSendChat();
+                      }}
+                      className="flex gap-2"
+                    >
+                      <input
+                        type="text"
+                        value={chatInput}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        placeholder="Hỏi AI phối màu (VD: hợp mệnh Thủy, sang trọng)..."
+                        className="flex-1 text-xs px-3 py-2 rounded-xl bg-stone-100 focus:bg-white border border-transparent focus:border-stone-300 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isChatLoading || !chatInput.trim()}
+                        className="px-3 py-2 rounded-xl bg-stone-900 text-white disabled:opacity-40 cursor-pointer"
+                      >
+                        {isChatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                      </button>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {/* Step Navigation Footer */}
+              <div className="flex items-center justify-between gap-3">
+                <button
+                  onClick={() => setStep(step - 1)}
+                  className="px-4 py-2.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs font-semibold text-stone-700 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  Quay lại
+                </button>
+                <button
+                  onClick={() => setStep(step + 1)}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  {step === 2 ? 'Tiếp tục: Chọn màu sơn' : 'Xem tóm tắt & Dự toán sơn'}
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+          </div>
+        )}
+
+        {/* ==================== STEP 4: SUMMARY & PAINT ESTIMATE ==================== */}
+        {step === 4 && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Visual Summary Card */}
+              <div className="lg:col-span-5 bg-white rounded-2xl border border-stone-200 p-4 shadow-sm space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-semibold text-base">Phương án ngôi nhà của bạn</h2>
+                  <button
+                    onClick={handleDownloadPreview}
+                    className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Tải ảnh
+                  </button>
+                </div>
+
+                <div className="h-72 rounded-xl overflow-hidden border border-stone-200 bg-stone-100">
+                  {compositeImage ? (
+                    <img src={compositeImage} alt="Phối cảnh hoàn thiện" className="w-full h-full object-cover" />
+                  ) : (
+                    <House3DViewer ref={viewerRef} config={config} activePaintZone={null} autoRotate={true} />
+                  )}
+                </div>
+
+                {/* Selected Paint Palette Summary */}
+                <div>
+                  <h3 className="text-xs font-semibold text-stone-500 uppercase tracking-wider mb-2.5">
+                    Bảng mã màu sơn đã chốt
+                  </h3>
+                  <div className="space-y-2">
+                    {(Object.keys(PAINT_ZONE_LABELS) as PaintZone[]).map((zone) => {
+                      const sw = config.paint[zone];
+                      return (
+                        <div
+                          key={zone}
+                          className="flex items-center justify-between p-2 rounded-xl bg-stone-50 border border-stone-100"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className="w-7 h-7 rounded-lg border border-black/15 shadow-xs"
+                              style={{ backgroundColor: sw.hex }}
+                            />
+                            <div>
+                              <div className="text-xs font-semibold text-stone-800">
+                                {PAINT_ZONE_LABELS[zone].label}
+                              </div>
+                              <div className="text-[11px] text-stone-500">{sw.name}</div>
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-mono font-semibold bg-white px-2 py-1 rounded-md border border-stone-200 text-stone-700">
+                            {sw.brand} • {sw.code}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Paint Quantity & Construction Estimate + Floorplan Suggestion */}
+              <div className="lg:col-span-7 space-y-5">
+                {/* Paint Estimate */}
+                <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="font-semibold text-base flex items-center gap-2">
+                        <Calculator className="w-4 h-4 text-amber-600" />
+                        Bóc tách diện tích & Dự toán sơn tham khảo
+                      </h2>
+                      <p className="text-xs text-stone-500 mt-0.5">
+                        Tự động tính từ kích thước {config.landWidth}m × {config.landDepth}m ({config.floors} tầng), đã trừ ~{paintEstimate.deductedOpeningsM2} m² cửa kính
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-3.5 rounded-xl bg-stone-50 border border-stone-200">
+                      <span className="text-[11px] text-stone-500 block">Tường ngoại thất</span>
+                      <span className="text-lg font-bold text-stone-900">{paintEstimate.exteriorWallAreaM2} m²</span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-stone-50 border border-stone-200">
+                      <span className="text-[11px] text-stone-500 block">Tường & trần nội thất</span>
+                      <span className="text-lg font-bold text-stone-900">{paintEstimate.interiorWallAreaM2} m²</span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200">
+                      <span className="text-[11px] text-amber-800 block">Định mức sơn (lót + 2 phủ)</span>
+                      <span className="text-lg font-bold text-amber-950">
+                        {paintEstimate.primerLiters + paintEstimate.topcoatLiters} lít
+                      </span>
+                      <span className="text-[10px] text-amber-700 block">
+                        ≈ {paintEstimate.buckets18L} thùng 18L + {paintEstimate.buckets5L} lon 5L
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                      <span className="text-[11px] text-emerald-800 block">Chi phí sơn trọn gói (tham khảo)</span>
+                      <span className="text-lg font-bold text-emerald-950">
+                        {formatVND(paintEstimate.estimatedPaintCostVND)}
+                      </span>
+                      <span className="text-[10px] text-emerald-700 block">Gồm vật tư + nhân công ước tính</span>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-stone-900 text-stone-100 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs text-stone-400">Ước tính chi phí xây dựng trọn gói (tham khảo)</div>
+                      <div className="text-base font-bold text-amber-400">
+                        {formatVND(paintEstimate.estimatedBuildCostMinVND)} —{' '}
+                        {formatVND(paintEstimate.estimatedBuildCostMaxVND)}
+                      </div>
+                    </div>
+                    <span className="text-[11px] text-stone-300 max-w-sm leading-relaxed">
+                      * Lưu ý: Toàn bộ bóc tách diện tích và dự toán chi phí trên đây <strong>chỉ mang tính chất tham khảo sơ bộ</strong> ở giai đoạn lên ý tưởng — chi phí thực tế phụ thuộc vào thời điểm, khu vực, chủng loại vật tư và hồ sơ thiết kế của Kiến trúc sư / nhà thầu.
+                    </span>
+                  </div>
+                </div>
+
+                {/* Suggested Floorplan Layout */}
+                <div className="bg-white rounded-2xl border border-stone-200 p-5 shadow-sm space-y-3">
+                  <h2 className="font-semibold text-base">Gợi ý bố trí công năng từng tầng</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {floorSummaries.map((fl, idx) => (
+                      <div key={idx} className="p-3.5 rounded-xl bg-stone-50 border border-stone-200 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-stone-900">{fl.floorName}</span>
+                          <span className="text-[11px] font-medium text-stone-500">~{fl.areaM2} m²</span>
+                        </div>
+                        <ul className="space-y-1">
+                          {fl.rooms.map((r, rIdx) => (
+                            <li key={rIdx} className="text-xs text-stone-600 flex items-start gap-1.5">
+                              <span className="text-amber-600 mt-0.5">•</span>
+                              <span>{r}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    onClick={() => setStep(3)}
+                    className="px-4 py-2.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs font-semibold text-stone-700 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    Chỉnh lại màu sơn
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={openSaveDialog}
+                      className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      Lưu thiết kế này
+                    </button>
+                    <button
+                      onClick={() => setStep(1)}
+                      className="px-4 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Thử khu đất mới
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* ================= SAVE DESIGN MODAL ================= */}
+      {showSaveModal && (
+        <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-stone-200 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base flex items-center gap-2">
+                <Save className="w-4 h-4 text-amber-600" />
+                Lưu thiết kế vào máy
+              </h3>
+              <button
+                onClick={() => setShowSaveModal(false)}
+                className="p-1 rounded-lg hover:bg-stone-100 text-stone-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-stone-700 block mb-1.5">Tên phương án thiết kế</label>
+              <input
+                type="text"
+                value={saveNameInput}
+                onChange={(e) => setSaveNameInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleConfirmSave(false);
+                }}
+                placeholder="VD: Nhà phố 3 tầng phương án 1"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-stone-900/15"
+              />
+              <p className="text-[11px] text-stone-400 mt-1.5">
+                Lưu toàn bộ thông số kích thước, kiểu mái, gara/ô tô, mã màu sơn & lịch sử chat vào trình duyệt (localStorage).
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              {currentDesignId && (
+                <button
+                  onClick={() => handleConfirmSave(true)}
+                  className="px-3.5 py-2 rounded-xl border border-stone-300 hover:bg-stone-50 text-stone-700 text-xs font-semibold cursor-pointer"
+                >
+                  Lưu thành bản mới
+                </button>
+              )}
+              <button
+                onClick={() => handleConfirmSave(false)}
+                className="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                {currentDesignId ? 'Cập nhật bản hiện tại' : 'Lưu ngay'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= SAVED DESIGNS LIBRARY MODAL ================= */}
+      {showLibraryModal && (
+        <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[85vh] flex flex-col shadow-xl border border-stone-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-stone-100 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-base flex items-center gap-2">
+                  <FolderOpen className="w-4 h-4 text-amber-600" />
+                  Thiết kế đã lưu ({savedDesigns.length})
+                </h3>
+                <p className="text-[11px] text-stone-500">
+                  Chọn phương án để mở lại ngay, hoặc xuất/nhập file .json để sao lưu lâu dài
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold cursor-pointer">
+                  <FileUp className="w-3.5 h-3.5" />
+                  Nhập .json
+                  <input type="file" accept="application/json" onChange={handleImportJsonFile} className="hidden" />
+                </label>
+                <button
+                  onClick={() => setShowLibraryModal(false)}
+                  className="p-1.5 rounded-lg hover:bg-stone-100 text-stone-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5">
+              {savedDesigns.length === 0 ? (
+                <div className="text-center py-12 text-stone-400 space-y-2">
+                  <FolderOpen className="w-10 h-10 mx-auto opacity-40" />
+                  <p className="text-sm font-medium text-stone-600">Chưa có thiết kế nào được lưu</p>
+                  <p className="text-xs">Hãy bấm nút "Lưu" ở góc trên để lưu lại phương án ưng ý của bạn.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {savedDesigns.map((d) => (
+                    <div
+                      key={d.id}
+                      className={`rounded-xl border overflow-hidden bg-stone-50 flex flex-col transition-all ${
+                        currentDesignId === d.id ? 'border-amber-400 ring-2 ring-amber-400/20' : 'border-stone-200'
+                      }`}
+                    >
+                      <div className="h-32 bg-stone-200 relative overflow-hidden">
+                        {d.thumbnail ? (
+                          <img src={d.thumbnail} alt={d.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-stone-400 text-xs">
+                            Mô hình 3D {d.config.landWidth}×{d.config.landDepth}m
+                          </div>
+                        )}
+                        <div className="absolute bottom-2 left-2 flex gap-1">
+                          {[d.config.paint.mainWall.hex, d.config.paint.accentWall.hex, d.config.paint.roof.hex].map(
+                            (hex, i) => (
+                              <span
+                                key={i}
+                                className="w-4 h-4 rounded-full border border-white shadow-xs"
+                                style={{ backgroundColor: hex }}
+                              />
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+                        <div>
+                          <div className="font-semibold text-xs text-stone-900 line-clamp-1">{d.name}</div>
+                          <div className="text-[11px] text-stone-500 mt-0.5">
+                            {d.config.landWidth}m × {d.config.landDepth}m • {d.config.floors} tầng •{' '}
+                            {new Date(d.savedAt).toLocaleString('vi-VN', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => handleLoadDesign(d)}
+                            className="flex-1 py-1.5 px-2.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Mở lại
+                          </button>
+                          <button
+                            onClick={() => exportDesignAsJson(d)}
+                            title="Xuất file .json sao lưu"
+                            className="p-1.5 rounded-lg bg-white hover:bg-stone-100 border border-stone-200 text-stone-700 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteDesign(d.id)}
+                            title="Xóa thiết kế này"
+                            className="p-1.5 rounded-lg bg-white hover:bg-red-50 border border-stone-200 text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showLoginModal && (
+        <LoginModal
+          onClose={() => setShowLoginModal(false)}
+          onSuccess={(u) => {
+            setCurrentUser(u);
+            setShowLoginModal(false);
+            showToast(`👋 Chào mừng ${u.full_name}! Bạn có thể chia sẻ thiết kế ngay bây giờ.`);
+          }}
+        />
+      )}
+
+      {/* ================= TOAST NOTIFICATION ================= */}
+      {toastMsg && (
+        <div className="fixed bottom-5 right-5 z-50 bg-stone-900 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2">
+          <Check className="w-4 h-4 text-emerald-400" />
+          <span>{toastMsg}</span>
+        </div>
+      )}
+    </div>
+  );
+}
