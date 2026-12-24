@@ -45,7 +45,14 @@ import { House3DViewer, House3DViewerHandle } from './components/House3DViewer';
 import { LandPolygonEditor } from './components/LandPolygonEditor';
 import { LoginModal } from './components/LoginModal';
 import { ProfilePage } from './components/ProfilePage';
-import { AuthUser, clearAuthSession, fetchMeApi, getStoredUser } from './services/authApi';
+import {
+  AdminTemplateItem,
+  adminUpdateTemplate,
+  AuthUser,
+  clearAuthSession,
+  fetchMeApi,
+  getStoredUser,
+} from './services/authApi';
 import { initGA, trackEvent, trackPageView } from './utils/analytics';
 import { applyPageSEO } from './utils/seo';
 import {
@@ -442,6 +449,71 @@ export default function App() {
     });
   }, []);
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const [adminEditingTemplate, setAdminEditingTemplate] = useState<AdminTemplateItem | null>(null);
+  const [savingAdminTemplate, setSavingAdminTemplate] = useState(false);
+
+  const openTemplateForAdminEdit = useCallback(
+    (tpl: AdminTemplateItem) => {
+      const staticFallback = HOUSE_TEMPLATES.find((ht) => ht.id === tpl.slug);
+      const rawPreset = (tpl.preset_json || {}) as Partial<HouseConfig>;
+      const fallbackPreset: Partial<HouseConfig> = staticFallback?.preset || {};
+      const mergedCfg: HouseConfig = {
+        ...INITIAL_CONFIG,
+        ...fallbackPreset,
+        ...rawPreset,
+        paint: {
+          ...INITIAL_CONFIG.paint,
+          ...(fallbackPreset.paint || {}),
+          ...(rawPreset.paint || {}),
+        },
+        interior: {
+          ...INITIAL_CONFIG.interior,
+          ...(fallbackPreset.interior || {}),
+          ...(rawPreset.interior || {}),
+        },
+      };
+      setConfig(mergedCfg);
+      setActiveTemplateId(tpl.slug);
+      setAdminEditingTemplate(tpl);
+      setConcept({
+        title: tpl.name,
+        tagline: tpl.summary || '',
+        highlights: [],
+        colorStory: '',
+        usedRealAI: false,
+      });
+      setStep(2);
+      setViewMode('3d');
+      setCameraViewMode('cutaway');
+      setCutawayFloor(1);
+      navigate('/studio');
+    },
+    [navigate]
+  );
+
+  const handleSaveAdminTemplateOverwrite = async () => {
+    if (!adminEditingTemplate || savingAdminTemplate) return;
+    setSavingAdminTemplate(true);
+    try {
+      const nextSpecs = `${config.landWidth}×${config.landDepth}m • ${config.floors} tầng • ${config.bedrooms} PN`;
+      const updated = await adminUpdateTemplate(adminEditingTemplate.id, {
+        ...adminEditingTemplate,
+        specs_label: nextSpecs,
+        main_hex: config.paint.mainWall.hex,
+        accent_hex: config.paint.accentWall.hex,
+        roof_hex: config.paint.roof.hex,
+        preset_json: config as unknown as Record<string, unknown>,
+      });
+      setAdminEditingTemplate(updated);
+      const refreshed = await fetchPublicTemplates(true);
+      if (refreshed.length > 0) setLiveTemplates(refreshed);
+      showToast(`✅ Đã lưu đè thiết kế mới cho mẫu gốc "${adminEditingTemplate.name}"!`);
+    } catch (err) {
+      showToast(`⚠️ ${err instanceof Error ? err.message : 'Lưu đè mẫu thất bại.'}`);
+    } finally {
+      setSavingAdminTemplate(false);
+    }
+  };
   const [concept, setConcept] = useState<ArchitecturalConcept | null>(null);
   const [isStartingFromStep1, setIsStartingFromStep1] = useState(false);
   const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>('exterior');
@@ -1093,6 +1165,7 @@ export default function App() {
           currentUser={currentUser}
           onBackHome={() => navigate('/')}
           onOpenLogin={() => setShowLoginModal(true)}
+          onEditTemplateInStudio={openTemplateForAdminEdit}
           onLogout={() => {
             clearAuthSession();
             setCurrentUser(null);
@@ -1122,6 +1195,7 @@ export default function App() {
           currentUser={currentUser}
           onOpenLogin={() => setShowLoginModal(true)}
           onBackHome={() => navigate('/')}
+          onAdminEditTemplate={openTemplateForAdminEdit}
           onCloneToStudio={(clonedCfg, clonedConcept, clonedTitle) => {
             setConfig(clonedCfg);
             setConcept(clonedConcept);
@@ -1347,6 +1421,58 @@ export default function App() {
           </div>
         </nav>
       </header>
+
+      {/* ================= ADMIN TEMPLATE OVERWRITE BANNER ================= */}
+      {adminEditingTemplate && (currentUser?.role === 'ADMIN' || currentUser?.role === 'COMPANY_ADMIN') && (
+        <div className="bg-emerald-900 text-white border-b border-emerald-700">
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500 text-stone-950 font-extrabold text-[10px] uppercase shrink-0">
+                ADMIN SỬA MẪU GỐC
+              </span>
+              <span className="font-bold truncate">
+                {adminEditingTemplate.name}
+              </span>
+              <span className="hidden md:inline text-emerald-200 font-mono text-[11px]">
+                ({adminEditingTemplate.slug})
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={savingAdminTemplate}
+                onClick={handleSaveAdminTemplateOverwrite}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-stone-950 font-extrabold cursor-pointer shadow-xs transition-colors"
+              >
+                {savingAdminTemplate ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>{savingAdminTemplate ? 'Đang lưu...' : 'Lưu đè lên Mẫu gốc'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminEditingTemplate(null);
+                  navigate('/admin');
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold cursor-pointer"
+              >
+                ← Về Admin
+              </button>
+              <button
+                type="button"
+                title="Thoát chế độ sửa mẫu gốc"
+                onClick={() => setAdminEditingTemplate(null)}
+                className="p-1.5 rounded-lg hover:bg-white/15 text-emerald-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ================= MAIN CONTENT ================= */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">

@@ -64,11 +64,18 @@ interface AdminPageProps {
   onBackHome: () => void;
   onOpenLogin: () => void;
   onLogout: () => void;
+  onEditTemplateInStudio?: (tpl: AdminTemplateItem) => void;
 }
 
 type AdminTab = 'templates' | 'catalog' | 'pricing' | 'designs' | 'users' | 'logs';
 
-export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, onOpenLogin, onLogout }) => {
+export const AdminPage: React.FC<AdminPageProps> = ({
+  currentUser,
+  onBackHome,
+  onOpenLogin,
+  onLogout,
+  onEditTemplateInStudio,
+}) => {
   const [tab, setTab] = useState<AdminTab>('templates');
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [templates, setTemplates] = useState<AdminTemplateItem[]>([]);
@@ -673,12 +680,23 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                         {t.is_active ? 'Hiển thị' : 'Đang ẩn'}
                       </button>
                     </td>
-                    <td className="p-3 text-right space-x-1.5">
+                    <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                      {onEditTemplateInStudio && (
+                        <button
+                          type="button"
+                          onClick={() => onEditTemplateInStudio(t)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer align-middle"
+                          title="Mở mẫu này trong 3D Studio để sửa kiến trúc, phòng, nội thất và lưu đè lên mẫu gốc"
+                        >
+                          <Box className="w-3.5 h-3.5" />
+                          <span>Sửa 3D</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setEditingTpl(t)}
-                        className="p-1.5 rounded-lg bg-stone-100 hover:bg-amber-100 text-stone-700 cursor-pointer"
-                        title="Chỉnh sửa"
+                        className="p-1.5 rounded-lg bg-stone-100 hover:bg-amber-100 text-stone-700 cursor-pointer align-middle"
+                        title="Chỉnh sửa thông tin & ảnh"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
@@ -689,7 +707,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                           await adminDeleteTemplate(t.id);
                           loadData();
                         }}
-                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 cursor-pointer"
+                        className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 cursor-pointer align-middle"
                         title="Xóa"
                       >
                         <Trash2 className="w-3.5 h-3.5" />

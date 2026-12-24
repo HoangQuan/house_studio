@@ -29,7 +29,12 @@ import {
 } from 'lucide-react';
 import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES } from '../data/houseTemplates';
 import { DEFAULT_PAINT_CONFIG, PAINT_ZONE_LABELS } from '../data/paintPalettes';
-import { AuthUser } from '../services/authApi';
+import {
+  adminListTemplates,
+  AdminTemplateItem,
+  adminUpdateTemplate,
+  AuthUser,
+} from '../services/authApi';
 import {
   deleteDesignCommentApi,
   DesignCommentItem,
@@ -58,6 +63,7 @@ interface DesignDetailPageProps {
   onOpenLogin: () => void;
   onBackHome: () => void;
   onCloneToStudio: (config: HouseConfig, concept: ArchitecturalConcept | null, title: string) => void;
+  onAdminEditTemplate?: (tpl: AdminTemplateItem) => void;
 }
 
 const ROOF_NAMES: Record<HouseConfig['roofType'], string> = {
@@ -83,6 +89,7 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
   onOpenLogin,
   onBackHome,
   onCloneToStudio,
+  onAdminEditTemplate,
 }) => {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
@@ -112,6 +119,56 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
   // Local 3D edit tracking -> allow saving edits directly as a brand-new design!
   const [hasLocalEdits, setHasLocalEdits] = useState(false);
   const [savingAsNew, setSavingAsNew] = useState(false);
+  const [savingAdminOverwrite, setSavingAdminOverwrite] = useState(false);
+  const isTemplateDesign = designSlugOrId.startsWith('tpl-');
+  const templateSlug = isTemplateDesign ? designSlugOrId.slice(4) : null;
+  const isAdmin = currentUser?.role === 'ADMIN' || currentUser?.role === 'COMPANY_ADMIN';
+
+  const handleAdminOverwriteTemplate = async () => {
+    if (!isAdmin || !templateSlug || savingAdminOverwrite) return;
+    setSavingAdminOverwrite(true);
+    setSocialNotice(null);
+    try {
+      const allTpls = await adminListTemplates();
+      const target = allTpls.find((t) => t.slug === templateSlug);
+      if (!target) {
+        setSocialNotice(`Không tìm thấy mẫu "${templateSlug}" trong cơ sở dữ liệu Admin.`);
+        return;
+      }
+      const nextSpecs = `${config.landWidth}×${config.landDepth}m • ${config.floors} tầng • ${config.bedrooms} PN`;
+      await adminUpdateTemplate(target.id, {
+        ...target,
+        specs_label: nextSpecs,
+        main_hex: config.paint.mainWall.hex,
+        accent_hex: config.paint.accentWall.hex,
+        roof_hex: config.paint.roof.hex,
+        preset_json: config as unknown as Record<string, unknown>,
+      });
+      await fetchPublicTemplates(true);
+      setHasLocalEdits(false);
+      setSocialNotice(`✅ Đã lưu đè thiết kế mới lên mẫu gốc "${target.name}"!`);
+    } catch (err) {
+      setSocialNotice(err instanceof Error ? err.message : 'Lưu đè mẫu gốc thất bại.');
+    } finally {
+      setSavingAdminOverwrite(false);
+    }
+  };
+
+  const handleOpenAdminTemplateStudio = async () => {
+    if (!isAdmin || !templateSlug || !onAdminEditTemplate) return;
+    try {
+      const allTpls = await adminListTemplates();
+      const target = allTpls.find((t) => t.slug === templateSlug);
+      if (target) {
+        onAdminEditTemplate({
+          ...target,
+          preset_json: config as unknown as Record<string, unknown>,
+        });
+      }
+    } catch (err) {
+      setSocialNotice(err instanceof Error ? err.message : 'Không thể tải dữ liệu mẫu từ Admin.');
+    }
+  };
   const [savedNewDesign, setSavedNewDesign] = useState<{ id: string; name: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -527,14 +584,43 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
             </div>
 
             {hasLocalEdits && (
+              <>
+                {isAdmin && isTemplateDesign && (
+                  <button
+                    type="button"
+                    disabled={savingAdminOverwrite}
+                    onClick={handleAdminOverwriteTemplate}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {savingAdminOverwrite ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    <span>Lưu đè mẫu gốc (Admin)</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={savingAsNew}
+                  onClick={handleSaveAsNewDesign}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {savingAsNew ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>Lưu thành thiết kế của bạn</span>
+                </button>
+              </>
+            )}
+
+            {isAdmin && isTemplateDesign && onAdminEditTemplate && (
               <button
                 type="button"
-                disabled={savingAsNew}
-                onClick={handleSaveAsNewDesign}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                onClick={handleOpenAdminTemplateStudio}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
-                {savingAsNew ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                <span>Lưu thành thiết kế của bạn</span>
+                <Box className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sửa mẫu gốc (Admin)</span>
+                <span className="sm:hidden">Sửa mẫu</span>
               </button>
             )}
 
