@@ -62,6 +62,7 @@ import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES, HouseTemplate } from './data/hous
 import { analyzeInitialDesignPrompt, chatAndPatchHouse, generateLandComposite } from './services/geminiService';
 import {
   fetchPublicPricingMaterials,
+  fetchPublicTemplates,
   getSavedServerDesignId,
   PublicPricingMaterial,
   syncDesignToBackend,
@@ -428,6 +429,13 @@ export default function App() {
   const [step1LeftTab, setStep1LeftTab] = useState<'photo' | 'draw2d'>('photo');
   const [showMobileLandPanel, setShowMobileLandPanel] = useState(false);
   const [templateFilter, setTemplateFilter] = useState<'all' | 'townhouse' | 'villa' | 'curved'>('all');
+  const [liveTemplates, setLiveTemplates] = useState<HouseTemplate[]>(HOUSE_TEMPLATES);
+
+  useEffect(() => {
+    fetchPublicTemplates(true).then((list) => {
+      if (list.length > 0) setLiveTemplates(list);
+    });
+  }, []);
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [concept, setConcept] = useState<ArchitecturalConcept | null>(null);
   const [isStartingFromStep1, setIsStartingFromStep1] = useState(false);
@@ -1976,7 +1984,7 @@ export default function App() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                {HOUSE_TEMPLATES.filter((t) => templateFilter === 'all' || t.category === templateFilter).map((tpl) => {
+                {liveTemplates.filter((t) => templateFilter === 'all' || t.category === templateFilter).map((tpl) => {
                   const isSelected = activeTemplateId === tpl.id;
                   return (
                     <button

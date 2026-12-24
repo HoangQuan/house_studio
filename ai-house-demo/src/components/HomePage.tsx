@@ -20,7 +20,12 @@ import {
 } from 'lucide-react';
 import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES, HouseTemplate } from '../data/houseTemplates';
 import { AuthUser } from '../services/authApi';
-import { fetchPublicLeaderboard, LeaderboardPeriod, ServerDesignDetail } from '../services/backendApi';
+import {
+  fetchPublicLeaderboard,
+  fetchPublicTemplates,
+  LeaderboardPeriod,
+  ServerDesignDetail,
+} from '../services/backendApi';
 import { applyPageSEO } from '../utils/seo';
 
 interface HomePageProps {
@@ -66,9 +71,20 @@ export const HomePage: React.FC<HomePageProps> = ({
   onOpenProfile,
 }) => {
   const [filter, setFilter] = useState<'all' | 'curved' | 'townhouse' | 'villa'>('all');
+  const [liveTemplates, setLiveTemplates] = useState<HouseTemplate[]>(HOUSE_TEMPLATES);
   const [leaderboardPeriod, setLeaderboardPeriod] = useState<LeaderboardPeriod>('week');
   const [publicDesigns, setPublicDesigns] = useState<ServerDesignDetail[]>([]);
   const [loadingLeaderboard, setLoadingLeaderboard] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchPublicTemplates(true).then((rows) => {
+      if (active && rows.length > 0) setLiveTemplates(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -105,7 +121,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     });
   }, []);
 
-  const filteredTemplates = HOUSE_TEMPLATES.filter((t) => filter === 'all' || t.category === filter);
+  const filteredTemplates = liveTemplates.filter((t) => filter === 'all' || t.category === filter);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF8F4] text-stone-900">
@@ -310,7 +326,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onTryTemplateInStudio(HOUSE_TEMPLATES[0])}
+                    onClick={() => onTryTemplateInStudio(liveTemplates[0] || HOUSE_TEMPLATES[0])}
                     className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-bold transition-colors cursor-pointer"
                   >
                     Tùy chỉnh mẫu này →

@@ -1,4 +1,5 @@
 import { ArchitecturalConcept, HouseConfig } from '../types/house';
+import { HOUSE_TEMPLATES, HouseTemplate } from '../data/houseTemplates';
 import { getStoredToken } from './authApi';
 
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').trim().replace(/\/$/, '');
@@ -325,5 +326,69 @@ export async function fetchPublicPricingMaterials(): Promise<PublicPricingMateri
     return (await res.json()) as PublicPricingMaterial[];
   } catch {
     return [];
+  }
+}
+
+interface BackendTemplateRow {
+  slug: string;
+  name: string;
+  category: string;
+  tag: string;
+  summary: string;
+  specs_label: string;
+  main_hex: string;
+  accent_hex: string;
+  roof_hex: string;
+  sample_prompt: string;
+  preset_json: Record<string, unknown>;
+  thumbnail_url?: string | null;
+}
+
+let cachedLiveTemplates: HouseTemplate[] | null = null;
+
+/**
+ * Fetches live house templates from PostgreSQL (`GET /api/v1/templates`) so Admin edits
+ * (uploaded `thumbnail_url`, name, summary, presets) appear immediately for users.
+ * Falls back cleanly to static `HOUSE_TEMPLATES` if backend is unreachable.
+ */
+export async function fetchPublicTemplates(forceRefresh = false): Promise<HouseTemplate[]> {
+  if (!forceRefresh && cachedLiveTemplates && cachedLiveTemplates.length > 0) {
+    return cachedLiveTemplates;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/templates`, { method: 'GET' });
+    if (!res.ok) return HOUSE_TEMPLATES;
+    const rows = (await res.json()) as BackendTemplateRow[];
+    if (!Array.isArray(rows) || rows.length === 0) return HOUSE_TEMPLATES;
+
+    const mapped: HouseTemplate[] = rows.map((row) => {
+      const staticFallback = HOUSE_TEMPLATES.find((t) => t.id === row.slug);
+      const mergedPreset = {
+        ...(staticFallback?.preset || {}),
+        ...(row.preset_json || {}),
+      } as HouseTemplate['preset'];
+
+      return {
+        id: row.slug,
+        name: row.name || staticFallback?.name || row.slug,
+        category: (row.category === 'townhouse' || row.category === 'villa' || row.category === 'curved'
+          ? row.category
+          : staticFallback?.category || 'townhouse') as HouseTemplate['category'],
+        tag: row.tag ?? staticFallback?.tag ?? '',
+        summary: row.summary || staticFallback?.summary || '',
+        specsLabel: row.specs_label || staticFallback?.specsLabel || '',
+        mainHex: row.main_hex || staticFallback?.mainHex || '#F4F3EE',
+        accentHex: row.accent_hex || staticFallback?.accentHex || '#B8895C',
+        roofHex: row.roof_hex || staticFallback?.roofHex || '#546873',
+        thumbnailUrl: row.thumbnail_url || staticFallback?.thumbnailUrl,
+        samplePrompt: row.sample_prompt || staticFallback?.samplePrompt || '',
+        preset: mergedPreset,
+      };
+    });
+
+    cachedLiveTemplates = mapped;
+    return mapped;
+  } catch {
+    return HOUSE_TEMPLATES;
   }
 }

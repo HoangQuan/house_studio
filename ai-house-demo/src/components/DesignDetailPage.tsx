@@ -36,6 +36,7 @@ import {
   fetchDesignEngagement,
   fetchDesignFromBackend,
   fetchPublicPricingMaterials,
+  fetchPublicTemplates,
   postDesignCommentApi,
   PublicPricingMaterial,
   recordDesignView,
@@ -194,10 +195,11 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
       setSavedNewDesign(null);
       setSaveError(null);
 
-      // 1. Check built-in template slug: /design/tpl-<slug>
+      // 1. Check built-in/DB template slug: /design/tpl-<slug>
       if (designSlugOrId.startsWith('tpl-')) {
         const slug = designSlugOrId.slice(4);
-        const tpl = HOUSE_TEMPLATES.find((t) => t.id === slug);
+        const liveList = await fetchPublicTemplates();
+        const tpl = liveList.find((t) => t.id === slug) || HOUSE_TEMPLATES.find((t) => t.id === slug);
         if (tpl) {
           const merged: HouseConfig = {
             ...baseInitialConfig,
