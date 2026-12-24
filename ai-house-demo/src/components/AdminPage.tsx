@@ -53,6 +53,7 @@ import {
   adminUpdateTemplate,
   adminUpdateUser,
   adminUploadImage,
+  adminUploadModel,
   AuthUser,
   PricingMaterialItem,
   UserRole,
@@ -83,7 +84,33 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
   const [error, setError] = useState<string | null>(null);
   const [searchQ, setSearchQ] = useState('');
   const [assetTypeFilter, setAssetTypeFilter] = useState('all');
+  const [catalogTierFilter, setCatalogTierFilter] = useState<'all' | 'free' | 'login' | 'paid'>('all');
   const [pricingCategoryFilter, setPricingCategoryFilter] = useState('all');
+
+  const getCatalogTier = (meta?: Record<string, unknown>): 'free' | 'login' | 'paid' => {
+    const t = meta?.access_tier;
+    if (t === 'login' || t === 'paid') return t;
+    return 'free';
+  };
+
+  const slugifyViKey = (raw: string): string =>
+    raw
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+
+  const prefixForAssetType = (assetType: string): string => {
+    if (assetType === 'wallpaper') return 'wp-';
+    if (assetType === 'floor_tile') return 'tile-';
+    if (assetType === 'staircase') return 'stair-';
+    if (assetType === 'ceiling') return 'ceil-';
+    if (assetType === 'wall_art') return 'wall-art-';
+    return 'item-';
+  };
   const [roleFilter, setRoleFilter] = useState('all');
   const [logStageFilter, setLogStageFilter] = useState('all');
 
@@ -92,6 +119,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
   const [editingCat, setEditingCat] = useState<Partial<AdminCatalogItem> | null>(null);
   const [editingPrice, setEditingPrice] = useState<Partial<PricingMaterialItem> | null>(null);
   const [uploadingImageFor, setUploadingImageFor] = useState<'template' | 'catalog' | null>(null);
+  const [uploadingModel, setUploadingModel] = useState(false);
   const [showNewUserModal, setShowNewUserModal] = useState(false);
   const [editingUser, setEditingUser] = useState<{
     id: string;
@@ -379,19 +407,31 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
             )}
 
             {tab === 'catalog' && (
-              <select
-                value={assetTypeFilter}
-                onChange={(e) => setAssetTypeFilter(e.target.value)}
-                className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
-              >
-                <option value="all">Tất cả loại</option>
-                <option value="furniture">Đồ nội thất</option>
-                <option value="staircase">Cầu thang</option>
-                <option value="wall_art">Tranh treo tường</option>
-                <option value="wallpaper">Giấy dán tường</option>
-                <option value="floor_tile">Đá hoa &amp; Sàn</option>
-                <option value="ceiling">Trần nhà</option>
-              </select>
+              <>
+                <select
+                  value={assetTypeFilter}
+                  onChange={(e) => setAssetTypeFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+                >
+                  <option value="all">Tất cả loại</option>
+                  <option value="furniture">Đồ nội thất</option>
+                  <option value="staircase">Cầu thang</option>
+                  <option value="wall_art">Tranh treo tường</option>
+                  <option value="wallpaper">Giấy dán tường</option>
+                  <option value="floor_tile">Đá hoa &amp; Sàn</option>
+                  <option value="ceiling">Trần nhà</option>
+                </select>
+                <select
+                  value={catalogTierFilter}
+                  onChange={(e) => setCatalogTierFilter(e.target.value as 'all' | 'free' | 'login' | 'paid')}
+                  className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+                >
+                  <option value="all">Mọi quyền dùng</option>
+                  <option value="free">🟢 Miễn phí (Free)</option>
+                  <option value="login">🔵 Cần đăng nhập</option>
+                  <option value="paid">👑 Trả phí (PRO)</option>
+                </select>
+              </>
             )}
 
             {tab === 'pricing' && (
@@ -670,23 +710,40 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                 <tr>
                   <th className="p-3">Ảnh &amp; Vật phẩm</th>
                   <th className="p-3">Loại / Nhóm</th>
+                  <th className="p-3">Quyền sử dụng</th>
                   <th className="p-3">Màu mặc định</th>
                   <th className="p-3">Trạng thái</th>
                   <th className="p-3 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {catalog.map((c) => (
+                {catalog
+                  .filter((c) => catalogTierFilter === 'all' || getCatalogTier(c.metadata_json) === catalogTierFilter)
+                  .map((c) => {
+                    const tier = getCatalogTier(c.metadata_json);
+                    const hasGlb = Boolean(c.metadata_json?.model_url);
+                    const hasRasterPhoto = /\.(jpe?g|png|webp)(\?.*)?$/i.test(c.thumbnail_url || '');
+                    return (
                   <tr key={c.id} className="hover:bg-stone-50/70">
                     <td className="p-3 flex items-center gap-3">
                       <img
                         src={c.thumbnail_url}
                         alt={c.name}
-                        className="w-12 h-10 rounded-lg object-contain bg-stone-100 border border-stone-200 shrink-0"
+                        className="w-12 h-10 rounded-lg object-cover bg-stone-100 border border-stone-200 shrink-0"
                       />
                       <div>
-                        <div className="font-bold text-stone-900">
-                          {c.icon} {c.name}
+                        <div className="font-bold text-stone-900 flex items-center gap-1.5 flex-wrap">
+                          <span>{c.icon} {c.name}</span>
+                          {hasGlb && (
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold">
+                              3D .GLB
+                            </span>
+                          )}
+                          {!hasGlb && hasRasterPhoto && (
+                            <span className="px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 text-[9px] font-bold">
+                              Ảnh thật PBR
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-stone-500">{c.description}</div>
                       </div>
@@ -694,6 +751,30 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                     <td className="p-3">
                       <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 font-semibold">{c.asset_type}</span>
                       <span className="ml-1 text-stone-500">({c.category})</span>
+                    </td>
+                    <td className="p-3">
+                      <select
+                        value={tier}
+                        onChange={async (e) => {
+                          const nextTier = e.target.value as 'free' | 'login' | 'paid';
+                          await adminUpdateCatalogAsset(c.id, {
+                            ...c,
+                            metadata_json: { ...(c.metadata_json || {}), access_tier: nextTier },
+                          });
+                          loadData();
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                          tier === 'paid'
+                            ? 'bg-amber-50 text-amber-900 border-amber-300'
+                            : tier === 'login'
+                            ? 'bg-sky-50 text-sky-800 border-sky-200'
+                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        }`}
+                      >
+                        <option value="free">🟢 Miễn phí</option>
+                        <option value="login">🔒 Cần đăng nhập</option>
+                        <option value="paid">👑 Trả phí (PRO)</option>
+                      </select>
                     </td>
                     <td className="p-3">
                       {c.default_color && (
@@ -720,7 +801,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                         {c.is_active ? 'Hiển thị' : 'Đang ẩn'}
                       </button>
                     </td>
-                    <td className="p-3 text-right space-x-1.5">
+                    <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => setEditingCat(c)}
@@ -741,7 +822,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                       </button>
                     </td>
                   </tr>
-                ))}
+                    );
+                  })}
               </tbody>
             </table>
           </div>
@@ -1327,59 +1409,171 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
             className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-3 shadow-2xl text-xs"
           >
             <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-              <h3 className="font-bold text-sm">{editingCat.id ? 'Chỉnh sửa vật phẩm' : 'Thêm vật phẩm mới'}</h3>
+              <h3 className="font-bold text-sm">{editingCat.id ? 'Chỉnh sửa vật phẩm / vật liệu' : 'Thêm vật phẩm / vật liệu mới'}</h3>
               <button type="button" onClick={() => setEditingCat(null)} className="cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block">
-                <span className="font-semibold text-stone-600">Slug</span>
-                <input
-                  required
-                  value={editingCat.slug || ''}
-                  onChange={(e) => setEditingCat({ ...editingCat, slug: e.target.value })}
-                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
-                />
-              </label>
-              <label className="block">
-                <span className="font-semibold text-stone-600">Kind (mã 3D)</span>
-                <input
-                  required
-                  value={editingCat.kind || ''}
-                  onChange={(e) => setEditingCat({ ...editingCat, kind: e.target.value })}
-                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
-                />
-              </label>
-              <label className="block col-span-2">
-                <span className="font-semibold text-stone-600">Tên hiển thị</span>
-                <input
-                  required
-                  value={editingCat.name || ''}
-                  onChange={(e) => setEditingCat({ ...editingCat, name: e.target.value })}
-                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
-                />
-              </label>
+            <div className="grid grid-cols-2 gap-3 max-h-[75vh] overflow-y-auto pr-1">
               <label className="block">
                 <span className="font-semibold text-stone-600">Loại (`asset_type`)</span>
                 <select
                   value={editingCat.asset_type || 'furniture'}
-                  onChange={(e) => setEditingCat({ ...editingCat, asset_type: e.target.value })}
-                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 bg-white"
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    const defaultCat =
+                      nextType === 'furniture'
+                        ? 'living'
+                        : nextType === 'staircase'
+                        ? 'structure'
+                        : 'material';
+                    setEditingCat((prev) => {
+                      if (!prev) return prev;
+                      const nextKind = prev.kind || slugifyViKey(prev.name || '');
+                      return {
+                        ...prev,
+                        asset_type: nextType,
+                        category: prev.id ? prev.category : defaultCat,
+                        slug: !prev.id && nextKind ? `${prefixForAssetType(nextType)}${nextKind}` : prev.slug,
+                      };
+                    });
+                  }}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 bg-white font-semibold"
                 >
-                  <option value="furniture">furniture</option>
-                  <option value="staircase">staircase</option>
-                  <option value="wall_art">wall_art</option>
-                  <option value="wallpaper">wallpaper</option>
-                  <option value="floor_tile">floor_tile</option>
-                  <option value="ceiling">ceiling</option>
+                  <option value="furniture">Đồ nội thất 3D (furniture)</option>
+                  <option value="wallpaper">Giấy dán / Ốp tường (wallpaper)</option>
+                  <option value="floor_tile">Đá hoa &amp; Sàn gỗ (floor_tile)</option>
+                  <option value="staircase">Cầu thang (staircase)</option>
+                  <option value="ceiling">Trần nhà (ceiling)</option>
+                  <option value="wall_art">Tranh treo tường (wall_art)</option>
                 </select>
               </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Nhóm hiển thị (`category`)</span>
+                <select
+                  value={editingCat.category || 'living'}
+                  onChange={(e) => setEditingCat({ ...editingCat, category: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 bg-white"
+                >
+                  <option value="living">Phòng khách &amp; Bếp (living)</option>
+                  <option value="bedroom">Phòng ngủ (bedroom)</option>
+                  <option value="bathroom">Nhà vệ sinh (bathroom)</option>
+                  <option value="door">Tường, Vách &amp; Cửa (door)</option>
+                  <option value="structure">Kết cấu / Cầu thang (structure)</option>
+                  <option value="material">Vật liệu bề mặt (material)</option>
+                </select>
+              </label>
+              <label className="block col-span-2">
+                <span className="font-semibold text-stone-600">Tên hiển thị</span>
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    value={editingCat.icon || '📦'}
+                    onChange={(e) => setEditingCat({ ...editingCat, icon: e.target.value })}
+                    title="Biểu tượng emoji"
+                    className="w-12 px-2 py-2 rounded-xl border border-stone-200 text-center"
+                  />
+                  <input
+                    required
+                    placeholder="VD: Sofa Da Bò Ý Thật, Tường Gạch Cổ Điển..."
+                    value={editingCat.name || ''}
+                    onChange={(e) => {
+                      const nextName = e.target.value;
+                      setEditingCat((prev) => {
+                        if (!prev) return prev;
+                        if (!prev.id) {
+                          const autoKind = slugifyViKey(nextName);
+                          return {
+                            ...prev,
+                            name: nextName,
+                            kind: autoKind,
+                            slug: autoKind ? `${prefixForAssetType(prev.asset_type || 'furniture')}${autoKind}` : '',
+                          };
+                        }
+                        return { ...prev, name: nextName };
+                      });
+                    }}
+                    className="flex-1 px-3 py-2 rounded-xl border border-stone-200"
+                  />
+                </div>
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Mã 3D (`kind`)</span>
+                <input
+                  required
+                  value={editingCat.kind || ''}
+                  onChange={(e) => setEditingCat({ ...editingCat, kind: e.target.value })}
+                  placeholder="sofa-da-bo-y"
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Slug (duy nhất)</span>
+                <input
+                  required
+                  value={editingCat.slug || ''}
+                  onChange={(e) => setEditingCat({ ...editingCat, slug: e.target.value })}
+                  placeholder="item-sofa-da-bo-y"
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
+                />
+              </label>
+
+              {/* Access Tier Flag Selector (Free / Login Required / Paid PRO) */}
+              <div className="block col-span-2 p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+                <span className="font-bold text-amber-950 block">Quyền sử dụng (Phân cấp Miễn phí / Đăng nhập / Trả phí)</span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      ['free', '🟢 Miễn phí', 'Mọi khách đều dùng được'],
+                      ['login', '🔒 Đăng nhập', 'Yêu cầu tài khoản miễn phí'],
+                      ['paid', '👑 Trả phí PRO', 'Dành cho gói PRO / VIP'],
+                    ] as const
+                  ).map(([tierVal, title, sub]) => {
+                    const active = getCatalogTier(editingCat.metadata_json) === tierVal;
+                    return (
+                      <button
+                        key={tierVal}
+                        type="button"
+                        onClick={() =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: {
+                              ...(editingCat.metadata_json || {}),
+                              access_tier: tierVal,
+                            },
+                          })
+                        }
+                        className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                          active
+                            ? tierVal === 'paid'
+                              ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                              : tierVal === 'login'
+                              ? 'bg-sky-600 text-white border-sky-700 shadow-xs'
+                              : 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                            : 'bg-white text-stone-700 border-stone-200 hover:border-amber-400'
+                        }`}
+                      >
+                        <div className="font-bold text-[11px]">{title}</div>
+                        <div className={`text-[10px] mt-0.5 ${active ? 'text-white/90' : 'text-stone-400'}`}>{sub}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <label className="block">
                 <span className="font-semibold text-stone-600">Màu mặc định</span>
                 <input
                   value={editingCat.default_color || ''}
                   onChange={(e) => setEditingCat({ ...editingCat, default_color: e.target.value })}
+                  className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="font-semibold text-stone-600">Thứ tự hiển thị</span>
+                <input
+                  type="number"
+                  value={editingCat.sort_order ?? 0}
+                  onChange={(e) => setEditingCat({ ...editingCat, sort_order: Number(e.target.value) })}
                   className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
                 />
               </label>
@@ -1433,6 +1627,96 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                   className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200"
                 />
               </label>
+
+              {/* 3D Model (.GLB) Upload for photorealistic 3D furniture rendering */}
+              <div className="block col-span-2 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-emerald-950">Mô hình 3D thật (.GLB / .GLTF — tùy chọn)</span>
+                  {(editingCat.metadata_json?.model_url as string | undefined) && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+                      ✓ Đã gắn 3D thật
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    value={String(editingCat.metadata_json?.model_url || '')}
+                    onChange={(e) =>
+                      setEditingCat({
+                        ...editingCat,
+                        metadata_json: {
+                          ...(editingCat.metadata_json || {}),
+                          model_url: e.target.value.trim() || undefined,
+                        },
+                      })
+                    }
+                    placeholder="/static/uploads/models/sofa.glb"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-emerald-300 bg-white font-mono text-[11px]"
+                  />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer shrink-0 transition-colors">
+                    {uploadingModel ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>{uploadingModel ? 'Đang tải...' : 'Tải .GLB'}</span>
+                    <input
+                      type="file"
+                      accept=".glb,.gltf"
+                      className="hidden"
+                      disabled={uploadingModel}
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!f) return;
+                        setUploadingModel(true);
+                        try {
+                          const res = await adminUploadModel(f);
+                          setEditingCat((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  metadata_json: {
+                                    ...(prev.metadata_json || {}),
+                                    model_url: res.url,
+                                  },
+                                }
+                              : prev
+                          );
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Upload file .GLB thất bại.');
+                        } finally {
+                          setUploadingModel(false);
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-emerald-900">
+                  <span className="shrink-0">Chiều rộng chuẩn (m):</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.2"
+                    max="6"
+                    value={String(editingCat.metadata_json?.target_width_m ?? '')}
+                    onChange={(e) =>
+                      setEditingCat({
+                        ...editingCat,
+                        metadata_json: {
+                          ...(editingCat.metadata_json || {}),
+                          target_width_m: e.target.value ? Number(e.target.value) : undefined,
+                        },
+                      })
+                    }
+                    placeholder="Tự động theo loại đồ"
+                    className="w-36 px-2.5 py-1 rounded-lg border border-emerald-300 bg-white font-mono"
+                  />
+                </div>
+                <p className="text-[10px] text-emerald-800/90 leading-relaxed">
+                  💡 Với <strong>vật liệu bề mặt</strong> (tường gạch, giấy dán tường, sàn đá/gỗ, tranh), chỉ cần tải ảnh chụp thật (JPG/PNG/WebP) vào ô <em>thumbnail_url</em> ở trên — 3D sẽ tự động ốp ảnh thật làm chất liệu PBR nổi khối!
+                </p>
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-stone-100">
               <button type="button" onClick={() => setEditingCat(null)} className="px-4 py-2 rounded-xl bg-stone-100 cursor-pointer">

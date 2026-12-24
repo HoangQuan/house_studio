@@ -328,8 +328,13 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => setRoutePath(window.location.pathname || '/');
+    const onOpenLoginEvent = () => setShowLoginModal(true);
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('ngoinhaso:open-login', onOpenLoginEvent);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('ngoinhaso:open-login', onOpenLoginEvent);
+    };
   }, []);
 
   useEffect(() => {

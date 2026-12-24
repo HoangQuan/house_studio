@@ -400,6 +400,30 @@ export async function adminUploadImage(
   return data as { url: string; filename: string; size: number };
 }
 
+export async function adminUploadModel(
+  file: File
+): Promise<{ url: string; filename: string; size: number }> {
+  const token = getStoredToken();
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}/api/v1/admin/upload-model`, {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.detail || `Upload file 3D (.glb) thất bại (HTTP ${res.status})`);
+  }
+  return data as { url: string; filename: string; size: number };
+}
+
 export async function updateMyProfileApi(payload: {
   full_name?: string;
   phone_number?: string;

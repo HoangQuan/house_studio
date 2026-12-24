@@ -501,6 +501,7 @@ export interface PublicCatalogAssetRow {
   icon: string;
   thumbnail_url: string;
   default_color?: string | null;
+  metadata_json?: Record<string, unknown>;
 }
 
 let cachedCatalogAssets: PublicCatalogAssetRow[] | null = null;

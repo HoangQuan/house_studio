@@ -35,8 +35,44 @@ from app.schemas.admin import (
 router = APIRouter(prefix="/admin", tags=["Admin Management"])
 VALID_ROLES = {"ADMIN", "COMPANY_ADMIN", "USER"}
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+ALLOWED_MODEL_EXTS = {".glb", ".gltf"}
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_MODEL_BYTES = 25 * 1024 * 1024  # 25 MB
 STATIC_UPLOADS_DIR = Path(__file__).resolve().parents[3] / "static" / "uploads"
+
+
+@router.post("/upload-model")
+async def admin_upload_3d_model(
+    file: UploadFile = File(...),
+    _admin: User = Depends(require_admin),
+):
+    """Upload file mô hình 3D thật (.glb / .gltf) cho vật phẩm nội thất từ trang Admin."""
+    orig_name = file.filename or "model.glb"
+    ext = Path(orig_name).suffix.lower()
+    if ext not in ALLOWED_MODEL_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Chỉ hỗ trợ file mô hình 3D định dạng .GLB hoặc .GLTF.",
+        )
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="File mô hình 3D trống.")
+    if len(data) > MAX_MODEL_BYTES:
+        raise HTTPException(status_code=400, detail="Dung lượng file 3D vượt quá giới hạn 25 MB.")
+
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", Path(orig_name).stem).strip("-").lower()[:40] or "model"
+    filename = f"{stem}-{uuid4().hex[:8]}{ext}"
+
+    target_dir = STATIC_UPLOADS_DIR / "models"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / filename).write_bytes(data)
+
+    return {
+        "url": f"/static/uploads/models/{filename}",
+        "filename": filename,
+        "size": len(data),
+    }
 
 
 @router.post("/upload-image")
