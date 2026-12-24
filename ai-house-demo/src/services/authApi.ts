@@ -194,12 +194,37 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+function readCurrentGuestFingerprint(): string | null {
+  try {
+    const ls = localStorage.getItem('ai-house-demo:guest-session-id');
+    if (ls) return ls;
+    const m = document.cookie.match(/(?:^|; )ngoinhaso_guest_fp=([^;]*)/);
+    return m ? decodeURIComponent(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function claimGuestSessionApi(guestSessionId?: string | null): Promise<void> {
+  const gid = guestSessionId || readCurrentGuestFingerprint();
+  if (!gid) return;
+  try {
+    await apiFetch('/api/v1/auth/me/claim-guest', {
+      method: 'POST',
+      body: JSON.stringify({ guest_session_id: gid }),
+    });
+  } catch {
+    // Non-blocking best-effort merge
+  }
+}
+
 export async function loginApi(identifier: string, password: string): Promise<{ access_token: string; user: AuthUser }> {
   const res = await apiFetch<{ access_token: string; user: AuthUser }>('/api/v1/auth/login', {
     method: 'POST',
     body: JSON.stringify({ identifier, password }),
   });
   saveAuthSession(res.access_token, res.user);
+  void claimGuestSessionApi();
   return res;
 }
 
@@ -214,6 +239,7 @@ export async function registerApi(payload: {
     body: JSON.stringify(payload),
   });
   saveAuthSession(res.access_token, res.user);
+  void claimGuestSessionApi();
   return res;
 }
 
@@ -231,6 +257,7 @@ export async function googleAuthApi(idToken: string): Promise<{ access_token: st
     body: JSON.stringify({ id_token: idToken }),
   });
   saveAuthSession(res.access_token, res.user);
+  void claimGuestSessionApi();
   return res;
 }
 

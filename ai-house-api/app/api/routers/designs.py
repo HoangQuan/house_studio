@@ -377,6 +377,27 @@ def upsert_design_and_draft(
 
     is_newly_created = design is None
     now = datetime.datetime.utcnow()
+    if design is None and payload.status == "draft":
+        # Reuse existing draft for the same user or browser fingerprint so auto-save never spams duplicate drafts!
+        if payload.user_id:
+            design = (
+                db.query(HouseDesign)
+                .filter(HouseDesign.user_id == payload.user_id, HouseDesign.status == "draft")
+                .order_by(HouseDesign.updated_at.desc())
+                .first()
+            )
+        elif payload.guest_session_id:
+            design = (
+                db.query(HouseDesign)
+                .filter(
+                    HouseDesign.guest_session_id == payload.guest_session_id,
+                    HouseDesign.user_id.is_(None),
+                    HouseDesign.status == "draft",
+                )
+                .order_by(HouseDesign.updated_at.desc())
+                .first()
+            )
+
     if design is None:
         design = HouseDesign(
             user_id=payload.user_id,

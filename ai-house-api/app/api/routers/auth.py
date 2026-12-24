@@ -11,6 +11,7 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.security import create_access_token, get_password_hash, verify_password
 from app.db.session import get_db
+from app.models.ai_call_log import AICallLog
 from app.models.design_engagement import DesignLike
 from app.models.house_design import HouseDesign
 from app.models.house_template import HouseTemplate
@@ -238,6 +239,38 @@ def change_my_password(
     current_user.updated_at = datetime.datetime.utcnow()
     db.commit()
     return {"ok": True, "message": "Đổi mật khẩu thành công."}
+
+
+@router.post("/me/claim-guest")
+def claim_guest_designs(
+    payload: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Gom toàn bộ thiết kế & lịch sử AI của trình duyệt khách (fingerprint) vào tài khoản khi người dùng đăng nhập/đăng ký."""
+    guest_id = str((payload or {}).get("guest_session_id") or "").strip()
+    if not guest_id or len(guest_id) < 6:
+        return {"claimed_designs": 0, "claimed_logs": 0}
+
+    uid_str = str(current_user.id)
+    claimed_designs = (
+        db.query(HouseDesign)
+        .filter(HouseDesign.guest_session_id == guest_id, HouseDesign.user_id.is_(None))
+        .update(
+            {
+                HouseDesign.user_id: uid_str,
+                HouseDesign.author_name: current_user.full_name,
+            },
+            synchronize_session=False,
+        )
+    )
+    claimed_logs = (
+        db.query(AICallLog)
+        .filter(AICallLog.guest_session_id == guest_id, AICallLog.user_id.is_(None))
+        .update({AICallLog.user_id: uid_str}, synchronize_session=False)
+    )
+    db.commit()
+    return {"claimed_designs": int(claimed_designs or 0), "claimed_logs": int(claimed_logs or 0)}
 
 
 @router.get("/me/designs")

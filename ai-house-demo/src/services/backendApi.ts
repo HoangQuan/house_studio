@@ -4,18 +4,115 @@ import { getStoredToken } from './authApi';
 
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').trim().replace(/\/$/, '');
 const GUEST_ID_KEY = 'ai-house-demo:guest-session-id';
+const GUEST_COOKIE_NAME = 'ngoinhaso_guest_fp';
 const SERVER_DESIGN_ID_KEY = 'ai-house-demo:server-design-id';
 
-export function getGuestSessionId(): string {
+let cachedFingerprintId: string | null = null;
+
+function fnv1aHex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function writeCookie(name: string, val: string): void {
+  if (typeof document === 'undefined') return;
   try {
-    let id = localStorage.getItem(GUEST_ID_KEY);
-    if (!id) {
-      id = `guest_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-      localStorage.setItem(GUEST_ID_KEY, id);
-    }
-    return id;
+    const maxAge = 60 * 60 * 24 * 365; // 1 year
+    document.cookie = `${name}=${encodeURIComponent(val)}; path=/; max-age=${maxAge}; SameSite=Lax`;
   } catch {
-    return 'guest_anonymous';
+    // ignore
+  }
+}
+
+function computeBrowserFingerprint(): string {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return 'fp_server_fallback';
+  }
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  let tz = '';
+  try {
+    tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    tz = '';
+  }
+  let canvasSig = '';
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 200;
+    canvas.height = 40;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.textBaseline = 'top';
+      ctx.font = '14px Arial, sans-serif';
+      ctx.fillStyle = '#f60';
+      ctx.fillRect(10, 4, 80, 20);
+      ctx.fillStyle = '#069';
+      ctx.fillText('NgoiNhaSo-FP-v1', 4, 8);
+      canvasSig = canvas.toDataURL().slice(-64);
+    }
+  } catch {
+    canvasSig = '';
+  }
+
+  const raw = [
+    nav.userAgent || '',
+    nav.language || '',
+    (nav.languages || []).join(','),
+    nav.platform || '',
+    String(nav.hardwareConcurrency || ''),
+    String(nav.deviceMemory || ''),
+    `${window.screen?.width || 0}x${window.screen?.height || 0}x${window.screen?.colorDepth || 0}`,
+    String(Math.round((window.devicePixelRatio || 1) * 100)),
+    tz,
+    canvasSig,
+  ].join('|');
+
+  return `fp_${fnv1aHex(raw)}`;
+}
+
+/**
+ * Returns ONE stable, deterministic browser-fingerprint session ID (`fp_<16hex>`) per browser/device,
+ * persisted in both localStorage & cookie so guests don't spawn duplicate session IDs and their
+ * designs are automatically merged when they sign in or register.
+ */
+export function getGuestSessionId(): string {
+  if (cachedFingerprintId) return cachedFingerprintId;
+  try {
+    const fromLs = localStorage.getItem(GUEST_ID_KEY);
+    if (fromLs && fromLs.startsWith('fp_')) {
+      cachedFingerprintId = fromLs;
+      writeCookie(GUEST_COOKIE_NAME, fromLs);
+      return fromLs;
+    }
+    const fromCookie = readCookie(GUEST_COOKIE_NAME);
+    if (fromCookie && fromCookie.startsWith('fp_')) {
+      cachedFingerprintId = fromCookie;
+      localStorage.setItem(GUEST_ID_KEY, fromCookie);
+      return fromCookie;
+    }
+    const fp = computeBrowserFingerprint();
+    cachedFingerprintId = fp;
+    localStorage.setItem(GUEST_ID_KEY, fp);
+    writeCookie(GUEST_COOKIE_NAME, fp);
+    return fp;
+  } catch {
+    const fp = computeBrowserFingerprint();
+    cachedFingerprintId = fp;
+    return fp;
   }
 }
 
