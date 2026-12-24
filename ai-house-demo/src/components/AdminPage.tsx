@@ -1628,10 +1628,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                 />
               </label>
 
-              {/* 3D Model (.GLB) Upload for photorealistic 3D furniture rendering */}
+              {/* 3D Model (.GLB) Upload — ONLY for 3D furniture objects, NOT flat surface materials/walls */}
+              {(editingCat.asset_type || 'furniture') === 'furniture' &&
+              !['partition-brick', 'partition-gypsum', 'wall-custom'].includes(editingCat.kind || '') ? (
               <div className="block col-span-2 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-emerald-950">Mô hình 3D thật (.GLB / .GLTF — tùy chọn)</span>
+                  <span className="font-bold text-emerald-950">Mô hình 3D thật (.GLB / .GLTF — tùy chọn cho đồ nội thất)</span>
                   {(editingCat.metadata_json?.model_url as string | undefined) && (
                     <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
                       ✓ Đã gắn 3D thật
@@ -1692,31 +1694,145 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                     />
                   </label>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-emerald-900">
-                  <span className="shrink-0">Chiều rộng chuẩn (m):</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0.2"
-                    max="6"
-                    value={String(editingCat.metadata_json?.target_width_m ?? '')}
-                    onChange={(e) =>
-                      setEditingCat({
-                        ...editingCat,
-                        metadata_json: {
-                          ...(editingCat.metadata_json || {}),
-                          target_width_m: e.target.value ? Number(e.target.value) : undefined,
-                        },
-                      })
-                    }
-                    placeholder="Tự động theo loại đồ"
-                    className="w-36 px-2.5 py-1 rounded-lg border border-emerald-300 bg-white font-mono"
-                  />
+                <div className="grid grid-cols-3 gap-2 text-[11px] text-emerald-900">
+                  <label className="block">
+                    <span className="text-[10px] font-semibold block mb-0.5">Chiều rộng chuẩn (m)</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.2"
+                      max="6"
+                      value={String(editingCat.metadata_json?.target_width_m ?? '')}
+                      onChange={(e) =>
+                        setEditingCat({
+                          ...editingCat,
+                          metadata_json: {
+                            ...(editingCat.metadata_json || {}),
+                            target_width_m: e.target.value ? Number(e.target.value) : undefined,
+                          },
+                        })
+                      }
+                      placeholder="VD: 2.2"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white font-mono"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] font-semibold block mb-0.5">Tỷ lệ nhỏ nhất</span>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.2"
+                      max="1"
+                      value={String(editingCat.metadata_json?.min_scale ?? 0.5)}
+                      onChange={(e) =>
+                        setEditingCat({
+                          ...editingCat,
+                          metadata_json: {
+                            ...(editingCat.metadata_json || {}),
+                            min_scale: e.target.value ? Number(e.target.value) : 0.5,
+                          },
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white font-mono"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] font-semibold block mb-0.5">Tỷ lệ lớn nhất</span>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="1"
+                      max="4"
+                      value={String(editingCat.metadata_json?.max_scale ?? 2.2)}
+                      onChange={(e) =>
+                        setEditingCat({
+                          ...editingCat,
+                          metadata_json: {
+                            ...(editingCat.metadata_json || {}),
+                            max_scale: e.target.value ? Number(e.target.value) : 2.2,
+                          },
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white font-mono"
+                    />
+                  </label>
                 </div>
+
+                <div className="flex flex-wrap items-center gap-4 text-[11px] text-emerald-950 pt-0.5">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={editingCat.metadata_json?.allow_resize !== false}
+                      onChange={(e) =>
+                        setEditingCat({
+                          ...editingCat,
+                          metadata_json: {
+                            ...(editingCat.metadata_json || {}),
+                            allow_resize: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                    Cho người dùng chỉnh kích thước
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={editingCat.metadata_json?.allow_recolor !== false}
+                      onChange={(e) =>
+                        setEditingCat({
+                          ...editingCat,
+                          metadata_json: {
+                            ...(editingCat.metadata_json || {}),
+                            allow_recolor: e.target.checked,
+                          },
+                        })
+                      }
+                    />
+                    Cho người dùng đổi màu .GLB
+                  </label>
+                </div>
+
+                {editingCat.metadata_json?.allow_recolor !== false && (
+                  <label className="block text-[11px] text-emerald-900">
+                    <span className="text-[10px] font-semibold block mb-0.5">
+                      Bảng màu gợi ý cho người dùng (mã hex cách nhau bằng dấu phẩy — để trống dùng mặc định)
+                    </span>
+                    <input
+                      value={
+                        Array.isArray(editingCat.metadata_json?.color_presets)
+                          ? (editingCat.metadata_json?.color_presets as string[]).join(', ')
+                          : String(editingCat.metadata_json?.color_presets || '')
+                      }
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const list = raw
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter((s) => /^#[0-9a-fA-F]{3,8}$/.test(s));
+                        setEditingCat({
+                          ...editingCat,
+                          metadata_json: {
+                            ...(editingCat.metadata_json || {}),
+                            color_presets: raw.trim() ? (list.length > 0 ? list : raw) : undefined,
+                          },
+                        });
+                      }}
+                      placeholder="#E5DDD0, #A38F78, #6E7B85, #5B8A72, #9C663B, #334155"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white font-mono text-[11px]"
+                    />
+                  </label>
+                )}
+
                 <p className="text-[10px] text-emerald-800/90 leading-relaxed">
-                  💡 Với <strong>vật liệu bề mặt</strong> (tường gạch, giấy dán tường, sàn đá/gỗ, tranh), chỉ cần tải ảnh chụp thật (JPG/PNG/WebP) vào ô <em>thumbnail_url</em> ở trên — 3D sẽ tự động ốp ảnh thật làm chất liệu PBR nổi khối!
+                  💡 Để trống nếu muốn dùng khối 3D dựng sẵn (bản Miễn phí). Tải file <code>.glb</code> (tối ưu &lt; 4MB) để hiển thị mô hình 3D thật cho gói Đăng nhập / PRO.
                 </p>
               </div>
+              ) : (
+              <div className="block col-span-2 p-3 rounded-xl bg-sky-50/80 border border-sky-200 text-[11px] text-sky-950 leading-relaxed">
+                <strong>🎨 Loại vật liệu bề mặt / kết cấu — KHÔNG cần file .GLB:</strong> Chỉ cần tải ảnh chụp thật dạng <code>.jpg</code> / <code>.png</code> / <code>.webp</code> (nên dùng ảnh chụp thẳng góc Seamless Texture) vào ô <em>URL Ảnh xem trước</em> ở trên. Hệ thống 3D sẽ tự động lặp vân và tạo độ nổi khối PBR trên tường/sàn!
+              </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-stone-100">
               <button type="button" onClick={() => setEditingCat(null)} className="px-4 py-2 rounded-xl bg-stone-100 cursor-pointer">

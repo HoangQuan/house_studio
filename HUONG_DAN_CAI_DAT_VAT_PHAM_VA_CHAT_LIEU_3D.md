@@ -1,0 +1,115 @@
+# Hướng Dẫn Cài Đặt Vật Phẩm & Chất Liệu 3D (Ngôi Nhà Số)
+
+Tài liệu này hướng dẫn Admin cách thêm mới, chỉnh sửa, gắn **ảnh chất liệu thật (PBR)**, gắn **mô hình 3D thật (`.GLB`)**, cấu hình **kích thước / màu sắc**, và thiết lập **phân quyền (Miễn phí / Đăng nhập / Trả phí PRO)** trong trang **Quản trị → Vật phẩm & Vật liệu**.
+
+---
+
+## 1. Phân biệt nhanh: Loại nào cần `.GLB`, loại nào CHỈ CẦN ảnh thật?
+
+Trong hệ thống **Ngôi Nhà Số**, vật phẩm và vật liệu được chia làm **2 nhóm bản chất hoàn toàn khác nhau**:
+
+| Nhóm | Loại (`asset_type`) | Ví dụ cụ thể | Có cần file `.GLB` không? | Cách hệ thống render 3D |
+| :--- | :--- | :--- | :--- | :--- |
+| **A. Vật liệu bề mặt** *(Phẳng / Lặp vân)* | `wallpaper` *(Giấy dán / Ốp tường)* | Giấy dán lụa, Lam sóng gỗ, Tường gạch cổ điển, Đá ốp tường | **KHÔNG cần `.GLB`** | Chỉ cần tải **ảnh chụp thật (`.jpg` / `.png` / `.webp`)** vào ô `thumbnail_url` → 3D tự động lặp vân & tạo độ nổi khối PBR (`map + bumpMap`). |
+| **A. Vật liệu bề mặt** | `floor_tile` *(Đá hoa & Sàn gỗ)* | Đá Marble trắng/xám, Sàn gỗ sồi, Đá mài Terrazzo, Gạch bông | **KHÔNG cần `.GLB`** | Chỉ cần tải **ảnh vân đá/gỗ thật (`.jpg` / `.png` / `.webp`)** vào `thumbnail_url` → 3D tự động lát kín toàn bộ sàn nhà. |
+| **A. Vật liệu bề mặt** | `furniture` với `kind = partition-brick` *(Vách tường gạch)* | Vách gạch mộc ngăn phòng | **KHÔNG cần `.GLB`** | Chỉ cần tải **ảnh bức tường gạch thật (`.jpg` / `.png` / `.webp`)** vào `thumbnail_url` → 3D tự động ốp vân gạch thật lên vách ngăn. |
+| **A. Kết cấu / Trang trí sẵn** | `staircase` *(Cầu thang)*, `ceiling` *(Trần nhà)*, `wall_art` *(Tranh treo tường)* | Cầu thang gỗ/kính/đá, Trần giật cấp LED, Tranh sơn thủy | **KHÔNG cần `.GLB`** | Dùng cấu trúc 3D chuẩn của hệ thống + ảnh minh họa (`thumbnail_url`). |
+| **B. Đồ nội thất 3D khối** *(Vật thể đặt trong phòng)* | `furniture` *(Đồ nội thất 3D)* | Sofa, Giường ngủ, Bàn ăn, Bồn tắm, Lavabo, Bồn cầu, Tủ quần áo, Tủ thờ, Tủ rượu, Cây xanh 3D, TV, Tủ lạnh... | **CÓ (Tùy chọn)**<br>• **Bản thường (Free):** Không cần `.GLB` (dùng khối 3D dựng sẵn).<br>• **Bản thật (Login/PRO):** Tải file **`.GLB`** để đẹp như thật. | Nếu có `model_url` (`.glb`) → 3D tải mô hình thật, tự căn kích thước, đặt sát sàn, hỗ trợ kéo thả / xoay / phóng to thu nhỏ / đổi màu.<br>Nếu bỏ trống → dùng khối 3D mặc định. |
+
+> **Tóm tắt 1 câu cho Admin dễ nhớ:**
+> - **Tường, sàn, gạch, giấy dán tường, trần, cầu thang** → **CHỈ TẢI ẢNH CHỤP THẬT (`.jpg` / `.png` / `.webp`)**, KHÔNG cần `.GLB`.
+> - **Đồ đạc có hình khối đứng trong phòng (Sofa, Giường, Bồn tắm, Cây cảnh, Bàn ghế...)** → Muốn đẹp như thật thì tải thêm file **`.GLB`**.
+
+---
+
+## 2. Cách tạo & cài đặt từng loại trong Admin
+
+Vào **Quản trị (`/admin`) → Tab "Vật phẩm & Vật liệu" → Bấm nút `+ Thêm vật phẩm`** (hoặc bấm biểu tượng ✏️ để sửa vật phẩm có sẵn).
+
+### Trường hợp 1: Thêm/Sửa vật liệu bề mặt thật (Giấy dán tường, Ốp tường, Đá/Gỗ lát sàn, Vách gạch)
+
+1. Chọn **Loại (`asset_type`)**:
+   - `wallpaper` (Giấy dán / Ốp tường) — hoặc `floor_tile` (Đá hoa & Sàn gỗ).
+   - *(Riêng vách tường gạch mộc đã có sẵn mã `partition-brick` trong nhóm `furniture`, chỉ cần bấm ✏️ Sửa và đổi ảnh).*
+2. Chọn **Nhóm hiển thị (`category`)**: `Vật liệu bề mặt (material)`.
+3. Nhập **Tên hiển thị** (VD: `Đá Marble Đen Vân Vàng Ý` hoặc `Sàn Gỗ Xương Cá Óc Chó`).
+   - Hệ thống tự động sinh **Mã 3D (`kind`)** và **Slug** chuẩn (VD: `tile-da-marble-den-van-vang-y`).
+4. Chọn **Quyền sử dụng**:
+   - `🟢 Miễn phí`: Mọi khách dùng thử đều dùng được.
+   - `🔒 Đăng nhập`: Khách phải đăng nhập (miễn phí) mới áp dụng được.
+   - `👑 Trả phí PRO`: Chỉ tài khoản gói PRO/VIP (và Admin) mới dùng được.
+5. **Tải ảnh lên (`thumbnail_url`)**:
+   - Bấm **Tải ảnh lên** và chọn ảnh `.jpg`, `.png` hoặc `.webp`.
+   - **Mẹo chọn ảnh đẹp nhất cho 3D:**
+     - Nên chọn **ảnh bề mặt chụp thẳng góc (Seamless Texture)** — không chụp nghiêng, không dính đồ đạc/cửa sổ xung quanh để khi lặp vân trên tường hoặc sàn lớn không bị lộ đường nối.
+     - Độ phân giải khuyến nghị: `512×512` đến `1024×1024` px, dung lượng dưới `300 KB` (dạng `.webp` hoặc `.jpg`) để 3D load tức thì.
+     - *(Lưu ý: Ảnh `.svg` chỉ dùng làm icon minh họa cho vật liệu thường, hệ thống sẽ không ốp `.svg` làm texture PBR).*
+6. Bỏ trống phần `.GLB` → Bấm **Lưu vật phẩm**.
+
+---
+
+### Trường hợp 2: Thêm/Sửa đồ nội thất 3D thật (có file `.GLB`)
+
+1. Chọn **Loại (`asset_type`)**: `Đồ nội thất 3D (furniture)`.
+2. Chọn **Nhóm hiển thị (`category`)**:
+   - `living` (Phòng khách & Bếp)
+   - `bedroom` (Phòng ngủ)
+   - `bathroom` (Nhà vệ sinh)
+   - `door` (Tường, Vách & Cửa)
+3. Nhập **Emoji + Tên hiển thị** (VD: `🛋️ Sofa Da Bò Ý Thật`).
+   - Hệ thống tự động sinh `kind` và `slug` (nếu tạo mới), hoặc giữ nguyên `kind` nếu đang nâng cấp từ đồ có sẵn.
+4. Chọn **Quyền sử dụng**: Khuyến nghị đặt `🔒 Đăng nhập` hoặc `👑 Trả phí PRO` cho các mẫu `.GLB` cao cấp, giữ `🟢 Miễn phí` cho các mẫu cơ bản.
+5. **Ảnh xem trước (`thumbnail_url`)**:
+   - Bấm **Tải ảnh lên** ảnh chụp đẹp của món đồ (`.jpg` / `.webp`) để hiển thị bắt mắt trong danh sách Thư viện 3D.
+6. **Mô hình 3D thật (`.GLB` / `.GLTF`)**:
+   - Bấm **Tải .GLB** (tối đa **25 MB**, khuyến nghị tối ưu dưới **3–5 MB** để điện thoại load nhanh).
+   - **Cấu hình kích thước & màu sắc cho người dùng:**
+     - **Chiều rộng chuẩn (m)** (`target_width_m`): Kích thước thực tế của đồ khi đặt ở mức `100%`. Ví dụ tham khảo:
+       - Sofa băng / Sofa chữ L: `2.0` – `2.4` m
+       - Giường đôi Master: `1.8` – `2.0` m
+       - Bàn ăn 6 ghế: `1.6` – `1.8` m
+       - Bồn tắm nằm: `1.6` – `1.8` m
+       - Tủ quần áo: `1.4` – `1.8` m
+       - Lavabo / Bàn trang điểm: `0.8` – `1.0` m
+       - Bồn cầu: `0.6` – `0.7` m
+       - Cây xanh trang trí: `0.5` – `0.8` m
+     - **Tỷ lệ nhỏ nhất / lớn nhất** (`min_scale` / `max_scale`): Mặc định `0.5` (50%) đến `2.2` (220%).
+     - **Cho người dùng chỉnh kích thước**: Tick bật để hiện thanh trượt đổi kích thước trong 3D.
+     - **Cho người dùng đổi màu `.GLB`**: Tick bật để người dùng có thể phối màu lên bề mặt `.GLB` (luôn có nút `↺ Màu gốc .GLB` để quay về màu nguyên bản).
+     - **Bảng màu gợi ý**: Nhập mã hex cách nhau bởi dấu phẩy (VD: `#E5DDD0, #A38F78, #6E7B85, #5B8A72, #9C663B, #334155`), để trống sẽ dùng bảng màu mặc định.
+7. Bấm **Lưu vật phẩm**.
+
+---
+
+## 3. Chiến lược phân cấp Free / Đăng nhập / Trả phí (PRO)
+
+Admin có thể đổi quyền **bất cứ lúc nào** ngay tại cột **Quyền sử dụng** trong bảng danh sách Admin (không cần mở form sửa):
+
+| Cờ quyền (`access_tier`) | Hiển thị trong 3D | Ai được dùng? | Hành vi khi bị khóa |
+| :--- | :--- | :--- | :--- |
+| **`free`** (🟢 Miễn phí) | Không gắn huy hiệu | Tất cả mọi người (kể cả khách chưa đăng nhập) | Mở dùng trực tiếp |
+| **`login`** (🔒 Đăng nhập) | Huy hiệu **`🔒 Login`** | Mọi tài khoản đã đăng nhập (Free, PRO, Admin) | Hiện hộp thoại mời **Đăng nhập / Đăng ký miễn phí** (giữ nguyên bản thiết kế 3D đang làm) |
+| **`paid`** (👑 Trả phí PRO) | Huy hiệu **`👑 PRO`** | Tài khoản có gói `plan ≠ free` (VD: `pro`, `vip`, `enterprise`) và `ADMIN` | Hiện hộp thoại giới thiệu gói **PRO** kèm nút đăng nhập & liên hệ Zalo nâng cấp |
+
+> **Cách cấp quyền PRO cho một khách hàng:**
+> Vào **Quản trị → Tab Người dùng → Bấm `Sửa / Đổi MK`** trên tài khoản khách → Đổi trường **Gói (`plan`)** từ `free` sang `pro` → **Lưu**. Khách tải lại trang là mở khóa ngay toàn bộ vật liệu & mô hình `.GLB` PRO.
+
+---
+
+## 4. Nguồn tải & tạo file `.GLB` / Ảnh PBR miễn phí & chuẩn đẹp
+
+### A. Ảnh chất liệu bề mặt thật (Seamless PBR Texture — cho Tường, Sàn, Gạch, Gỗ)
+- **Poly Haven** ([polyhaven.com/textures](https://polyhaven.com/textures)): 100% miễn phí thương mại (CC0), tải bản `1K` file `Diffuse/Albedo (.jpg)` là đẹp sắc nét và rất nhẹ.
+- **AmbientCG** ([ambientcg.com](https://ambientcg.com)): Kho đá Marble, gỗ sồi, gạch thẻ, terrazzo khổng lồ, miễn phí CC0.
+
+### B. Mô hình 3D thật (`.GLB` — cho Sofa, Giường, Bồn tắm, Cây cảnh, Bàn ghế)
+- **Tạo `.GLB` từ ảnh thật bằng AI (nhanh nhất, đúng mẫu anh muốn):**
+  - **Tripo3D** ([tripo3d.ai](https://www.tripo3d.ai)) hoặc **Meshy AI** ([meshy.ai](https://www.meshy.ai)): Tải 1 ảnh chụp nội thất đẹp lên → AI tự dựng thành file `.GLB` trong 30 giây → tải về và upload thẳng vào Admin.
+- **Kho `.GLB` dựng sẵn miễn phí:**
+  - **Poly Haven Models** ([polyhaven.com/models](https://polyhaven.com/models)) — chọn định dạng `GLTF/GLB` bản `1K`.
+  - **Sketchfab** ([sketchfab.com](https://sketchfab.com)) — lọc `Downloadable` + `Free` + `CC Attribution`, tải định dạng `.glb`.
+
+### C. Lưu ý tối ưu dung lượng `.GLB` để web chạy mượt
+- File `.GLB` lý tưởng: **0.5 MB – 4 MB** (dưới 50.000 tam giác / polygons).
+- Tránh tải file `.GLB` quá nặng (`> 10 MB`) vì điện thoại có thể load chậm hoặc tốn RAM WebGL.
+- Có thể nén nhanh file `.GLB` bằng công cụ miễn phí online **glTF Report** ([gltf.report](https://gltf.report)) hoặc `gltf-transform` trước khi upload lên Admin.
