@@ -431,6 +431,7 @@ export default function App() {
   const [currentDesignId, setCurrentDesignId] = useState<string | null>(null);
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [showAiDraftReadyDialog, setShowAiDraftReadyDialog] = useState(false);
   const [saveNameInput, setSaveNameInput] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [landPhoto, setLandPhoto] = useState<string>(() => createSampleLandPhotoDataUrl('townhouse'));
@@ -876,6 +877,7 @@ export default function App() {
       setCameraViewMode('cutaway');
       setCutawayFloor(1);
       setStep(2);
+      setShowAiDraftReadyDialog(true);
       trackEvent('generate_3d_ai', {
         land_width: nextConfig.landWidth,
         land_depth: nextConfig.landDepth,
@@ -3470,6 +3472,127 @@ export default function App() {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= POST-AI DRAFT READY DIALOG ================= */}
+      {showAiDraftReadyDialog && (
+        <div
+          className="fixed inset-0 z-50 bg-stone-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowAiDraftReadyDialog(false)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-stone-200 animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="bg-gradient-to-r from-stone-900 via-stone-800 to-amber-950 px-6 py-5 text-white relative">
+              <button
+                type="button"
+                onClick={() => setShowAiDraftReadyDialog(false)}
+                aria-label="Đóng"
+                className="absolute top-4 right-4 p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-stone-200 cursor-pointer transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[11px] font-bold mb-2.5">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Hoàn tất phác thảo 3D</span>
+              </div>
+              <h3 className="text-lg sm:text-xl font-extrabold leading-snug pr-8">
+                Kiến trúc sư AI đã phác thảo xong ngôi nhà của bạn!
+              </h3>
+              <p className="text-xs text-stone-300 mt-1">
+                {concept?.title ? `${concept.title} · ` : ''}
+                {config.landWidth}m × {config.landDepth}m · {config.floors} tầng · {config.bedrooms} PN · {config.bathrooms} WC
+              </p>
+            </div>
+
+            {/* Body */}
+            <div className="p-6 space-y-4">
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200/90 text-xs text-amber-950 leading-relaxed">
+                <strong>💡 Lưu ý nhỏ trước khi xem:</strong> Đây là <strong>bản phác thảo ý tưởng ban đầu</strong> do AI gợi ý theo kích thước đất — chưa phải bản thiết kế chốt cuối cùng. Bạn hoàn toàn có thể <strong>tham quan và tùy chỉnh lại mọi chi tiết</strong> theo đúng nhu cầu của gia đình mình!
+              </div>
+
+              <div className="space-y-2.5 text-xs text-stone-700">
+                <div className="flex items-start gap-2.5">
+                  <span className="w-6 h-6 rounded-lg bg-stone-100 flex items-center justify-center text-sm shrink-0">🧱</span>
+                  <p>
+                    <strong>Đổi bố cục &amp; diện tích phòng:</strong> Kéo thanh màu vàng trên tường để nới/thu phòng, đổi vị trí cầu thang hoặc thêm tầng.
+                  </p>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <span className="w-6 h-6 rounded-lg bg-stone-100 flex items-center justify-center text-sm shrink-0">🛋️</span>
+                  <p>
+                    <strong>Bố trí nội thất &amp; vật liệu:</strong> Mở <em>Thư viện đồ &amp; Vật liệu</em> để đặt nội thất 3D, đổi sàn gỗ/đá, giấy dán tường và phối màu sơn.
+                  </p>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <span className="w-6 h-6 rounded-lg bg-stone-100 flex items-center justify-center text-sm shrink-0">💬</span>
+                  <p>
+                    <strong>Nhắn trực tiếp cho AI:</strong> Gõ yêu cầu bằng tiếng Việt ở khung chat bên cạnh (VD: <em>&ldquo;đổi sang mái Nhật&rdquo;</em>, <em>&ldquo;thêm thang máy&rdquo;</em>...).
+                  </p>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="pt-2 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode('3d');
+                    setCameraViewMode('cutaway');
+                    setCutawayFloor(1);
+                    setShowAiDraftReadyDialog(false);
+                  }}
+                  className="w-full py-3 px-4 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all cursor-pointer"
+                >
+                  <Layers className="w-4 h-4" />
+                  <span>Xem Mặt cắt 3D &amp; Tùy chỉnh phòng ngay</span>
+                </button>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewMode('3d');
+                      setCameraViewMode('exterior');
+                      setShowAiDraftReadyDialog(false);
+                    }}
+                    className="py-2.5 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Box className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Xem Ngoại thất 3D</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewMode('3d');
+                      setCameraViewMode('inside');
+                      setShowAiDraftReadyDialog(false);
+                    }}
+                    className="py-2.5 px-3 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <DoorOpen className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Đi dạo vào trong nhà</span>
+                  </button>
+                </div>
+
+                <div className="text-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewMode('2d');
+                      setShowAiDraftReadyDialog(false);
+                    }}
+                    className="text-[11px] font-semibold text-stone-500 hover:text-stone-900 underline cursor-pointer"
+                  >
+                    Hoặc xem Mặt bằng 2D kỹ thuật
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
