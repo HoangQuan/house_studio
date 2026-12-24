@@ -26,6 +26,71 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 
 // Soft radial contact shadow texture (cached once globally, ~0ms GPU cost)
 let _contactShadowTex: THREE.CanvasTexture | null = null;
+let _sharedWebGLRenderer: THREE.WebGLRenderer | null = null;
+let _sharedRoomEnvRT: THREE.WebGLRenderTarget | null = null;
+
+/**
+ * Reuses ONE single WebGLRenderer + RoomEnvironment across the entire SPA lifecycle
+ * (Step 2 <-> Step 3, 3D <-> 2D, Home <-> DesignDetail <-> Studio) so Chrome/Safari
+ * NEVER exhaust the browser's 8-16 WebGL context limit even after 100+ page switches!
+ */
+function acquireSharedRenderer(): {
+  renderer: THREE.WebGLRenderer;
+  envTexture: THREE.Texture | null;
+} | null {
+  if (_sharedWebGLRenderer) {
+    try {
+      const gl = _sharedWebGLRenderer.getContext();
+      if (gl && !gl.isContextLost()) {
+        return { renderer: _sharedWebGLRenderer, envTexture: _sharedRoomEnvRT?.texture || null };
+      }
+    } catch {
+      // recreate below
+    }
+    try {
+      _sharedRoomEnvRT?.dispose();
+    } catch {
+      // ignore
+    }
+    try {
+      _sharedWebGLRenderer.dispose();
+    } catch {
+      // ignore
+    }
+    _sharedRoomEnvRT = null;
+    _sharedWebGLRenderer = null;
+  }
+
+  const attempts: THREE.WebGLRendererParameters[] = [
+    { antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: 'default' },
+    { antialias: false, alpha: true, preserveDrawingBuffer: true, powerPreference: 'low-power' },
+    { antialias: false, alpha: true, preserveDrawingBuffer: false },
+  ];
+
+  for (const opts of attempts) {
+    try {
+      const r = new THREE.WebGLRenderer(opts);
+      r.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+      r.shadowMap.enabled = true;
+      r.shadowMap.type = THREE.PCFSoftShadowMap;
+      r.outputColorSpace = THREE.SRGBColorSpace;
+      r.toneMapping = THREE.ACESFilmicToneMapping;
+      r.toneMappingExposure = 0.9;
+      _sharedWebGLRenderer = r;
+      try {
+        const pmrem = new THREE.PMREMGenerator(r);
+        _sharedRoomEnvRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+        pmrem.dispose();
+      } catch {
+        _sharedRoomEnvRT = null;
+      }
+      return { renderer: r, envTexture: _sharedRoomEnvRT?.texture || null };
+    } catch {
+      // Try next lighter WebGL context config
+    }
+  }
+  return null;
+}
 function getContactShadowTexture(): THREE.CanvasTexture | null {
   if (_contactShadowTex) return _contactShadowTex;
   if (typeof document === 'undefined') return null;
@@ -802,22 +867,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       camera.position.set(13, 9.5, 16);
       cameraRef.current = camera;
 
-      let renderer: THREE.WebGLRenderer;
-      try {
-        renderer = new THREE.WebGLRenderer({
-          antialias: true,
-          alpha: true,
-          preserveDrawingBuffer: true,
-          powerPreference: 'default',
-        });
-      } catch (webglErr) {
-        console.error('[House3DViewer] WebGL initialization failed:', webglErr);
+      const acquired = acquireSharedRenderer();
+      if (!acquired) {
+        console.error('[House3DViewer] WebGL initialization failed across all fallback tiers');
         container.innerHTML =
-          '<div style="height:100%;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:#57534e;font-size:13px;">Trình duyệt tạm thời hết bộ nhớ đồ họa 3D (WebGL). Vui lòng chuyển sang tab <strong>Mặt bằng 2D</strong> hoặc tải lại trang (F5).</div>';
+          '<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:#57534e;font-size:13px;"><div>Trình duyệt tạm thời hết bộ nhớ đồ họa 3D (WebGL). Vui lòng chuyển sang tab <strong>Mặt bằng 2D</strong> hoặc đóng bớt tab 3D rồi tải lại trang (F5).</div></div>';
         return;
       }
+      const { renderer, envTexture } = acquired;
       renderer.setSize(width, height);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -827,12 +886,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       container.appendChild(renderer.domElement);
       rendererRef.current = renderer;
 
-      // Studio IBL Environment (RoomEnvironment via PMREMGenerator) for soft multi-directional shading & realistic metals
-      const pmremGenerator = new THREE.PMREMGenerator(renderer);
-      const roomEnvRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-      scene.environment = roomEnvRT.texture;
-      scene.environmentIntensity = 0.5;
-      pmremGenerator.dispose();
+      const handleContextLost = (ev: Event) => {
+        ev.preventDefault();
+      };
+      renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false);
+
+      // Studio IBL Environment (shared RoomEnvironment via PMREMGenerator) for soft multi-directional shading & realistic metals
+      if (envTexture) {
+        scene.environment = envTexture;
+        scene.environmentIntensity = 0.5;
+      }
 
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
@@ -854,8 +917,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       const sun = new THREE.DirectionalLight('#ffe4c2', 1.28);
       sun.position.set(14, 22, 16);
       sun.castShadow = true;
-      sun.shadow.mapSize.width = 2048;
-      sun.shadow.mapSize.height = 2048;
+      const shadowRes = typeof window !== 'undefined' && window.innerWidth < 768 ? 1024 : 2048;
+      sun.shadow.mapSize.width = shadowRes;
+      sun.shadow.mapSize.height = shadowRes;
       sun.shadow.radius = 4;
       sun.shadow.camera.near = 2;
       sun.shadow.camera.far = 80;
@@ -1465,10 +1529,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         window.removeEventListener('pointercancel', handleWindowPointerUp);
         window.removeEventListener('keydown', handleKeyDown);
         window.removeEventListener('keyup', handleKeyUp);
+        renderer.domElement.removeEventListener('webglcontextlost', handleContextLost, false);
         controls.dispose();
         scene.environment = null;
-        roomEnvRT.dispose();
-        // Explicitly dispose all geometries/materials and release the WebGL context so switching designs 10+ times never exhausts WebGL contexts!
+        // Dispose scene geometries/materials while keeping the shared singleton WebGLRenderer alive for instant remounts
         scene.traverse((obj) => {
           const mesh = obj as THREE.Mesh;
           if (mesh.geometry) mesh.geometry.dispose();
@@ -1477,11 +1541,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             mats.forEach((m) => m.dispose());
           }
         });
-        renderer.dispose();
-        try {
-          renderer.forceContextLoss();
-        } catch {
-          // ignore
+        if (renderer.domElement.parentElement === container) {
+          container.removeChild(renderer.domElement);
         }
         rendererRef.current = null;
       };
