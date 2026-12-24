@@ -75,9 +75,26 @@ Vào **Quản trị (`/admin`) → Tab "Vật phẩm & Vật liệu" → Bấm n
        - Cây xanh trang trí: `0.5` – `0.8` m
      - **Tỷ lệ nhỏ nhất / lớn nhất** (`min_scale` / `max_scale`): Mặc định `0.5` (50%) đến `2.2` (220%).
      - **Cho người dùng chỉnh kích thước**: Tick bật để hiện thanh trượt đổi kích thước trong 3D.
-     - **Cho người dùng đổi màu `.GLB`**: Tick bật để người dùng có thể phối màu lên bề mặt `.GLB` (luôn có nút `↺ Màu gốc .GLB` để quay về màu nguyên bản).
+     - **Cho người dùng đổi màu `.GLB`**: Tick bật để người dùng có thể phối màu lên bề mặt `.GLB` (luôn có nút `↺ Màu gốc` để quay về màu nguyên bản).
      - **Bảng màu gợi ý**: Nhập mã hex cách nhau bởi dấu phẩy (VD: `#E5DDD0, #A38F78, #6E7B85, #5B8A72, #9C663B, #334155`), để trống sẽ dùng bảng màu mặc định.
 7. Bấm **Lưu vật phẩm**.
+
+---
+
+## 2.5. Quy ước đặt tên vật liệu trong file `.GLB` để đổi màu chọn lọc (KHÔNG bị đồng màu)
+
+Khi dựng hoặc xuất file `.GLB` (Blender / 3ds Max / SketchUp), hãy đặt tên vật liệu (Material Name) theo quy ước sau để hệ thống chỉ đổi màu đúng bộ phận mong muốn và giữ nguyên các chi tiết phụ:
+
+| Hậu tố tên Material | Tác dụng trong 3D Viewer | Ví dụ thực tế |
+| :--- | :--- | :--- |
+| **`_MAIN`** | **Đổi màu chính** (gắn với ô chọn màu 1 của người dùng) | • Bàn ăn: `WOOD_MAIN` (phần gỗ bàn & khung ghế)<br>• Sofa: `FABRIC_MAIN` (vải bọc sofa)<br>• Tủ thờ: `WOOD_MAIN` (thân tủ gỗ) |
+| **`_MAIN2`** *(tùy chọn)* | **Đổi màu phụ độc lập** (3D Viewer tự động hiện thêm ô chọn màu thứ 2 khi phát hiện có `_MAIN2`) | • Bàn ăn: `FABRIC_MAIN2` (đệm ghế đổi riêng với gỗ)<br>• Sofa: `CUSHION_MAIN2` (gối tựa đổi riêng với thân sofa) |
+| **`_KEEP`** | **Giữ nguyên 100% màu & chất liệu gốc** | • `FABRIC_KEEP` (vải ghế), `CERAMIC_KEEP` (bát đĩa, lọ hoa), `LEG_KEEP` (chân sắt/inox), `METAL_KEEP` (tay nắm đồng) |
+
+> **Lưu ý:**
+> - Hệ thống tự động bỏ qua hậu tố trùng lặp của Blender như `.001`, `.002` (VD: `WOOD_MAIN.001` vẫn nhận chuẩn là `_MAIN`).
+> - Tiền tố (`WOOD_`, `FABRIC_`, `LEATHER_`, `METAL_`, `STONE_`, `CUSHION_`...) sẽ được hệ thống tự dịch thành nhãn tiếng Việt đẹp trong thanh chỉnh màu (VD: `Màu chính (Gỗ)`, `Màu phụ 2 (Vải / Đệm)`).
+> - Nếu một file `.GLB` cũ chưa đặt bất kỳ tên `_MAIN` / `_MAIN2` / `_KEEP` nào, hệ thống vẫn tự fallback sang đổi màu toàn khối như cũ.
 
 ---
 

@@ -51,6 +51,83 @@ function loadRealPhotoTexture(url: string, repeatX = 1, repeatY = 1): THREE.Text
 const _glbLoader = new GLTFLoader();
 const _glbScenePromiseCache = new Map<string, Promise<THREE.Group>>();
 
+interface GlbColorSlotInfo {
+  hasNamedSlots: boolean;
+  hasMain: boolean;
+  hasMain2: boolean;
+  mainLabel?: string;
+  main2Label?: string;
+}
+const _glbSlotInfoCache = new Map<string, GlbColorSlotInfo>();
+
+function normalizeGlbMatName(name?: string): string {
+  // Strip optional Blender duplicate suffix like ".001"
+  return (name || '').trim().replace(/\.\d+$/, '').toUpperCase();
+}
+
+function getGlbMaterialRole(name?: string): 'main' | 'main2' | 'keep' | 'other' {
+  const n = normalizeGlbMatName(name);
+  if (n.endsWith('_MAIN2') || n === 'MAIN2') return 'main2';
+  if (n.endsWith('_MAIN') || n === 'MAIN') return 'main';
+  if (n.endsWith('_KEEP') || n === 'KEEP') return 'keep';
+  return 'other';
+}
+
+function friendlySlotPrefix(name?: string): string | undefined {
+  const n = normalizeGlbMatName(name);
+  const prefix = n.replace(/_(MAIN2|MAIN|KEEP)$/, '');
+  const map: Record<string, string> = {
+    WOOD: 'Gỗ',
+    FABRIC: 'Vải / Đệm',
+    CLOTH: 'Vải',
+    LEATHER: 'Da',
+    METAL: 'Kim loại',
+    IRON: 'Sắt / Kim loại',
+    STONE: 'Đá',
+    MARBLE: 'Đá Marble',
+    CERAMIC: 'Gốm / Sứ',
+    GLASS: 'Kính',
+    PAINT: 'Sơn',
+    CUSHION: 'Đệm / Gối',
+    FRAME: 'Khung',
+  };
+  return map[prefix] || undefined;
+}
+
+function inspectGlbColorSlots(root: THREE.Object3D): GlbColorSlotInfo {
+  let hasMain = false;
+  let hasMain2 = false;
+  let hasKeep = false;
+  let mainLabel: string | undefined;
+  let main2Label: string | undefined;
+
+  root.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      const role = getGlbMaterialRole(m?.name);
+      if (role === 'main') {
+        hasMain = true;
+        if (!mainLabel) mainLabel = friendlySlotPrefix(m?.name);
+      } else if (role === 'main2') {
+        hasMain2 = true;
+        if (!main2Label) main2Label = friendlySlotPrefix(m?.name);
+      } else if (role === 'keep') {
+        hasKeep = true;
+      }
+    }
+  });
+
+  return {
+    hasNamedSlots: hasMain || hasMain2 || hasKeep,
+    hasMain,
+    hasMain2,
+    mainLabel,
+    main2Label,
+  };
+}
+
 function loadGlbModelCached(url: string): Promise<THREE.Group> {
   let promise = _glbScenePromiseCache.get(url);
   if (!promise) {
@@ -374,6 +451,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const [showCatalogDrawer, setShowCatalogDrawer] = useState(false);
     const [liveCatalogAssets, setLiveCatalogAssets] = useState<PublicCatalogAssetRow[]>([]);
     const [liveCatalogThumbs, setLiveCatalogThumbs] = useState<Record<string, string>>({});
+    const [glbSlotMap, setGlbSlotMap] = useState<Record<string, GlbColorSlotInfo>>({});
     const [showCutawayFrontWall, setShowCutawayFrontWall] = useState(true);
     const [accessGateModal, setAccessGateModal] = useState<{
       tier: 'login' | 'paid';
@@ -4839,10 +4917,19 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   0.105 - bbox.min.y * scaleFactor,
                   -center.z * scaleFactor
                 );
+                const slotInfo = _glbSlotInfoCache.get(customGlbUrl) || inspectGlbColorSlots(glbClone);
+                if (!_glbSlotInfoCache.has(customGlbUrl)) {
+                  _glbSlotInfoCache.set(customGlbUrl, slotInfo);
+                  setGlbSlotMap((prev) => (prev[customGlbUrl] ? prev : { ...prev, [customGlbUrl]: slotInfo }));
+                }
                 const allowRecolor = liveAssetMeta?.metadata_json?.allow_recolor !== false;
                 const tintHex =
                   allowRecolor && item.color && /^#[0-9a-fA-F]{3,8}$/.test(item.color.trim())
                     ? item.color.trim()
+                    : null;
+                const tintHex2 =
+                  allowRecolor && item.color2 && /^#[0-9a-fA-F]{3,8}$/.test(item.color2.trim())
+                    ? item.color2.trim()
                     : null;
                 glbClone.traverse((child) => {
                   const mesh = child as THREE.Mesh;
@@ -4851,18 +4938,29 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     mesh.receiveShadow = true;
                     mesh.userData.catalogItemId = item.id;
                     mesh.userData.interiorObject = 'catalogItem';
-                    if (tintHex && mesh.material) {
-                      const applyTint = (m: THREE.Material): THREE.Material => {
+                    if ((tintHex || tintHex2) && mesh.material) {
+                      const applySelectiveTint = (m: THREE.Material): THREE.Material => {
+                        const role = getGlbMaterialRole(m?.name);
+                        let targetHex: string | null = null;
+                        if (slotInfo.hasNamedSlots) {
+                          // Strict convention: ONLY _MAIN and _MAIN2 are recolored; _KEEP & others stay untouched!
+                          if (role === 'main' && tintHex) targetHex = tintHex;
+                          else if (role === 'main2' && tintHex2) targetHex = tintHex2;
+                        } else if (tintHex) {
+                          // Fallback for legacy unnamed .GLB models
+                          targetHex = tintHex;
+                        }
+                        if (!targetHex) return m;
                         const cloned = m.clone() as THREE.MeshStandardMaterial;
                         if (cloned.color && typeof cloned.color.set === 'function') {
-                          cloned.color.set(tintHex);
+                          cloned.color.set(targetHex);
                         }
                         cloned.needsUpdate = true;
                         return cloned;
                       };
                       mesh.material = Array.isArray(mesh.material)
-                        ? mesh.material.map(applyTint)
-                        : applyTint(mesh.material);
+                        ? mesh.material.map(applySelectiveTint)
+                        : applySelectiveTint(mesh.material);
                     }
                   }
                 });
@@ -6475,9 +6573,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           a.slug === selectedPlacedItem.kind ||
           a.slug === `item-${selectedPlacedItem.kind}`
       );
-      const hasGlb = Boolean(
+      const glbUrl =
         typeof dbM?.metadata_json?.model_url === 'string' && dbM.metadata_json.model_url.trim()
-      );
+          ? dbM.metadata_json.model_url.trim()
+          : null;
+      const hasGlb = Boolean(glbUrl);
+      const glbSlots = glbUrl ? glbSlotMap[glbUrl] || _glbSlotInfoCache.get(glbUrl) || null : null;
       const glbTargetWidth =
         typeof dbM?.metadata_json?.target_width_m === 'number' && dbM.metadata_json.target_width_m > 0.1
           ? dbM.metadata_json.target_width_m
@@ -6508,6 +6609,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           label: dbM?.name || staticM.label,
           colorable: hasGlb ? allowRecolor : staticM.colorable,
           hasGlb,
+          glbSlots,
           glbTargetWidth,
           glbMinScale,
           glbMaxScale,
@@ -6530,13 +6632,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         isTV: false,
         hasPower: false,
         hasGlb,
+        glbSlots,
         glbTargetWidth,
         glbMinScale,
         glbMaxScale,
         allowResize,
         colorPresets,
       };
-    }, [selectedPlacedItem, liveCatalogAssets]);
+    }, [selectedPlacedItem, liveCatalogAssets, glbSlotMap]);
 
     const updateSelectedPlacedItem = (patch: Partial<PlacedCatalogItem>) => {
       if (!selectedPlacedItem) return;
@@ -8540,46 +8643,95 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     )}
 
                     {selectedPlacedMeta.colorable && (
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="text-[10px] text-stone-400">
-                            {selectedPlacedMeta.hasGlb ? 'Đổi màu sắc mô hình 3D:' : 'Đổi màu sắc vật dụng:'}
-                          </span>
-                          {selectedPlacedMeta.hasGlb && selectedPlacedItem.color && (
-                            <button
-                              type="button"
-                              onClick={() => updateSelectedPlacedItem({ color: undefined })}
-                              className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer"
-                            >
-                              ↺ Màu gốc .GLB
-                            </button>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="color"
-                            value={selectedPlacedItem.color || selectedPlacedMeta.defaultColor || '#E5DDD0'}
-                            onChange={(e) => updateSelectedPlacedItem({ color: e.target.value.toUpperCase() })}
-                            className="w-8 h-7 rounded cursor-pointer bg-transparent"
-                          />
-                          <div className="flex flex-wrap gap-1.5">
-                            {(selectedPlacedMeta.colorPresets && selectedPlacedMeta.colorPresets.length > 0
-                              ? selectedPlacedMeta.colorPresets
-                              : ['#E5DDD0', '#A38F78', '#6E7B85', '#5B8A72', '#9C663B', '#334155']
-                            ).map((hex) => (
+                      <div className="space-y-2.5">
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-[10px] text-stone-400">
+                              {selectedPlacedMeta.hasGlb
+                                ? selectedPlacedMeta.glbSlots?.mainLabel
+                                  ? `Màu chính (${selectedPlacedMeta.glbSlots.mainLabel}):`
+                                  : 'Màu chính mô hình 3D:'
+                                : 'Đổi màu sắc vật dụng:'}
+                            </span>
+                            {selectedPlacedMeta.hasGlb && selectedPlacedItem.color && (
                               <button
-                                key={hex}
-                                onClick={() => updateSelectedPlacedItem({ color: hex })}
-                                className={`w-5 h-5 rounded-full border cursor-pointer ${
-                                  selectedPlacedItem.color?.toUpperCase() === hex.toUpperCase()
-                                    ? 'border-amber-400 ring-2 ring-amber-400/60'
-                                    : 'border-white/40'
-                                }`}
-                                style={{ backgroundColor: hex }}
-                              />
-                            ))}
+                                type="button"
+                                onClick={() => updateSelectedPlacedItem({ color: undefined })}
+                                className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                              >
+                                ↺ Màu gốc
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="color"
+                              value={selectedPlacedItem.color || selectedPlacedMeta.defaultColor || '#E5DDD0'}
+                              onChange={(e) => updateSelectedPlacedItem({ color: e.target.value.toUpperCase() })}
+                              className="w-8 h-7 rounded cursor-pointer bg-transparent"
+                            />
+                            <div className="flex flex-wrap gap-1.5">
+                              {(selectedPlacedMeta.colorPresets && selectedPlacedMeta.colorPresets.length > 0
+                                ? selectedPlacedMeta.colorPresets
+                                : ['#E5DDD0', '#A38F78', '#6E7B85', '#5B8A72', '#9C663B', '#334155']
+                              ).map((hex) => (
+                                <button
+                                  key={hex}
+                                  onClick={() => updateSelectedPlacedItem({ color: hex })}
+                                  className={`w-5 h-5 rounded-full border cursor-pointer ${
+                                    selectedPlacedItem.color?.toUpperCase() === hex.toUpperCase()
+                                      ? 'border-amber-400 ring-2 ring-amber-400/60'
+                                      : 'border-white/40'
+                                  }`}
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+                            </div>
                           </div>
                         </div>
+
+                        {selectedPlacedMeta.hasGlb && selectedPlacedMeta.glbSlots?.hasMain2 && (
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-[10px] text-stone-400">
+                                {selectedPlacedMeta.glbSlots.main2Label
+                                  ? `Màu phụ 2 (${selectedPlacedMeta.glbSlots.main2Label}):`
+                                  : 'Màu phụ 2 (_MAIN2):'}
+                              </span>
+                              {selectedPlacedItem.color2 && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateSelectedPlacedItem({ color2: undefined })}
+                                  className="text-[10px] text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                                >
+                                  ↺ Màu gốc
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="color"
+                                value={selectedPlacedItem.color2 || '#E5DDD0'}
+                                onChange={(e) => updateSelectedPlacedItem({ color2: e.target.value.toUpperCase() })}
+                                className="w-8 h-7 rounded cursor-pointer bg-transparent"
+                              />
+                              <div className="flex flex-wrap gap-1.5">
+                                {['#F5F3EE', '#D8CFC2', '#94A3B8', '#5B8A72', '#8B5A2B', '#334155'].map((hex) => (
+                                  <button
+                                    key={hex}
+                                    onClick={() => updateSelectedPlacedItem({ color2: hex })}
+                                    className={`w-5 h-5 rounded-full border cursor-pointer ${
+                                      selectedPlacedItem.color2?.toUpperCase() === hex.toUpperCase()
+                                        ? 'border-amber-400 ring-2 ring-amber-400/60'
+                                        : 'border-white/40'
+                                    }`}
+                                    style={{ backgroundColor: hex }}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 

@@ -110,6 +110,7 @@ export interface PlacedCatalogItem {
   z: number;
   rotY: number;
   color?: string;
+  color2?: string;
   powerOn?: boolean;
   doorMechanism?: DoorMechanism;
   doorMaterial?: DoorMaterial;
