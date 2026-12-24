@@ -24,6 +24,28 @@ from app.services.muse_ai_service import ask_muse, has_configured_muse_accounts
 
 logger = logging.getLogger(__name__)
 
+# Chính sách phạm vi hỗ trợ (tham khảo chuẩn LMS-ICI scope_policy_block)
+CONSTRUCTION_SCOPE_POLICY_BLOCK = (
+    "CHÍNH SÁCH PHẠM VI HỖ TRỢ CỦA NGÔI NHÀ SỐ (BẮT BUỘC TUÂN THỦ TUYỆT ĐỐI):\n"
+    "- Trợ lý Kiến trúc AI của Ngôi Nhà Số CHỈ hỗ trợ các nội dung thuộc lĩnh vực xây dựng, kiến trúc & nhà ở: "
+    "(1) Thiết kế kiến trúc, bố trí mặt bằng công năng, số tầng, cầu thang, thang máy, cửa, mái, sân vườn, nội thất 3D; "
+    "(2) Phối màu sơn (Dulux, Jotun, Nippon), vật liệu hoàn thiện, ánh sáng, thông gió, điện nước cơ bản, phong thủy nhà ở; "
+    "(3) Dự toán sơ bộ xây dựng & vật tư, hướng dẫn sử dụng nền tảng Ngôi Nhà Số.\n"
+    "- BẮT BUỘC TỪ CHỐI LỊCH SỰ mọi yêu cầu NGOÀI PHẠM VI, bao gồm nhưng không giới hạn: "
+    "lập trình phần mềm/viết code/debug (React, Python, Node.js, SQL, Docker...), tài chính/đầu tư/chứng khoán/crypto, "
+    "y tế/chẩn đoán bệnh, pháp luật ngoài xây dựng, chính trị, tin tức thời sự, làm bài tập phổ thông, "
+    "viết văn/thơ, nấu ăn, du lịch, tư vấn tình cảm hoặc giải trí không liên quan nhà ở & xây dựng.\n"
+    "- Khi gặp yêu cầu ngoài phạm vi: chỉ từ chối ngắn gọn 2–3 câu thật lịch sự trong trường `reply`, "
+    "để `patch: {}` và `appliedChanges: []` (TUYỆT ĐỐI KHÔNG chỉnh sửa ngôi nhà và KHÔNG giải đáp chi tiết hay trả lời kiểu 'nhân tiện giải thích luôn'), "
+    "đồng thời gợi ý người dùng quay lại các câu hỏi về thiết kế nhà, mặt bằng, màu sơn hoặc vật liệu xây dựng.\n\n"
+)
+
+
+def _apply_scope_policy(prompt: str) -> str:
+    if "CHÍNH SÁCH PHẠM VI HỖ TRỢ CỦA NGÔI NHÀ SỐ" in (prompt or ""):
+        return prompt
+    return f"{CONSTRUCTION_SCOPE_POLICY_BLOCK}{prompt}"
+
 
 def parse_strict_json(raw_text: str) -> Dict[str, Any]:
     cleaned = (raw_text or "").strip()
@@ -106,13 +128,14 @@ async def run_json_ai_task(
     pref = (settings.AI_PROVIDER or "auto").strip().lower()
     use_muse_first = pref == "muse" or (pref == "auto" and has_configured_muse_accounts())
     allow_gemini_fallback = pref in ("auto", "gemini")
+    effective_prompt = _apply_scope_policy(prompt)
 
     # 1. Ưu tiên Muse AI nếu cấu hình (theo cơ cấu LMS-ICI)
     if use_muse_first:
         started = time.time()
         try:
             muse_res = await ask_muse(
-                prompt=prompt,
+                prompt=effective_prompt,
                 image_base64=_extract_raw_base64(land_photo_url),
                 action="chat",
                 db=db,
@@ -173,7 +196,7 @@ async def run_json_ai_task(
     started = time.time()
     try:
         gem_res = await generate_json_with_gemini(
-            prompt=prompt,
+            prompt=effective_prompt,
             model_name=gemini_model,
             image_data_url=land_photo_url,
             temperature=0.45 if stage == "step1_analyze" else 0.4,

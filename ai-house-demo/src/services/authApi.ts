@@ -11,10 +11,28 @@ export interface AuthUser {
   username?: string | null;
   email: string;
   phone_number?: string | null;
+  address?: string | null;
+  avatar_url?: string | null;
   company_name?: string | null;
+  bio?: string | null;
   plan: string;
   is_active: boolean;
   created_at: string;
+}
+
+export interface ProfileDesignItem {
+  id: string;
+  design_key: string;
+  name: string;
+  author_name: string;
+  specs_label: string;
+  status: string;
+  is_public: boolean;
+  is_template: boolean;
+  view_count: number;
+  like_count: number;
+  thumbnail_url?: string | null;
+  updated_at?: string | null;
 }
 
 export interface AdminStats {
@@ -306,4 +324,62 @@ export async function adminUploadImage(
     throw new Error(data?.detail || `Upload ảnh thất bại (HTTP ${res.status})`);
   }
   return data as { url: string; filename: string; size: number };
+}
+
+export async function updateMyProfileApi(payload: {
+  full_name?: string;
+  phone_number?: string;
+  address?: string;
+  company_name?: string;
+  bio?: string;
+  avatar_url?: string;
+}): Promise<AuthUser> {
+  const updated = await apiFetch<AuthUser>('/api/v1/auth/me', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+  const token = getStoredToken();
+  if (token) saveAuthSession(token, updated);
+  return updated;
+}
+
+export async function uploadMyAvatarApi(file: File): Promise<AuthUser> {
+  const token = getStoredToken();
+  const formData = new FormData();
+  formData.append('file', file);
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}/api/v1/auth/me/avatar`, {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.detail || `Tải ảnh đại diện thất bại (HTTP ${res.status})`);
+  }
+  const updated = data as AuthUser;
+  if (token) saveAuthSession(token, updated);
+  return updated;
+}
+
+export async function changeMyPasswordApi(
+  current_password: string,
+  new_password: string
+): Promise<{ ok: boolean; message: string }> {
+  return apiFetch<{ ok: boolean; message: string }>('/api/v1/auth/me/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ current_password, new_password }),
+  });
+}
+
+export async function fetchMyProfileDesignsApi(): Promise<{
+  my_designs: ProfileDesignItem[];
+  liked_designs: ProfileDesignItem[];
+}> {
+  return apiFetch<{
+    my_designs: ProfileDesignItem[];
+    liked_designs: ProfileDesignItem[];
+  }>('/api/v1/auth/me/designs');
 }

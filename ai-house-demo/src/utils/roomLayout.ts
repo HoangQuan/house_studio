@@ -9,6 +9,7 @@ import {
   RoomAction,
   RoomRect,
 } from '../types/house';
+import { tryBuildParametricFloorLayouts } from './layoutEngine';
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
@@ -713,6 +714,12 @@ function buildFloorDoorsWindowsAndValidate(
  * Packs explicit rooms per floor with zero overlap, explicit door/window graph & 100% boundary compliance!
  */
 export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
+  // Primary engine: Parametric Typology Layout Engine v2 (zero-error guaranteed geometry & doors)
+  const parametricLayouts = tryBuildParametricFloorLayouts(config);
+  if (parametricLayouts) {
+    return parametricLayouts;
+  }
+
   const W = Math.max(3.5, Math.min(18, config.landWidth));
   const D = Math.max(8, Math.min(30, config.landDepth));
   const setback = Math.max(1.5, Math.min(D - 6, config.frontSetback));

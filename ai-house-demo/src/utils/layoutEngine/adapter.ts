@@ -1,0 +1,327 @@
+import {
+  FloorDoor,
+  FloorLayout,
+  FloorWindow,
+  HouseConfig,
+  RoomRect,
+  StairwellRect,
+} from '../../types/house';
+import { EngineDesign, EngineFloor, engineKindToRoomType } from './types';
+import { buildEngineDesign } from './typologies';
+import { houseConfigToProgram } from './router';
+import { validateEngineDesign } from './validator';
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const WALL_T = 0.18;
+
+/**
+ * Determines whether a HouseConfig should use the Parametric Layout Engine v2 (Đợt 1 + Đợt 2).
+ *
+ * Hybrid rule:
+ *  - Handles rectangular townhouses, villas, 1-story, elevator, lightwell, pool,
+ *    L-shape (`nha_chu_l`), semi-basement (`nha_ban_ham`), mezzanine (`nha_tang_lung`),
+ *    and irregular polygons (`dat_meo` via MIAR polygon solver)!
+ *  - Falls back to legacy custom-room packer ONLY when the user/AI explicitly set
+ *    `customRoomsByFloor` or `layoutPattern === 'rear-stair'`.
+ */
+export function shouldUseParametricEngine(config: HouseConfig): boolean {
+  if (config.layoutPattern === 'rear-stair') return false;
+  if (config.customRoomsByFloor && Object.keys(config.customRoomsByFloor).length > 0) {
+    return false;
+  }
+  return true;
+}
+
+function convertSingleEngineFloor(
+  engFloor: EngineFloor,
+  design: EngineDesign,
+  config: HouseConfig,
+  baseMinX: number,
+  baseMaxX: number,
+  baseMinZ: number,
+  baseMaxZ: number,
+  floorNameOverride: string | undefined,
+  floorErrors: string[]
+): FloorLayout {
+  const ov = engFloor.floor >= 1 && Number.isInteger(engFloor.floor)
+    ? config.floorOverrides?.[engFloor.floor]
+    : undefined;
+  const frontDelta = ov?.frontDelta ?? 0;
+  const backDelta = ov?.backDelta ?? 0;
+  const leftDelta = ov?.leftDelta ?? 0;
+  const rightDelta = ov?.rightDelta ?? 0;
+
+  const minX = baseMinX - leftDelta;
+  const maxX = baseMaxX + rightDelta;
+  const minZ = baseMinZ - backDelta;
+  const maxZ = baseMaxZ + frontDelta;
+  const outerW = Math.max(3.2, maxX - minX);
+  const outerD = Math.max(4.5, maxZ - minZ);
+  const innerLeft = minX + WALL_T;
+  const innerFrontZ = maxZ - WALL_T;
+  const innerW = Math.max(2.8, outerW - WALL_T * 2);
+  const innerD = Math.max(4.1, outerD - WALL_T * 2);
+
+  const sx = innerW / design.houseW;
+  const sy = innerD / design.houseD;
+
+  const toWorldX = (ex: number) => innerLeft + ex * sx;
+  const toWorldZ = (ey: number) => innerFrontZ - ey * sy;
+
+  let stairwell: StairwellRect | undefined;
+  let corridor: FloorLayout['corridor'];
+  const rooms: RoomRect[] = [];
+  const roomIdByName = new Map<string, string>();
+
+  for (const er of engFloor.rooms) {
+    const w = er.w * sx;
+    const d = er.d * sy;
+    const cx = toWorldX(er.x) + w / 2;
+    const cz = toWorldZ(er.y) - d / 2;
+
+    if (er.kind === 'stair') {
+      stairwell = {
+        cx,
+        cz,
+        width: round1(w),
+        depth: round1(d),
+        orientation:
+          er.x < 0.2
+            ? 'left-strip'
+            : er.x + er.w > design.houseW - 0.2
+            ? 'right-strip'
+            : 'center-band',
+      };
+      roomIdByName.set(er.name, 'stair');
+      continue;
+    }
+
+    if (er.kind === 'corridor') {
+      corridor = {
+        cx,
+        cz,
+        width: round1(w),
+        depth: round1(d),
+      };
+      roomIdByName.set(er.name, 'corridor');
+      continue;
+    }
+
+    roomIdByName.set(er.name, er.id);
+    rooms.push({
+      id: er.id,
+      floor: engFloor.floor,
+      type: engineKindToRoomType(er.kind),
+      label: er.name,
+      cx,
+      cz,
+      width: round1(w),
+      depth: round1(d),
+      areaM2: round1(w * d),
+    });
+  }
+
+  const resolveEndpoint = (name: string) => {
+    if (name === 'OUTSIDE') return 'front-yard';
+    if (name === 'REAR') return 'rear-yard';
+    if (name === 'BALCONY') return 'balcony';
+    return roomIdByName.get(name) || name;
+  };
+
+  const doors: FloorDoor[] = engFloor.doors.map((ed) => {
+    const roomA = engFloor.rooms.find((r) => r.name === ed.a);
+    const roomB = engFloor.rooms.find((r) => r.name === ed.b);
+    let axis: 'x' | 'z' = 'x';
+    if (roomA && roomB) {
+      const verticalShared =
+        Math.abs(roomA.x + roomA.w - roomB.x) < 0.08 ||
+        Math.abs(roomB.x + roomB.w - roomA.x) < 0.08;
+      axis = verticalShared ? 'z' : 'x';
+    }
+    return {
+      id: ed.id,
+      kind: ed.kind,
+      fromId: resolveEndpoint(ed.a),
+      toId: resolveEndpoint(ed.b),
+      axis,
+      x: toWorldX(ed.x),
+      z: toWorldZ(ed.y),
+      width: round1(ed.width),
+      swingDir: ed.swingDir ?? 1,
+    };
+  });
+
+  const windows: FloorWindow[] = engFloor.windows.map((ew) => {
+    const er = engFloor.rooms.find((r) => r.name === ew.room);
+    const wx = er
+      ? ew.side === 'left'
+        ? toWorldX(er.x)
+        : ew.side === 'right'
+        ? toWorldX(er.x + er.w)
+        : toWorldX(er.x + Math.min(er.w * 0.8, Math.max(0.3, ew.offset)))
+      : innerLeft + innerW / 2;
+    const wz = er
+      ? ew.side === 'front'
+        ? toWorldZ(er.y)
+        : ew.side === 'rear'
+        ? toWorldZ(er.y + er.d)
+        : toWorldZ(er.y + Math.min(er.d * 0.8, Math.max(0.3, ew.offset)))
+      : innerFrontZ - innerD / 2;
+
+    return {
+      id: ew.id,
+      roomId: resolveEndpoint(ew.room),
+      kind: ew.vent ? 'exhaust' : er?.kind === 'wc' ? 'louver' : 'window',
+      wall:
+        ew.side === 'rear'
+          ? 'back'
+          : ew.side === 'mechanical'
+          ? 'mechanical'
+          : ew.side,
+      x: wx,
+      z: wz,
+      width: round1(ew.width),
+    };
+  });
+
+  return {
+    floor: engFloor.floor,
+    floorName:
+      floorNameOverride ??
+      (engFloor.floor === 1 ? 'Tầng 1 (Trệt)' : `Tầng ${engFloor.floor}`),
+    totalAreaM2: round1(outerW * outerD),
+    rearSetback: round1(design.rearYard),
+    bounds: {
+      minX,
+      maxX,
+      minZ,
+      maxZ,
+      width: round1(outerW),
+      depth: round1(outerD),
+    },
+    stairwell,
+    corridor,
+    rooms,
+    doors,
+    windows,
+    graphValidation: {
+      valid: floorErrors.length === 0,
+      errors: floorErrors,
+      unexplainedAreaRatio: 0,
+    },
+  };
+}
+
+function computeBaseWorldBounds(design: EngineDesign, config: HouseConfig) {
+  const landD = Math.max(8, Math.min(30, config.landDepth));
+  const baseOuterW = design.houseW + WALL_T * 2;
+  const baseOuterD = design.houseD + WALL_T * 2;
+
+  if (design.offsetX !== undefined && design.offsetZ !== undefined) {
+    return {
+      baseMinX: design.offsetX - baseOuterW / 2,
+      baseMaxX: design.offsetX + baseOuterW / 2,
+      baseMinZ: design.offsetZ - baseOuterD / 2,
+      baseMaxZ: design.offsetZ + baseOuterD / 2,
+    };
+  }
+
+  const baseMaxZ = landD / 2 - design.frontYard;
+  const baseMinZ = baseMaxZ - baseOuterD;
+  return {
+    baseMinX: -baseOuterW / 2,
+    baseMaxX: baseOuterW / 2,
+    baseMinZ,
+    baseMaxZ,
+  };
+}
+
+/**
+ * Converts an EngineDesign into FloorLayout[] in Three.js world coords
+ * while respecting per-floor manual overrides AND irregular polygon offsets.
+ */
+export function engineDesignToFloorLayouts(
+  design: EngineDesign,
+  config: HouseConfig
+): FloorLayout[] {
+  const report = validateEngineDesign(design);
+  const { baseMinX, baseMaxX, baseMinZ, baseMaxZ } = computeBaseWorldBounds(design, config);
+
+  return design.floors.map((engFloor) => {
+    const floorErrors = report.errors
+      .filter((e) => e.floor === undefined || e.floor === engFloor.floor)
+      .map((e) => e.message);
+    return convertSingleEngineFloor(
+      engFloor,
+      design,
+      config,
+      baseMinX,
+      baseMaxX,
+      baseMinZ,
+      baseMaxZ,
+      undefined,
+      floorErrors
+    );
+  });
+}
+
+/**
+ * Computes validated auxiliary floors (Đợt 2: Tầng bán hầm & Tầng lửng) for 2D inspection.
+ */
+export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
+  basement?: FloorLayout;
+  mezzanine?: FloorLayout;
+} {
+  if (!config.hasBasement && !config.hasMezzanine) return {};
+  const program = houseConfigToProgram(config);
+  const design = buildEngineDesign(program);
+  const report = validateEngineDesign(design);
+  const { baseMinX, baseMaxX, baseMinZ, baseMaxZ } = computeBaseWorldBounds(design, config);
+  const out: { basement?: FloorLayout; mezzanine?: FloorLayout } = {};
+
+  if (design.basementFloor) {
+    const errs = report.errors.filter((e) => e.floor === 0).map((e) => e.message);
+    out.basement = convertSingleEngineFloor(
+      design.basementFloor,
+      design,
+      config,
+      baseMinX,
+      baseMaxX,
+      baseMinZ,
+      baseMaxZ,
+      'Tầng Bán hầm (Gara)',
+      errs
+    );
+  }
+  if (design.mezzanineFloor) {
+    const errs = report.errors.filter((e) => e.floor === 1.5).map((e) => e.message);
+    out.mezzanine = convertSingleEngineFloor(
+      design.mezzanineFloor,
+      design,
+      config,
+      baseMinX,
+      baseMaxX,
+      baseMinZ,
+      baseMaxZ,
+      'Tầng Lửng (Thông tầng)',
+      errs
+    );
+  }
+  return out;
+}
+
+/**
+ * Generates validated FloorLayout[] directly from HouseConfig using Layout Engine v2.
+ * Returns null if the config should use the legacy custom-room/irregular-plot packer
+ * OR if the generated parametric design fails validation.
+ */
+export function tryBuildParametricFloorLayouts(config: HouseConfig): FloorLayout[] | null {
+  if (!shouldUseParametricEngine(config)) return null;
+  const program = houseConfigToProgram(config);
+  const design = buildEngineDesign(program);
+  const report = validateEngineDesign(design);
+  if (!report.valid) {
+    return null;
+  }
+  return engineDesignToFloorLayouts(design, config);
+}

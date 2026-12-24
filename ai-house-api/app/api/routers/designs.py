@@ -232,6 +232,9 @@ def get_design_engagement(
 ):
     uid = _try_parse_uuid(design_key)
     design = db.query(HouseDesign).filter(HouseDesign.id == uid).first() if uid else None
+    tpl = None
+    if not design and design_key.startswith("tpl-"):
+        tpl = db.query(HouseTemplate).filter(HouseTemplate.slug == design_key[4:]).first()
     like_count = db.query(DesignLike).filter(DesignLike.design_key == design_key).count()
     liked_by_me = False
     if current_user:
@@ -248,9 +251,10 @@ def get_design_engagement(
         .limit(100)
         .all()
     )
+    resolved_views = design.view_count if design else (tpl.view_count if tpl else 0)
     return DesignEngagementOut(
         design_key=design_key,
-        view_count=design.view_count if design else 0,
+        view_count=resolved_views or 0,
         like_count=like_count,
         liked_by_me=liked_by_me,
         comments=[DesignCommentOut.model_validate(c) for c in comments],
@@ -259,13 +263,24 @@ def get_design_engagement(
 
 @router.post("/{design_key}/view")
 def increment_design_view(design_key: str, db: Session = Depends(get_db)):
+    """Mỗi lần có người mở link thiết kế hoặc mẫu nhà, tăng view_count lên 1 (không yêu cầu đăng nhập)."""
     uid = _try_parse_uuid(design_key)
     design = db.query(HouseDesign).filter(HouseDesign.id == uid).first() if uid else None
+    view_count = 1
     if design:
         design.view_count = (design.view_count or 0) + 1
         db.commit()
+        db.refresh(design)
+        view_count = design.view_count
+    elif design_key.startswith("tpl-"):
+        tpl = db.query(HouseTemplate).filter(HouseTemplate.slug == design_key[4:]).first()
+        if tpl:
+            tpl.view_count = (tpl.view_count or 0) + 1
+            db.commit()
+            db.refresh(tpl)
+            view_count = tpl.view_count
     like_count = db.query(DesignLike).filter(DesignLike.design_key == design_key).count()
-    return {"view_count": design.view_count if design else 1, "like_count": like_count}
+    return {"view_count": view_count, "like_count": like_count}
 
 
 @router.post("/{design_key}/like")

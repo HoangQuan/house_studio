@@ -16,6 +16,23 @@ import {
 } from '../types/house';
 import { computeBuildingLayout, recommendedFloorsForBedrooms } from '../utils/roomLayout';
 
+// Chính sách phạm vi hỗ trợ (tham khảo chuẩn LMS-ICI scope_policy_block)
+const CONSTRUCTION_SCOPE_POLICY_BLOCK = `CHÍNH SÁCH PHẠM VI HỖ TRỢ CỦA NGÔI NHÀ SỐ (BẮT BUỘC TUÂN THỦ TUYỆT ĐỐI):
+- Trợ lý Kiến trúc AI của Ngôi Nhà Số CHỈ hỗ trợ các nội dung thuộc lĩnh vực xây dựng, kiến trúc & nhà ở:
+  (1) Thiết kế kiến trúc, bố trí mặt bằng công năng, số tầng, cầu thang, thang máy, cửa, mái, sân vườn, nội thất 3D;
+  (2) Phối màu sơn (Dulux, Jotun, Nippon), vật liệu hoàn thiện, ánh sáng, thông gió, điện nước cơ bản, phong thủy nhà ở;
+  (3) Dự toán sơ bộ xây dựng & vật tư, hướng dẫn sử dụng nền tảng Ngôi Nhà Số.
+- BẮT BUỘC TỪ CHỐI LỊCH SỰ mọi yêu cầu NGOÀI PHẠM VI, bao gồm nhưng không giới hạn: lập trình phần mềm/viết code/debug (React, Python, SQL, Docker...), tài chính/chứng khoán/crypto, y tế/chẩn đoán bệnh, pháp luật ngoài xây dựng, chính trị, tin tức thời sự, làm bài tập phổ thông, viết văn/thơ, nấu ăn, du lịch, tư vấn tình cảm hoặc giải trí không liên quan nhà ở & xây dựng.
+- Khi gặp yêu cầu ngoài phạm vi: chỉ từ chối ngắn gọn 2–3 câu thật lịch sự trong trường "reply", đặt "patch": {} và "appliedChanges": [] (TUYỆT ĐỐI KHÔNG chỉnh sửa ngôi nhà và KHÔNG giải đáp chi tiết hay trả lời kiểu "nhân tiện giải thích luôn"), đồng thời gợi ý người dùng quay lại các câu hỏi về thiết kế nhà, mặt bằng, màu sơn hoặc vật liệu xây dựng.
+
+`;
+
+const OFF_TOPIC_REGEX =
+  /(viết code|lập trình|python|javascript|react|node\.?js|typescript|sql|docker|debug|crypto|bitcoin|chứng khoán|cổ phiếu|forex|chẩn đoán bệnh|uống thuốc|bác sĩ|chính trị|bầu cử|nấu ăn|công thức nấu|làm thơ|viết văn|giải toán|bài tập|tư vấn tình cảm|người yêu|du lịch|đặt vé máy bay)/i;
+
+const HOUSE_TOPIC_REGEX =
+  /(nhà|tầng|phòng|mái|sơn|tường|cửa|cầu thang|thang máy|bếp|wc|vệ sinh|ban công|sân|gạch|trần|đèn|nội thất|kiến trúc|mặt tiền|mặt bằng|diện tích|xây dựng|biệt thự|nhà phố|nhà ống|vách|rèm|giường|sofa|tivi|tủ|phong thủy|mệnh|dự toán|vật liệu)/i;
+
 export interface InitialDesignResult {
   patch: HouseConfigPatch;
   appliedChanges: string[];
@@ -633,7 +650,7 @@ export async function analyzeInitialDesignPrompt(
     : null;
   const hasPhoto = Boolean(photoMatch);
 
-  const prompt = `Bạn là Kiến trúc sư trưởng (Lead Architect) tại Việt Nam.
+  const prompt = `${CONSTRUCTION_SCOPE_POLICY_BLOCK}Bạn là Kiến trúc sư trưởng (Lead Architect) tại Việt Nam.
 Khách hàng vừa gửi ${hasPhoto ? 'ẢNH CHỤP THỰC TẾ KHU ĐẤT kèm ' : ''}thông số khu đất và mong muốn ban đầu cho ngôi nhà mơ ước của họ:
 - Khu đất: Mặt tiền ${config.landWidth}m × Chiều sâu ${config.landDepth}m (sân trước dự kiến ${config.frontSetback}m)
 - Số tầng dự kiến: ${config.floors} tầng | Phòng ngủ: ${config.bedrooms} | Nhà vệ sinh: ${config.bathrooms}
@@ -906,9 +923,20 @@ export async function chatAndPatchHouse(
   currentConfig: HouseConfig,
   apiKey = ENV_API_KEY
 ): Promise<AIResponse> {
+  // Fast off-topic guardrail before calling AI (mirroring LMS-ICI domain policy)
+  if (OFF_TOPIC_REGEX.test(userMessage) && !HOUSE_TOPIC_REGEX.test(userMessage)) {
+    return {
+      reply:
+        'Xin lỗi anh/chị, Trợ lý Kiến trúc AI của Ngôi Nhà Số chỉ hỗ trợ các chủ đề về thiết kế nhà, bố trí mặt bằng, kiến trúc, nội thất, phối màu sơn và xây dựng. Anh/chị cần điều chỉnh phòng, đổi kiểu mái hay phối màu sơn cho ngôi nhà của mình cứ nhắn em nhé!',
+      patch: {},
+      appliedChanges: [],
+      usedRealAI: false,
+    };
+  }
+
   const effectiveKey = apiKey.trim() || ENV_API_KEY;
   const currentLayouts = computeBuildingLayout(currentConfig);
-  const systemPrompt = `Bạn là Kiến trúc sư & Chuyên gia phối màu sơn AI tại Việt Nam.
+  const systemPrompt = `${CONSTRUCTION_SCOPE_POLICY_BLOCK}Bạn là Kiến trúc sư & Chuyên gia phối màu sơn AI tại Việt Nam.
 Người dùng đang thiết kế ngôi nhà trên mảnh đất ${currentConfig.landWidth}m x ${currentConfig.landDepth}m.
 Cấu hình hiện tại & Danh sách phòng thực tế từng tầng (JSON):
 ${JSON.stringify({

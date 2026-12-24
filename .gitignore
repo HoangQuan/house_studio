@@ -3,7 +3,8 @@
 .vscode/
 .idea/
 *.log
-
+*.zip
+scripts/
 # Python / Backend
 ai-house-api/venv/
 ai-house-api/.venv/

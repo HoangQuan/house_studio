@@ -21,6 +21,8 @@ class User(Base):
     email = Column(String(255), unique=True, index=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
     phone_number = Column(String(40), nullable=True)
+    address = Column(String(300), nullable=True)
+    avatar_url = Column(Text, nullable=True)
     company_name = Column(String(200), nullable=True)
     plan = Column(String(32), nullable=False, default="free", server_default="free")
     is_active = Column(Boolean, nullable=False, default=True, server_default="true", index=True)

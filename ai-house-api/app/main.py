@@ -31,6 +31,9 @@ def _ensure_incremental_columns() -> None:
         "ALTER TABLE house_designs ADD COLUMN IF NOT EXISTS author_name VARCHAR(200)",
         "ALTER TABLE house_designs ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT FALSE",
         "CREATE INDEX IF NOT EXISTS ix_house_designs_is_public ON house_designs (is_public)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS address VARCHAR(300)",
+        "ALTER TABLE house_templates ADD COLUMN IF NOT EXISTS view_count INTEGER NOT NULL DEFAULT 0",
     ]
     with engine.begin() as conn:
         for sql in stmts:

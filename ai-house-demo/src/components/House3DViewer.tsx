@@ -289,6 +289,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const [selectedWindowId, setSelectedWindowId] = useState<string | null>(null);
     const [selectedCatalogItemId, setSelectedCatalogItemId] = useState<string | null>(null);
     const [showCatalogDrawer, setShowCatalogDrawer] = useState(false);
+    const [showCutawayFrontWall, setShowCutawayFrontWall] = useState(true);
     const [catalogTab, setCatalogTab] = useState<'furniture' | 'materials'>('furniture');
     const [catalogCategory, setCatalogCategory] = useState<'all' | 'bathroom' | 'bedroom' | 'door' | 'living'>('all');
     const [catalogSearch, setCatalogSearch] = useState('');
@@ -1865,7 +1866,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         };
 
         const buildSegmentedExteriorWall = (
-          sideKey: 'left' | 'right' | 'back',
+          sideKey: 'left' | 'right' | 'back' | 'front',
           axis: 'x' | 'z',
           fixedCoord: number,
           minC: number,
@@ -1952,7 +1953,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               if (cameraViewMode !== 'exterior' && effH >= 0.4) {
                 const linerH = Math.max(0.2, effH - 0.14);
                 const linerMid = yBase + 0.1 + linerH / 2;
-                const lOff = sideKey === 'left' ? wallT / 2 + 0.01 : sideKey === 'right' ? -wallT / 2 - 0.01 : wallT / 2 + 0.01;
+                const lOff =
+                  sideKey === 'left'
+                    ? wallT / 2 + 0.01
+                    : sideKey === 'right'
+                    ? -wallT / 2 - 0.01
+                    : sideKey === 'front'
+                    ? -wallT / 2 - 0.01
+                    : wallT / 2 + 0.01;
                 const lw = axis === 'x' ? sLen : 0.015;
                 const ld = axis === 'x' ? 0.015 : sLen;
                 const lx = axis === 'x' ? sMid : fixedCoord + lOff;
@@ -2136,34 +2144,118 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           houseGroup.add(winGroup);
         };
 
-        // REAL INTERACTIVE 3D SIDE & BACK WINDOWS (positioned on this floor's exact walls!)
+        // REAL INTERACTIVE 3D SIDE & BACK WINDOWS (room-aware: centered inside each room's wall span so NO interior wall ever hits a window!)
+        const curFloorLayoutForWin = buildingLayouts[f];
+        const floorRoomsForWin = curFloorLayoutForWin?.rooms || [];
         const sideWinCount = Math.max(0, Math.min(4, Math.round(config.sideWindowCount ?? 1)));
         const winScale = config.windowStyle === 'large' ? 1.25 : config.windowStyle === 'minimal' ? 0.8 : 1.0;
-        const sideWinD = Math.min(1.8 * winScale, (fD - 1.6) / Math.max(1, sideWinCount) - 0.55);
+        const maxSideWinD = Math.min(1.8 * winScale, (fD - 1.6) / Math.max(1, sideWinCount) - 0.45);
         const sideWinH = Math.min(wallDisplayH - 0.7, 1.55 * winScale);
         const winCenterY = yBase + Math.min(wallDisplayH * 0.54, 1.75);
 
-        if (sideWinCount > 0 && sideWinD > 0.55 && sideWinH > 0.5) {
-          const usableD = fD - 1.4;
-          const stepZ = usableD / sideWinCount;
-          const zMin = fBackZ + sideWinD / 2 + 0.35;
-          const zMax = fFrontZ - sideWinD / 2 - 0.35;
-          for (let wi = 0; wi < sideWinCount; wi++) {
-            const wz = fBackZ + 0.7 + stepZ * (wi + 0.5);
-            addInteractiveWindow(`win-f${f + 1}-left-${wi}`, fLeftX + wallT / 2, winCenterY, wz, sideWinD, sideWinH, -Math.PI / 2, zMin, zMax);
-            addInteractiveWindow(`win-f${f + 1}-right-${wi}`, fRightX - wallT / 2, winCenterY, wz, sideWinD, sideWinH, Math.PI / 2, zMin, zMax);
+        if (sideWinCount > 0 && maxSideWinD > 0.55 && sideWinH > 0.5) {
+          const leftRooms = floorRoomsForWin
+            .filter((r) => Math.abs((r.cx - r.width / 2) - (fLeftX + wallT)) < 0.45 && r.depth >= 1.4)
+            .sort((a, b) => b.cz - a.cz);
+          const rightRooms = floorRoomsForWin
+            .filter((r) => Math.abs((r.cx + r.width / 2) - (fRightX - wallT)) < 0.45 && r.depth >= 1.4)
+            .sort((a, b) => b.cz - a.cz);
+
+          if (leftRooms.length > 0) {
+            leftRooms.slice(0, sideWinCount).forEach((rm, wi) => {
+              const isSmallUtility = rm.type === 'bathroom' || rm.type === 'laundry' || rm.type === 'storage';
+              const wLen = Math.min(isSmallUtility ? 0.8 : maxSideWinD, Math.max(0.55, rm.depth - 0.75));
+              const wH = isSmallUtility ? Math.min(0.75, sideWinH) : sideWinH;
+              const zMin = rm.cz - rm.depth / 2 + wLen / 2 + 0.25;
+              const zMax = rm.cz + rm.depth / 2 - wLen / 2 - 0.25;
+              addInteractiveWindow(
+                `win-f${f + 1}-left-${wi}`,
+                fLeftX + wallT / 2,
+                winCenterY,
+                rm.cz,
+                wLen,
+                wH,
+                -Math.PI / 2,
+                Math.min(zMin, rm.cz),
+                Math.max(zMax, rm.cz)
+              );
+            });
+          } else {
+            const usableD = fD - 1.4;
+            const stepZ = usableD / sideWinCount;
+            const zMin = fBackZ + maxSideWinD / 2 + 0.35;
+            const zMax = fFrontZ - maxSideWinD / 2 - 0.35;
+            for (let wi = 0; wi < sideWinCount; wi++) {
+              const wz = fBackZ + 0.7 + stepZ * (wi + 0.5);
+              addInteractiveWindow(`win-f${f + 1}-left-${wi}`, fLeftX + wallT / 2, winCenterY, wz, maxSideWinD, sideWinH, -Math.PI / 2, zMin, zMax);
+            }
+          }
+
+          if (rightRooms.length > 0) {
+            rightRooms.slice(0, sideWinCount).forEach((rm, wi) => {
+              const isSmallUtility = rm.type === 'bathroom' || rm.type === 'laundry' || rm.type === 'storage';
+              const wLen = Math.min(isSmallUtility ? 0.8 : maxSideWinD, Math.max(0.55, rm.depth - 0.75));
+              const wH = isSmallUtility ? Math.min(0.75, sideWinH) : sideWinH;
+              const zMin = rm.cz - rm.depth / 2 + wLen / 2 + 0.25;
+              const zMax = rm.cz + rm.depth / 2 - wLen / 2 - 0.25;
+              addInteractiveWindow(
+                `win-f${f + 1}-right-${wi}`,
+                fRightX - wallT / 2,
+                winCenterY,
+                rm.cz,
+                wLen,
+                wH,
+                Math.PI / 2,
+                Math.min(zMin, rm.cz),
+                Math.max(zMax, rm.cz)
+              );
+            });
+          } else {
+            const usableD = fD - 1.4;
+            const stepZ = usableD / sideWinCount;
+            const zMin = fBackZ + maxSideWinD / 2 + 0.35;
+            const zMax = fFrontZ - maxSideWinD / 2 - 0.35;
+            for (let wi = 0; wi < sideWinCount; wi++) {
+              const wz = fBackZ + 0.7 + stepZ * (wi + 0.5);
+              addInteractiveWindow(`win-f${f + 1}-right-${wi}`, fRightX - wallT / 2, winCenterY, wz, maxSideWinD, sideWinH, Math.PI / 2, zMin, zMax);
+            }
           }
         }
 
-        // Back wall windows (-Z outward)
+        // Back wall windows (-Z outward, centered strictly inside each rear room!)
         if (sideWinH > 0.5) {
-          const backWinCount = fW >= 6 ? 2 : 1;
-          const backWinW = Math.min(1.6 * winScale, fW * 0.34);
-          const xMin = fLeftX + backWinW / 2 + 0.35;
-          const xMax = fRightX - backWinW / 2 - 0.35;
-          for (let bwi = 0; bwi < backWinCount; bwi++) {
-            const bx = backWinCount === 1 ? fCx : bwi === 0 ? fCx - fW * 0.24 : fCx + fW * 0.24;
-            addInteractiveWindow(`win-f${f + 1}-back-${bwi}`, bx, winCenterY, fBackZ + wallT / 2, backWinW, sideWinH, Math.PI, xMin, xMax);
+          const backRooms = floorRoomsForWin
+            .filter((r) => Math.abs((r.cz - r.depth / 2) - (fBackZ + wallT)) < 0.45 && r.width >= 1.2)
+            .sort((a, b) => a.cx - b.cx);
+
+          if (backRooms.length > 0) {
+            backRooms.forEach((rm, bwi) => {
+              const isSmallUtility = rm.type === 'bathroom' || rm.type === 'laundry' || rm.type === 'storage';
+              const backWinW = Math.min(isSmallUtility ? 0.75 : 1.6 * winScale, Math.max(0.5, rm.width - 0.65));
+              const backWinH = isSmallUtility ? Math.min(0.75, sideWinH) : sideWinH;
+              const xMin = rm.cx - rm.width / 2 + backWinW / 2 + 0.22;
+              const xMax = rm.cx + rm.width / 2 - backWinW / 2 - 0.22;
+              addInteractiveWindow(
+                `win-f${f + 1}-back-${bwi}`,
+                rm.cx,
+                winCenterY,
+                fBackZ + wallT / 2,
+                backWinW,
+                backWinH,
+                Math.PI,
+                Math.min(xMin, rm.cx),
+                Math.max(xMax, rm.cx)
+              );
+            });
+          } else {
+            const backWinCount = fW >= 6 ? 2 : 1;
+            const backWinW = Math.min(1.6 * winScale, fW * 0.34);
+            const xMin = fLeftX + backWinW / 2 + 0.35;
+            const xMax = fRightX - backWinW / 2 - 0.35;
+            for (let bwi = 0; bwi < backWinCount; bwi++) {
+              const bx = backWinCount === 1 ? fCx : bwi === 0 ? fCx - fW * 0.24 : fCx + fW * 0.24;
+              addInteractiveWindow(`win-f${f + 1}-back-${bwi}`, bx, winCenterY, fBackZ + wallT / 2, backWinW, sideWinH, Math.PI, xMin, xMax);
+            }
           }
         }
 
@@ -2178,30 +2270,126 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             ? fCx + Math.max(-maxDoorShift, Math.min(maxDoorShift, interiorCfg.mainDoorOffsetX || 0))
             : fCx;
 
-        // Front wall: in cutaway mode keep a low sill so user sees right into rooms
-        if (isCutawayTop) {
+        // Front wall: in cutaway mode, render at full cutaway height (`wallDisplayH`) with interactive door/windows & interior liner
+        // by default so users can edit doors/windows, paint, or hang TV/artwork on the front wall; user can toggle low sill anytime!
+        const frontWallH = isCutawayTop ? wallDisplayH : fH;
+        const frontWallMid = yBase + frontWallH / 2;
+        if (isCutawayTop && !showCutawayFrontWall) {
           addBox(houseGroup, fW, 0.55, wallT, fCx, yBase + 0.275, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
         } else if (f === 0) {
+          const effMainDoorH = Math.min(frontWallH - 0.12, mainDoorH);
           if (isMainDoorRemoved) {
-            // Main door was removed by the user -> solid front wall!
-            addBox(houseGroup, fW, fH, wallT, fCx, yMid, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+            const fwMesh = addBox(
+              houseGroup,
+              fW,
+              frontWallH,
+              wallT,
+              fCx,
+              frontWallMid,
+              fFrontZ - wallT / 2,
+              mainWallMat,
+              'mainWall',
+              cameraViewMode !== 'exterior' ? 'interiorWall' : undefined
+            );
+            fwMesh.userData.wallId = `ext-f${f + 1}-front-0`;
           } else {
             // Dynamic Front Wall segments framing the movable Main Entrance Door opening!
             const doorLeftEdge = mainDoorCenterX - mainDoorW / 2;
             const doorRightEdge = mainDoorCenterX + mainDoorW / 2;
             const leftWallW = Math.max(0.25, doorLeftEdge - fLeftX);
             const rightWallW = Math.max(0.25, fRightX - doorRightEdge);
-            addBox(houseGroup, leftWallW, fH, wallT, fLeftX + leftWallW / 2, yMid, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
-            addBox(houseGroup, rightWallW, fH, wallT, fRightX - rightWallW / 2, yMid, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
-            const headerH = Math.max(0.25, fH - mainDoorH);
-            addBox(houseGroup, mainDoorW + 0.08, headerH, wallT, mainDoorCenterX, yBase + mainDoorH + headerH / 2, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+            const lwMesh = addBox(
+              houseGroup,
+              leftWallW,
+              frontWallH,
+              wallT,
+              fLeftX + leftWallW / 2,
+              frontWallMid,
+              fFrontZ - wallT / 2,
+              mainWallMat,
+              'mainWall',
+              cameraViewMode !== 'exterior' ? 'interiorWall' : undefined
+            );
+            lwMesh.userData.wallId = `ext-f${f + 1}-front-L`;
+            const rwMesh = addBox(
+              houseGroup,
+              rightWallW,
+              frontWallH,
+              wallT,
+              fRightX - rightWallW / 2,
+              frontWallMid,
+              fFrontZ - wallT / 2,
+              mainWallMat,
+              'mainWall',
+              cameraViewMode !== 'exterior' ? 'interiorWall' : undefined
+            );
+            rwMesh.userData.wallId = `ext-f${f + 1}-front-R`;
+            if (cameraViewMode !== 'exterior') {
+              const linerH = Math.max(0.2, frontWallH - 0.14);
+              const linerMid = yBase + 0.1 + linerH / 2;
+              addBox(houseGroup, leftWallW, linerH, 0.015, fLeftX + leftWallW / 2, linerMid, fFrontZ - wallT - 0.01, interiorWallMat, undefined, 'interiorWall');
+              addBox(houseGroup, rightWallW, linerH, 0.015, fRightX - rightWallW / 2, linerMid, fFrontZ - wallT - 0.01, interiorWallMat, undefined, 'interiorWall');
+            }
+            const headerH = frontWallH - effMainDoorH;
+            if (headerH > 0.12) {
+              addBox(houseGroup, mainDoorW + 0.08, headerH, wallT, mainDoorCenterX, yBase + effMainDoorH + headerH / 2, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+            }
+            // In cutaway mode with front wall shown, also render the interactive Main Entrance Door leaves!
+            if (isCutawayTop) {
+              const leafW = mainDoorW / 2 - 0.03;
+              const dCx = mainDoorCenterX;
+              const addCutDoorBox = (parent: THREE.Object3D, w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+                const m = addBox(parent, w, h, d, x, y, z, mat, undefined, 'door');
+                m.userData.doorId = 'main-door';
+                return m;
+              };
+              addCutDoorBox(houseGroup, 0.09, effMainDoorH + 0.06, 0.18, dCx - mainDoorW / 2 - 0.045, yBase + effMainDoorH / 2, fFrontZ - wallT / 2, frameMat);
+              addCutDoorBox(houseGroup, 0.09, effMainDoorH + 0.06, 0.18, dCx + mainDoorW / 2 + 0.045, yBase + effMainDoorH / 2, fFrontZ - wallT / 2, frameMat);
+              ([-1, 1] as const).forEach((side) => {
+                const pGrp = new THREE.Group();
+                const hingeX = dCx + side * (mainDoorW / 2);
+                const slideShift = interiorCfg.doorMechanism === 'sliding' && interiorCfg.doorOpen ? side * (leafW * 0.88) : 0;
+                pGrp.position.set(hingeX + slideShift, yBase + effMainDoorH / 2, fFrontZ - wallT / 2);
+                if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+                  pGrp.rotation.y = -side * 1.32;
+                }
+                addCutDoorBox(pGrp, leafW, effMainDoorH, 0.06, -side * (leafW / 2), 0, 0, doorPanelMat);
+                houseGroup.add(pGrp);
+              });
+            }
           }
         } else {
-          const sideWallW = fW * 0.22;
-          addBox(houseGroup, sideWallW, fH, wallT, fLeftX + sideWallW / 2, yMid, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
-          addBox(houseGroup, sideWallW, fH, wallT, fRightX - sideWallW / 2, yMid, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
-          addBox(houseGroup, fW - sideWallW * 2, 0.72, wallT, fCx, yBase + fH - 0.36, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
-          addBox(houseGroup, fW - sideWallW * 2, 0.55, wallT, fCx, yBase + 0.275, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+          if (isCutawayTop) {
+            // Cutaway upper floor front wall: solid segmented wall + room-aligned interactive front windows!
+            buildSegmentedExteriorWall('front', 'x', fFrontZ - wallT / 2, fLeftX, fRightX, xCuts);
+            const frontRooms = floorRoomsForWin
+              .filter((r) => Math.abs((r.cz + r.depth / 2) - (fFrontZ - wallT)) < 0.45 && r.width >= 1.4)
+              .sort((a, b) => a.cx - b.cx);
+            if (frontRooms.length > 0 && sideWinH > 0.5) {
+              frontRooms.forEach((rm, fwi) => {
+                const fwLen = Math.min(1.8 * winScale, Math.max(0.7, rm.width - 0.8));
+                const xMin = rm.cx - rm.width / 2 + fwLen / 2 + 0.25;
+                const xMax = rm.cx + rm.width / 2 - fwLen / 2 - 0.25;
+                addInteractiveWindow(
+                  `win-f${f + 1}-front-${fwi}`,
+                  rm.cx,
+                  winCenterY,
+                  fFrontZ - wallT / 2,
+                  fwLen,
+                  sideWinH,
+                  0,
+                  Math.min(xMin, rm.cx),
+                  Math.max(xMax, rm.cx)
+                );
+              });
+            }
+          } else {
+            const sideWallW = fW * 0.22;
+            addBox(houseGroup, sideWallW, fH, wallT, fLeftX + sideWallW / 2, yMid, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+            addBox(houseGroup, sideWallW, fH, wallT, fRightX - sideWallW / 2, yMid, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+            addBox(houseGroup, fW - sideWallW * 2, 0.72, wallT, fCx, yBase + fH - 0.36, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+            addBox(houseGroup, fW - sideWallW * 2, 0.55, wallT, fCx, yBase + 0.275, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+          }
         }
 
         // Ceiling / floor slab trim + Bright Customizable Interior Ceiling (hidden on cutaway top floor)
@@ -2623,14 +2811,39 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         // ================= REAL ARCHITECTURAL U-SHAPED 2-FLIGHT STAIRCASE INSIDE DEDICATED STAIRWELL =================
         const floorLayout = buildingLayouts[f];
         const sw = floorLayout?.stairwell;
+        const floorCorr = floorLayout?.corridor;
         if (floors > 1 && sw && f < floors - 1) {
           const stairGroup = new THREE.Group();
-          stairGroup.position.set(sw.cx, yBase, sw.cz);
-          // For center-band, rotate 90° so the 2-flight U-stair runs neatly along the horizontal hallway width!
-          const isHorizontal = sw.orientation === 'center-band';
-          const boxW = isHorizontal ? sw.depth - 0.25 : sw.width - 0.22;
-          const boxD = isHorizontal ? sw.width - 0.25 : sw.depth - 0.22;
-          if (isHorizontal) stairGroup.rotation.y = sw.cx > fCx ? -Math.PI / 2 : Math.PI / 2;
+          // Determine entry direction so Flight 1 ALWAYS opens directly onto the corridor/hallway (never into a solid wall!)
+          const opensToLeftCorridor =
+            sw.orientation === 'right-strip' && floorCorr && floorCorr.cx < sw.cx;
+          const opensToRightCorridor =
+            sw.orientation === 'left-strip' && floorCorr && floorCorr.cx > sw.cx;
+          const isHorizontal =
+            sw.orientation === 'center-band' || opensToLeftCorridor || opensToRightCorridor;
+
+          // Keep staircase compact (<= 2.4m wide) and tucked cleanly against outer wall with an open entry landing
+          const availW = isHorizontal ? sw.depth - 0.28 : sw.width - 0.24;
+          const availD = isHorizontal ? sw.width - 0.28 : sw.depth - 0.24;
+          const boxW = Math.min(2.35, Math.max(1.65, availW));
+          const boxD = Math.min(3.3, Math.max(2.15, availD));
+
+          // Offset staircase slightly away from corridor so there is a real landing strip at entry
+          const entryInset = Math.max(0, (availD - boxD) / 2);
+          const posX = opensToLeftCorridor
+            ? sw.cx + entryInset
+            : opensToRightCorridor
+            ? sw.cx - entryInset
+            : sw.cx;
+          stairGroup.position.set(posX, yBase, sw.cz);
+
+          if (opensToLeftCorridor) {
+            stairGroup.rotation.y = -Math.PI / 2; // Local +Z entry points -X (straight to Hành lang chung!)
+          } else if (opensToRightCorridor) {
+            stairGroup.rotation.y = Math.PI / 2; // Local +Z entry points +X (straight to Hành lang chung!)
+          } else if (sw.orientation === 'center-band') {
+            stairGroup.rotation.y = sw.cx > fCx ? -Math.PI / 2 : Math.PI / 2;
+          }
 
           const landingD = Math.min(1.0, boxD * 0.32);
           const flightRun = Math.max(1.2, boxD - landingD - 0.12);
@@ -2833,12 +3046,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 : stairMatType === 'steel'
                 ? 'Sắt'
                 : 'Gỗ';
+            const stairDisplayW = Math.round(boxW * 10) / 10;
             const stairLabel = createRoomLabelSprite(
               `Cầu thang (${matLabel})`,
-              `Bấm để tùy chỉnh • Rộng ${sw.width}m`,
+              `Bấm để tùy chỉnh • Rộng ${stairDisplayW}m`,
               cameraViewMode === 'cutaway' ? 0.62 : 0.52
             );
-            stairLabel.position.set(sw.cx, yBase + (cameraViewMode === 'cutaway' ? wallDisplayH + 0.45 : 2.1), sw.cz);
+            stairLabel.position.set(posX, yBase + (cameraViewMode === 'cutaway' ? wallDisplayH + 0.45 : 2.1), sw.cz);
             stairLabel.userData.interiorObject = 'staircase';
             houseGroup.add(stairLabel);
             void upperFloorRoomId;
@@ -2846,11 +3060,30 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         } else if (floors > 1 && sw && f > 0) {
           // ================= TOP FLOOR STAIRWELL ARRIVAL LANDING (Lối lên cầu thang từ tầng dưới!) =================
           const arrivalGroup = new THREE.Group();
-          arrivalGroup.position.set(sw.cx, yBase, sw.cz);
-          const isHorizontal = sw.orientation === 'center-band';
-          const boxW = isHorizontal ? sw.depth - 0.25 : sw.width - 0.22;
-          const boxD = isHorizontal ? sw.width - 0.25 : sw.depth - 0.22;
-          if (isHorizontal) arrivalGroup.rotation.y = sw.cx > fCx ? -Math.PI / 2 : Math.PI / 2;
+          const opensToLeftCorridor =
+            sw.orientation === 'right-strip' && floorCorr && floorCorr.cx < sw.cx;
+          const opensToRightCorridor =
+            sw.orientation === 'left-strip' && floorCorr && floorCorr.cx > sw.cx;
+          const isHorizontal =
+            sw.orientation === 'center-band' || opensToLeftCorridor || opensToRightCorridor;
+          const availW = isHorizontal ? sw.depth - 0.28 : sw.width - 0.24;
+          const availD = isHorizontal ? sw.width - 0.28 : sw.depth - 0.24;
+          const boxW = Math.min(2.35, Math.max(1.65, availW));
+          const boxD = Math.min(3.3, Math.max(2.15, availD));
+          const entryInset = Math.max(0, (availD - boxD) / 2);
+          const posX = opensToLeftCorridor
+            ? sw.cx + entryInset
+            : opensToRightCorridor
+            ? sw.cx - entryInset
+            : sw.cx;
+          arrivalGroup.position.set(posX, yBase, sw.cz);
+          if (opensToLeftCorridor) {
+            arrivalGroup.rotation.y = -Math.PI / 2;
+          } else if (opensToRightCorridor) {
+            arrivalGroup.rotation.y = Math.PI / 2;
+          } else if (sw.orientation === 'center-band') {
+            arrivalGroup.rotation.y = sw.cx > fCx ? -Math.PI / 2 : Math.PI / 2;
+          }
 
           const stairMatType = config.stairMaterial || 'wood';
           const treadColor =
@@ -2979,9 +3212,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const corrFloorMat = new THREE.MeshStandardMaterial({ color: '#EAE5DC', roughness: 0.72 });
           addBox(houseGroup, corr.width - 0.1, 0.015, corr.depth - 0.08, corr.cx, yBase + 0.125, corr.cz, corrFloorMat);
           if (cameraViewMode === 'cutaway' && isCutawayTop) {
+            const corrWidthM = Math.round(Math.min(corr.width, corr.depth) * 10) / 10;
             const corrLabel = createRoomLabelSprite(
               'Hành lang chung',
-              `Rộng ${corr.depth}m • Kết nối mọi phòng`,
+              `Rộng ${corrWidthM}m • Kết nối mọi phòng`,
               0.55
             );
             corrLabel.position.set(corr.cx, yBase + wallDisplayH + 0.35, corr.cz);
@@ -3137,6 +3371,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 Math.abs(room.cz - (corr?.cz ?? 0)) < 0.45 &&
                 (Math.abs((room.cx - rw / 2) - ((corr?.cx ?? 0) + (corr?.width ?? 0) / 2)) < 0.45 ||
                   Math.abs((room.cx + rw / 2) - ((corr?.cx ?? 0) - (corr?.width ?? 0) / 2)) < 0.45);
+              // Does this room open directly onto a vertical Central Corridor (Hành lang chung) via its left or right wall?
+              const roomLeftFacesCorr = Boolean(
+                corr &&
+                  Math.abs((room.cx - rw / 2) - (corr.cx + corr.width / 2)) < 0.45 &&
+                  room.cz + rd / 2 > corr.cz - corr.depth / 2 + 0.3 &&
+                  room.cz - rd / 2 < corr.cz + corr.depth / 2 - 0.3
+              );
+              const roomRightFacesCorr = Boolean(
+                corr &&
+                  Math.abs((room.cx + rw / 2) - (corr.cx - corr.width / 2)) < 0.45 &&
+                  room.cz + rd / 2 > corr.cz - corr.depth / 2 + 0.3 &&
+                  room.cz - rd / 2 < corr.cz + corr.depth / 2 - 0.3
+              );
+              const entersFromSideCorridor = roomLeftFacesCorr || roomRightFacesCorr;
               // Front-facing partition wall (separates Back-Row bedroom from Front Hall / Living Room)
               if (!isMidBandWc && room.cz + rd / 2 < fFrontZ - 0.45) {
                 const partZ = room.cz + rd / 2;
@@ -3156,8 +3404,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   };
                 }
 
-                if (isRoomDoorRemoved) {
-                  // Room door was removed -> render solid uninterrupted partition wall segment!
+                // If room enters from Hành lang chung on its side wall, keep horizontal wall between neighboring bedrooms SOLID!
+                if (isRoomDoorRemoved || entersFromSideCorridor) {
                   addPartitionSegment(`${wallId}-front`, 'x', room.cx, partZ, rw, room.id);
                 } else {
                   const availWall = Math.max(0.2, rw - doorGapW);
@@ -3280,7 +3528,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   houseGroup.add(intPivot);
                 } else {
                   const segStart = room.cx - rw / 2;
-                  const segEnd = room.cx + rw / 2 - doorGapW;
+                  // When room enters via vertical Hành lang chung, NEVER leave a gap on the back wall between bedrooms!
+                  const segEnd = entersFromSideCorridor ? room.cx + rw / 2 : room.cx + rw / 2 - doorGapW;
                   // Collect X cut points where intersecting room walls or stairwell edges meet this horizontal wall
                   const cutXs: number[] = [segStart];
                   if (sw) {
@@ -3312,21 +3561,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   }
                 }
               }
-              // Left-facing side partition wall when a Middle-Band WC sits on the right side of the Central Stair Landing (`corr`)!
-              if (
-                room.type === 'bathroom' &&
-                corr &&
-                Math.abs((room.cx - rw / 2) - (corr.cx + corr.width / 2)) < 0.45 &&
-                Math.abs(room.cz - corr.cz) < corr.depth / 2 + rd / 2
-              ) {
+              // Left-facing side partition wall when ANY room (Bedroom, Altar, Study, WC...) sits on the RIGHT side of Hành lang chung!
+              if (roomLeftFacesCorr && corr) {
                 const wallLeftX = room.cx - rw / 2;
-                const wcDoorW = Math.min(0.82, Math.max(0.68, rd * 0.42));
-                const wcDoorId = `door-${room.id}-side`;
-                const isWcSideDoorRemoved = removedDoorSet.has(wcDoorId);
-                if (isWcSideDoorRemoved) {
+                const sideDoorW = room.type === 'bathroom' ? Math.min(0.82, Math.max(0.68, rd * 0.42)) : Math.min(0.92, Math.max(0.78, rd * 0.32));
+                const sideDoorId = `door-${room.id}-side`;
+                const isSideDoorRemoved = removedDoorSet.has(sideDoorId);
+                if (isSideDoorRemoved) {
                   addPartitionSegment(`${wallId}-left`, 'z', wallLeftX, room.cz, rd, room.id);
                 } else {
-                  const availD = Math.max(0.15, rd - wcDoorW);
+                  const availD = Math.max(0.15, rd - sideDoorW);
                   const backSegD = availD / 2;
                   const frontSegD = availD - backSegD;
                   if (backSegD > 0.1) {
@@ -3341,47 +3585,48 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
                     intPivot.rotation.y = 1.3;
                   }
-                  const dLeaf = addBox(intPivot, 0.06, intDoorH, wcDoorW - 0.04, 0, 0, wcDoorW / 2, doorPanelMat, undefined, 'door');
-                  dLeaf.userData.doorId = wcDoorId;
-                  const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, wcDoorW - 0.14, doorHandleMat, undefined, 'door');
-                  dHandle.userData.doorId = wcDoorId;
+                  const dLeaf = addBox(intPivot, 0.06, intDoorH, sideDoorW - 0.04, 0, 0, sideDoorW / 2, doorPanelMat, undefined, 'door');
+                  dLeaf.userData.doorId = sideDoorId;
+                  const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, sideDoorW - 0.14, doorHandleMat, undefined, 'door');
+                  dHandle.userData.doorId = sideDoorId;
                   houseGroup.add(intPivot);
                 }
               }
 
-              // Side partition wall (separates side-by-side bedrooms or bedroom & WC!)
+              // Right-facing side partition wall (opens onto Hành lang chung for left-wing rooms, or solid wall between side-by-side rooms!)
               if (room.cx + rw / 2 < fRightX - 0.45) {
                 const wallRightX = room.cx + rw / 2;
-                const wcRightFacesCorr =
-                  room.type === 'bathroom' &&
-                  corr &&
-                  Math.abs(wallRightX - (corr.cx - corr.width / 2)) < 0.45 &&
-                  Math.abs(room.cz - corr.cz) < corr.depth / 2 + rd / 2;
                 const adjBath = floorLayout.rooms.find(
                   (r2) => r2.type === 'bathroom' && Math.abs((r2.cx - r2.width / 2) - wallRightX) < 0.45
                 );
-                if (wcRightFacesCorr) {
-                  const wcDoorW = Math.min(0.82, Math.max(0.68, rd * 0.42));
-                  const availD = Math.max(0.15, rd - wcDoorW);
-                  const backSegD = availD / 2;
-                  const frontSegD = availD - backSegD;
-                  if (backSegD > 0.1) {
-                    addPartitionSegment(`${wallId}-right-B`, 'z', wallRightX, room.cz - rd / 2 + backSegD / 2, backSegD, room.id);
+                if (roomRightFacesCorr) {
+                  const sideDoorW = room.type === 'bathroom' ? Math.min(0.82, Math.max(0.68, rd * 0.42)) : Math.min(0.92, Math.max(0.78, rd * 0.32));
+                  const sideDoorId = `door-${room.id}-side`;
+                  const isSideDoorRemoved = removedDoorSet.has(sideDoorId);
+                  if (isSideDoorRemoved) {
+                    addPartitionSegment(`${wallId}-right`, 'z', wallRightX, room.cz, rd, room.id);
+                  } else {
+                    const availD = Math.max(0.15, rd - sideDoorW);
+                    const backSegD = availD / 2;
+                    const frontSegD = availD - backSegD;
+                    if (backSegD > 0.1) {
+                      addPartitionSegment(`${wallId}-right-B`, 'z', wallRightX, room.cz - rd / 2 + backSegD / 2, backSegD, room.id);
+                    }
+                    if (frontSegD > 0.1) {
+                      addPartitionSegment(`${wallId}-right-F`, 'z', wallRightX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
+                    }
+                    const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
+                    const intPivot = new THREE.Group();
+                    intPivot.position.set(wallRightX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
+                    if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+                      intPivot.rotation.y = -1.3;
+                    }
+                    const dLeaf = addBox(intPivot, 0.06, intDoorH, sideDoorW - 0.04, 0, 0, sideDoorW / 2, doorPanelMat, undefined, 'door');
+                    dLeaf.userData.doorId = sideDoorId;
+                    const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, sideDoorW - 0.14, doorHandleMat, undefined, 'door');
+                    dHandle.userData.doorId = sideDoorId;
+                    houseGroup.add(intPivot);
                   }
-                  if (frontSegD > 0.1) {
-                    addPartitionSegment(`${wallId}-right-F`, 'z', wallRightX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
-                  }
-                  const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
-                  const intPivot = new THREE.Group();
-                  intPivot.position.set(wallRightX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
-                  if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
-                    intPivot.rotation.y = -1.3;
-                  }
-                  const dLeaf = addBox(intPivot, 0.06, intDoorH, wcDoorW - 0.04, 0, 0, wcDoorW / 2, doorPanelMat, undefined, 'door');
-                  dLeaf.userData.doorId = `door-${room.id}-side`;
-                  const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, wcDoorW - 0.14, doorHandleMat, undefined, 'door');
-                  dHandle.userData.doorId = `door-${room.id}-side`;
-                  houseGroup.add(intPivot);
                 } else {
                   addPartitionSegment(`${wallId}-right`, 'z', wallRightX, room.cz, rd, adjBath ? adjBath.id : room.id);
                 }
@@ -3413,7 +3658,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   }
                 }
               }
-              if (room.cx - rw / 2 > fLeftX + 0.45) {
+              if (!roomLeftFacesCorr && room.cx - rw / 2 > fLeftX + 0.45) {
                 addPartitionSegment(`${wallId}-left`, 'z', room.cx - rw / 2, room.cz, rd, room.id);
                 if (isCutawayTop && onResizeRoomWeightRef.current && !removedWallSet.has(`${wallId}-left`)) {
                   const hY = yBase + partH + 0.16;
@@ -3978,14 +4223,28 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   addBox(bedGroup, bedW + 0.6, 0.02, bedD * 0.72, 0, 0.12, 0.25, rugMat, undefined, 'bed');
                 }
               }
-              // Selectable, Draggable & Removable Built-in Bedroom Wardrobe (Anti-Collision: prefers solid interior wall so it NEVER blocks exterior windows!)
+              // Selectable, Draggable & Removable Built-in Bedroom Wardrobe (Anti-Collision: never blocks corridor doorway or exterior windows!)
               if (rw >= 2.6 && !hiddenSet.has('wardrobe')) {
-                const wrD = Math.min(1.4, rd * 0.42);
                 const leftIsInterior = room.cx - rw / 2 > fLeftX + 0.45;
                 const rightIsInterior = room.cx + rw / 2 < fRightX - 0.45;
                 const placeOnRight = !leftIsInterior && rightIsInterior;
                 const wrBaseX = placeOnRight ? room.cx + rw / 2 - 0.34 : room.cx - rw / 2 + 0.34;
-                const wrGroup = makeDraggableGroup('wardrobe', wrBaseX, room.cz + rd * 0.12);
+                // If corridor doorway sits at room.cz on that interior wall, tuck wardrobe neatly into the front corner away from the doorway!
+                const bedRightFacesCorr = Boolean(
+                  corr && Math.abs((room.cx + rw / 2) - (corr.cx - corr.width / 2)) < 0.45
+                );
+                const bedLeftFacesCorr = Boolean(
+                  corr && Math.abs((room.cx - rw / 2) - (corr.cx + corr.width / 2)) < 0.45
+                );
+                const doorOnWardrobeWall =
+                  (placeOnRight && bedRightFacesCorr) || (!placeOnRight && bedLeftFacesCorr);
+                const wrD = doorOnWardrobeWall
+                  ? Math.min(1.05, Math.max(0.7, (rd - 1.15) / 2))
+                  : Math.min(1.4, rd * 0.42);
+                const wrBaseZ = doorOnWardrobeWall
+                  ? room.cz + rd / 2 - wrD / 2 - 0.16
+                  : room.cz + rd * 0.12;
+                const wrGroup = makeDraggableGroup('wardrobe', wrBaseX, wrBaseZ);
                 if (placeOnRight && !offsets['wardrobe']?.rotY) {
                   wrGroup.rotation.y = Math.PI;
                 }
@@ -5802,7 +6061,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           addTree(houseW / 2 - 0.75, frontZ + setback * 0.45, 0.65);
         }
       }
-    }, [config, cameraViewMode, cutawayFloor, activeRoomObj?.floor, buildingLayouts]);
+    }, [config, cameraViewMode, cutawayFloor, activeRoomObj?.floor, buildingLayouts, showCutawayFrontWall]);
 
     // Add a catalog item via 1-click OR HTML5 drag-and-drop directly onto the 3D floor!
     const addCatalogItem = (kind: CatalogItemKind, clientX?: number, clientY?: number) => {
@@ -8128,9 +8387,23 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         )}
 
         {cameraViewMode === 'cutaway' && (
-          <div className="pointer-events-none absolute top-3 left-3 max-w-[58%] bg-stone-900/85 backdrop-blur-sm text-white px-3 py-1.5 rounded-xl text-[11px] font-medium shadow-sm">
-            <div className="truncate">Mặt cắt Tầng {cutawayFloor} ({config.bedrooms} PN • {config.bathrooms} WC)</div>
-            <div className="text-[10px] text-amber-300 truncate">Kéo thanh vàng trên tường để đổi diện tích phòng</div>
+          <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 max-w-[62%]">
+            <div className="pointer-events-none bg-stone-900/85 backdrop-blur-sm text-white px-3 py-1.5 rounded-xl text-[11px] font-medium shadow-sm">
+              <div className="truncate">Mặt cắt Tầng {cutawayFloor} ({config.bedrooms} PN • {config.bathrooms} WC)</div>
+              <div className="text-[10px] text-amber-300 truncate">Kéo thanh vàng trên tường để đổi diện tích phòng</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCutawayFrontWall((v) => !v)}
+              title="Bật/tắt tường & cửa mặt trước để dễ treo TV/tranh hoặc nhìn thoáng từ phía trước"
+              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shadow-sm transition-all cursor-pointer ${
+                showCutawayFrontWall
+                  ? 'bg-stone-900/90 hover:bg-stone-800 text-amber-300 border-amber-400/40'
+                  : 'bg-white/95 hover:bg-stone-100 text-stone-800 border-stone-300'
+              }`}
+            >
+              {showCutawayFrontWall ? '👁️ Tường trước: Hiện' : '👁️ Tường trước: Ẩn thấp'}
+            </button>
           </div>
         )}
 

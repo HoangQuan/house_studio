@@ -11,12 +11,29 @@ class UserOut(BaseModel):
     username: Optional[str] = None
     email: str
     phone_number: Optional[str] = None
+    address: Optional[str] = None
+    avatar_url: Optional[str] = None
     company_name: Optional[str] = None
+    bio: Optional[str] = None
     plan: str
     is_active: bool
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=200)
+    phone_number: Optional[str] = Field(default=None, max_length=40)
+    address: Optional[str] = Field(default=None, max_length=300)
+    company_name: Optional[str] = Field(default=None, max_length=200)
+    bio: Optional[str] = Field(default=None, max_length=1000)
+    avatar_url: Optional[str] = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=6, max_length=128)
 
 
 class RegisterRequest(BaseModel):

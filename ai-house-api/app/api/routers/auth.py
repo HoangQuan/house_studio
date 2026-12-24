@@ -1,6 +1,8 @@
 import datetime
+from pathlib import Path
 import secrets
-from fastapi import APIRouter, Depends, HTTPException, status
+import uuid
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 import httpx
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -9,11 +11,25 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.security import create_access_token, get_password_hash, verify_password
 from app.db.session import get_db
+from app.models.design_engagement import DesignLike
+from app.models.house_design import HouseDesign
+from app.models.house_template import HouseTemplate
 from app.models.user import User
-from app.schemas.admin import GoogleAuthRequest, LoginRequest, RegisterRequest, TokenResponse, UserOut
+from app.schemas.admin import (
+    ChangePasswordRequest,
+    GoogleAuthRequest,
+    LoginRequest,
+    ProfileUpdateRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserOut,
+)
 from app.services.telegram_notify import notify_new_user_registration
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+AVATAR_UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent.parent / "static" / "uploads" / "avatars"
+AVATAR_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+ALLOWED_AVATAR_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
 
 @router.get("/config")
@@ -88,6 +104,7 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Tài khoản Gmail chưa được Google xác minh email.")
 
     full_name = (info.get("name") or email.split("@")[0]).strip()
+    picture = (info.get("picture") or "").strip() or None
     user = db.query(User).filter(User.email == email, User.deleted_at.is_(None)).first()
     is_new_user = False
 
@@ -101,6 +118,7 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
             full_name=full_name,
             username=username,
             email=email,
+            avatar_url=picture,
             password_hash=get_password_hash(secrets.token_urlsafe(24)),
             plan="free",
             is_active=True,
@@ -110,8 +128,13 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
         db.add(user)
         db.commit()
         db.refresh(user)
-    elif not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tài khoản đang bị tạm khóa.")
+    else:
+        if not user.is_active:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tài khoản đang bị tạm khóa.")
+        if picture and not user.avatar_url:
+            user.avatar_url = picture
+            db.commit()
+            db.refresh(user)
 
     if is_new_user:
         notify_new_user_registration(
@@ -148,3 +171,150 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 def get_me(current_user: User = Depends(get_current_user)):
     return UserOut.model_validate(current_user)
+
+
+@router.patch("/me", response_model=UserOut)
+def update_my_profile(
+    payload: ProfileUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if payload.full_name is not None and payload.full_name.strip():
+        current_user.full_name = payload.full_name.strip()
+    if payload.phone_number is not None:
+        current_user.phone_number = payload.phone_number.strip() or None
+    if payload.address is not None:
+        current_user.address = payload.address.strip() or None
+    if payload.company_name is not None:
+        current_user.company_name = payload.company_name.strip() or None
+    if payload.bio is not None:
+        current_user.bio = payload.bio.strip() or None
+    if payload.avatar_url is not None:
+        current_user.avatar_url = payload.avatar_url.strip() or None
+    current_user.updated_at = datetime.datetime.utcnow()
+    db.commit()
+    db.refresh(current_user)
+    return UserOut.model_validate(current_user)
+
+
+@router.post("/me/avatar", response_model=UserOut)
+async def upload_my_avatar(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ext = Path(file.filename or "avatar.jpg").suffix.lower()
+    if ext not in ALLOWED_AVATAR_EXTS:
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ ảnh JPG, PNG, WEBP hoặc GIF.")
+
+    content = await file.read()
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Ảnh đại diện vượt quá giới hạn 5MB.")
+
+    AVATAR_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    ts = int(datetime.datetime.utcnow().timestamp())
+    filename = f"avatar_{str(current_user.id)[:8]}_{ts}{ext}"
+    (AVATAR_UPLOAD_DIR / filename).write_bytes(content)
+
+    current_user.avatar_url = f"/static/uploads/avatars/{filename}"
+    current_user.updated_at = datetime.datetime.utcnow()
+    db.commit()
+    db.refresh(current_user)
+    return UserOut.model_validate(current_user)
+
+
+@router.post("/me/change-password")
+def change_my_password(
+    payload: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không chính xác.")
+    if payload.new_password == payload.current_password:
+        raise HTTPException(status_code=400, detail="Mật khẩu mới không được trùng mật khẩu hiện tại.")
+
+    current_user.password_hash = get_password_hash(payload.new_password)
+    current_user.updated_at = datetime.datetime.utcnow()
+    db.commit()
+    return {"ok": True, "message": "Đổi mật khẩu thành công."}
+
+
+@router.get("/me/designs")
+def list_my_and_liked_designs(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    uid_str = str(current_user.id)
+    owned_rows = (
+        db.query(HouseDesign)
+        .filter(HouseDesign.user_id == uid_str)
+        .order_by(HouseDesign.updated_at.desc())
+        .limit(100)
+        .all()
+    )
+
+    def _serialize_design(d: HouseDesign, design_key: str | None = None, is_template: bool = False):
+        cfg = d.config_json or {}
+        specs = f"{cfg.get('landWidth', 5)}×{cfg.get('landDepth', 15)}m • {cfg.get('floors', 2)} tầng • {cfg.get('bedrooms', 3)} PN"
+        return {
+            "id": str(d.id),
+            "design_key": design_key or str(d.id),
+            "name": d.name,
+            "author_name": d.author_name or current_user.full_name,
+            "specs_label": specs,
+            "status": d.status,
+            "is_public": bool(d.is_public),
+            "is_template": is_template,
+            "view_count": d.view_count or 0,
+            "like_count": d.like_count or 0,
+            "thumbnail_url": d.thumbnail_url or d.composite_image_url,
+            "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+        }
+
+    my_designs = [_serialize_design(d) for d in owned_rows]
+
+    like_rows = (
+        db.query(DesignLike)
+        .filter(DesignLike.user_id == current_user.id)
+        .order_by(DesignLike.created_at.desc())
+        .limit(100)
+        .all()
+    )
+
+    liked_designs = []
+    for lk in like_rows:
+        key = lk.design_key
+        if key.startswith("tpl-"):
+            slug = key[4:]
+            tpl = db.query(HouseTemplate).filter(HouseTemplate.slug == slug).first()
+            if tpl:
+                liked_designs.append(
+                    {
+                        "id": str(tpl.id),
+                        "design_key": key,
+                        "name": tpl.name,
+                        "author_name": "Ngôi Nhà Số",
+                        "specs_label": tpl.specs_label or "",
+                        "status": "published",
+                        "is_public": True,
+                        "is_template": True,
+                        "view_count": tpl.view_count or 0,
+                        "like_count": db.query(DesignLike).filter(DesignLike.design_key == key).count(),
+                        "thumbnail_url": tpl.thumbnail_url,
+                        "updated_at": lk.created_at.isoformat() if lk.created_at else None,
+                    }
+                )
+        else:
+            try:
+                design_uuid = uuid.UUID(key)
+            except ValueError:
+                continue
+            d = db.query(HouseDesign).filter(HouseDesign.id == design_uuid).first()
+            if d:
+                liked_designs.append(_serialize_design(d, design_key=key))
+
+    return {
+        "my_designs": my_designs,
+        "liked_designs": liked_designs,
+    }

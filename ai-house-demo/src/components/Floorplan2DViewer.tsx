@@ -3,6 +3,7 @@ import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
 import { computePolygonArea, edgeLength, getPolygonBounds } from '../utils/landPolygon';
 import { computeBuildingLayout, getFloorOverride } from '../utils/roomLayout';
+import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
 interface Floorplan2DViewerProps {
   config: HouseConfig;
@@ -45,6 +46,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoveredRoomId, setHoveredRoomId] = useState<string | null>(null);
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const [auxFloorMode, setAuxFloorMode] = useState<'none' | 'basement' | 'mezzanine'>('none');
   const [draggingWall, setDraggingWall] = useState<{
     side: 'frontDelta' | 'backDelta' | 'leftDelta' | 'rightDelta' | 'splitShift';
     startClientX: number;
@@ -53,8 +55,15 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   } | null>(null);
   const removedWallSet = useMemo(() => new Set(config.interior?.removedWalls || []), [config.interior?.removedWalls]);
   const layouts = useMemo(() => computeBuildingLayout(config), [config]);
+  const auxLayouts = useMemo(() => computeAuxiliaryFloorLayouts(config), [config]);
+  const layoutValidation = useMemo(() => validateFloorLayouts(layouts), [layouts]);
   const activeFloorNum = Math.min(config.floors, Math.max(1, selectedFloor));
-  const floorLayout = layouts[activeFloorNum - 1] || layouts[0];
+  const floorLayout =
+    auxFloorMode === 'basement' && auxLayouts.basement
+      ? auxLayouts.basement
+      : auxFloorMode === 'mezzanine' && auxLayouts.mezzanine
+      ? auxLayouts.mezzanine
+      : layouts[activeFloorNum - 1] || layouts[0];
   const floor1Bounds = layouts[0].bounds;
   const activeOv = getFloorOverride(config, activeFloorNum);
 
@@ -267,20 +276,50 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
     <div className="w-full h-full flex flex-col bg-[#F8F6F1] select-none">
       {/* Top Blueprint Bar */}
       <div className="px-4 py-2 bg-white border-b border-stone-200 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <span className="text-xs font-semibold text-stone-500 mr-1">Mặt bằng 2D:</span>
-          {layouts.map((fl) => (
+          {auxLayouts.basement && (
             <button
-              key={fl.floor}
-              onClick={() => onSelectFloor(fl.floor)}
+              type="button"
+              onClick={() => setAuxFloorMode('basement')}
               className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                activeFloorNum === fl.floor
+                auxFloorMode === 'basement'
                   ? 'bg-stone-900 text-white shadow-xs'
-                  : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                  : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
               }`}
             >
-              Tầng {fl.floor} ({fl.totalAreaM2}m²)
+              Bán hầm ({auxLayouts.basement.totalAreaM2}m²)
             </button>
+          )}
+          {layouts.map((fl) => (
+            <React.Fragment key={fl.floor}>
+              <button
+                onClick={() => {
+                  setAuxFloorMode('none');
+                  onSelectFloor(fl.floor);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  auxFloorMode === 'none' && activeFloorNum === fl.floor
+                    ? 'bg-stone-900 text-white shadow-xs'
+                    : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                }`}
+              >
+                Tầng {fl.floor} ({fl.totalAreaM2}m²)
+              </button>
+              {fl.floor === 1 && auxLayouts.mezzanine && (
+                <button
+                  type="button"
+                  onClick={() => setAuxFloorMode('mezzanine')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    auxFloorMode === 'mezzanine'
+                      ? 'bg-stone-900 text-white shadow-xs'
+                      : 'bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100'
+                  }`}
+                >
+                  Tầng lửng
+                </button>
+              )}
+            </React.Fragment>
           ))}
         </div>
         <div className="flex items-center gap-1.5 relative">
@@ -626,8 +665,9 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
             );
           })()}
 
-          {/* ================= L-SHAPE WING (NHÀ CHỮ L) ================= */}
-          {config.houseShape === 'l-shape' && (
+          {/* ================= L-SHAPE WING (fallback only if courtyard not modeled in rooms) ================= */}
+          {config.houseShape === 'l-shape' &&
+            !floorLayout.rooms.some((r) => r.label.toLowerCase().includes('chữ l')) && (
             <g pointerEvents="none">
               <rect
                 x={toX(floorLayout.bounds.minX)}
@@ -1156,6 +1196,22 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
           </g>
         </svg>
       </div>
+
+      {/* Non-blocking Hybrid Architectural Validator Footer */}
+      {layoutValidation.warnings.length > 0 ? (
+        <div className="px-3 py-2 bg-amber-50 border-t border-amber-200 text-xs text-amber-800 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="font-semibold">⚠️ Gợi ý kiến trúc:</span>
+          <span>{layoutValidation.warnings[0].message}</span>
+          {layoutValidation.warnings.length > 1 && (
+            <span className="text-amber-600">(+{layoutValidation.warnings.length - 1} lưu ý khác)</span>
+          )}
+        </div>
+      ) : (
+        <div className="px-3 py-1.5 bg-emerald-50/70 border-t border-emerald-100 text-[11px] text-emerald-700 flex items-center justify-between">
+          <span>✓ Mặt bằng đạt chuẩn giao thông, cửa mở & thông gió (Layout Engine v2)</span>
+          <span className="text-emerald-600/80 hidden sm:inline">Kéo trực tiếp tường ngoài / vách ngăn để tùy chỉnh</span>
+        </div>
+      )}
     </div>
   );
 };

@@ -23,6 +23,7 @@ class HouseTemplate(Base):
     sample_prompt = Column(Text, nullable=False, default="")
     preset_json = Column(JSONB, nullable=False, default=dict)
     thumbnail_url = Column(Text, nullable=True)
+    view_count = Column(Integer, nullable=False, default=0, server_default="0")
     sort_order = Column(Integer, nullable=False, default=0, server_default="0")
     is_active = Column(Boolean, nullable=False, default=True, server_default="true", index=True)
 

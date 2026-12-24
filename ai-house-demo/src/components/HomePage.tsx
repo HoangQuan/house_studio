@@ -32,6 +32,7 @@ interface HomePageProps {
   onOpenAbout: () => void;
   onOpenLogin: () => void;
   onOpenAdmin: () => void;
+  onOpenProfile: () => void;
 }
 
 const FAQS = [
@@ -62,6 +63,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onOpenAbout,
   onOpenLogin,
   onOpenAdmin,
+  onOpenProfile,
 }) => {
   const [filter, setFilter] = useState<'all' | 'curved' | 'townhouse' | 'villa'>('all');
   const [leaderboardPeriod, setLeaderboardPeriod] = useState<LeaderboardPeriod>('week');
@@ -170,9 +172,25 @@ export const HomePage: React.FC<HomePageProps> = ({
                 <span>Đăng nhập</span>
               </button>
             ) : (
-              <span className="hidden md:inline-flex items-center px-2.5 py-1.5 rounded-xl bg-stone-100 text-stone-700 text-xs font-semibold max-w-[140px] truncate">
-                {currentUser.full_name}
-              </span>
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                title="Mở trang cá nhân"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                {currentUser.avatar_url ? (
+                  <img
+                    src={currentUser.avatar_url}
+                    alt={currentUser.full_name}
+                    className="w-5 h-5 rounded-full object-cover border border-stone-300 shrink-0"
+                  />
+                ) : (
+                  <span className="w-5 h-5 rounded-full bg-stone-800 text-amber-400 text-[10px] font-bold flex items-center justify-center shrink-0">
+                    {(currentUser.full_name || 'U')[0]?.toUpperCase()}
+                  </span>
+                )}
+                <span className="hidden md:inline max-w-[130px] truncate">{currentUser.full_name}</span>
+              </button>
             )}
             <button
               type="button"
