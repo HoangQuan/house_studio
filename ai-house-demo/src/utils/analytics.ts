@@ -1,5 +1,5 @@
 /**
- * Google Tag Manager (GTM-KFFKB3FF) + GA4 SPA tracking helper for Ngôi Nhà Số.
+ * Google Tag Manager (GTM-T4C9SFZ6) + GA4 SPA tracking helper for Ngôi Nhà Số.
  * Pushes SPA `page_view` and custom events cleanly into `window.dataLayer`.
  */
 
