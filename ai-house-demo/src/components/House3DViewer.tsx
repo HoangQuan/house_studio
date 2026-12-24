@@ -22,6 +22,49 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+
+// Soft radial contact shadow texture (cached once globally, ~0ms GPU cost)
+let _contactShadowTex: THREE.CanvasTexture | null = null;
+function getContactShadowTexture(): THREE.CanvasTexture | null {
+  if (_contactShadowTex) return _contactShadowTex;
+  if (typeof document === 'undefined') return null;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(size / 2, size / 2, size * 0.08, size / 2, size / 2, size * 0.5);
+  grad.addColorStop(0, 'rgba(20, 16, 12, 0.34)');
+  grad.addColorStop(0.55, 'rgba(20, 16, 12, 0.16)');
+  grad.addColorStop(0.82, 'rgba(20, 16, 12, 0.04)');
+  grad.addColorStop(1, 'rgba(20, 16, 12, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  _contactShadowTex = tex;
+  return tex;
+}
+
+function addFloorContactShadow(parent: THREE.Group, width: number, depth: number, y = 0.106): void {
+  const tex = getContactShadowTexture();
+  if (!tex) return;
+  const geo = new THREE.PlaneGeometry(Math.max(0.35, width * 1.14), Math.max(0.35, depth * 1.14));
+  const mat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  const shadowPlane = new THREE.Mesh(geo, mat);
+  shadowPlane.rotation.x = -Math.PI / 2;
+  shadowPlane.position.set(0, y, 0);
+  shadowPlane.renderOrder = 1;
+  parent.add(shadowPlane);
+}
 
 // ================= REAL PBR PHOTO TEXTURES & .GLB 3D MODEL CACHE =================
 const _realTexLoader = new THREE.TextureLoader();
@@ -777,11 +820,19 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.05;
       container.innerHTML = '';
       container.appendChild(renderer.domElement);
       rendererRef.current = renderer;
+
+      // Studio IBL Environment (RoomEnvironment via PMREMGenerator) for soft multi-directional shading & realistic metals
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      const roomEnvRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = roomEnvRT.texture;
+      scene.environmentIntensity = 0.65;
+      pmremGenerator.dispose();
 
       const controls = new OrbitControls(camera, renderer.domElement);
       controls.enableDamping = true;
@@ -793,18 +844,19 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       controls.update();
       controlsRef.current = controls;
 
-      // Lights
-      const ambient = new THREE.AmbientLight('#ffffff', 0.5);
+      // Lights: Minimal flat ambient + balanced Hemisphere (sky/warm floor) + warm angled key DirectionalLight with soft shadows
+      const ambient = new THREE.AmbientLight('#ffffff', 0.08);
       scene.add(ambient);
 
-      const hemi = new THREE.HemisphereLight('#d8ecff', '#8f8778', 0.58);
+      const hemi = new THREE.HemisphereLight('#f2f7ff', '#c2b39f', 0.42);
       scene.add(hemi);
 
-      const sun = new THREE.DirectionalLight('#fff6e5', 1.45);
-      sun.position.set(16, 24, 18);
+      const sun = new THREE.DirectionalLight('#fff2de', 1.15);
+      sun.position.set(14, 22, 16);
       sun.castShadow = true;
       sun.shadow.mapSize.width = 2048;
       sun.shadow.mapSize.height = 2048;
+      sun.shadow.radius = 4;
       sun.shadow.camera.near = 2;
       sun.shadow.camera.far = 80;
       const d = 24;
@@ -812,8 +864,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       sun.shadow.camera.right = d;
       sun.shadow.camera.top = d;
       sun.shadow.camera.bottom = -d;
-      sun.shadow.bias = -0.0004;
-      sun.shadow.normalBias = 0.025;
+      sun.shadow.bias = -0.00035;
+      sun.shadow.normalBias = 0.02;
       scene.add(sun);
 
       lightsRef.current = { ambient, hemi, sun, dynamicLights: [] };
@@ -1414,6 +1466,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         window.removeEventListener('keydown', handleKeyDown);
         window.removeEventListener('keyup', handleKeyUp);
         controls.dispose();
+        scene.environment = null;
+        roomEnvRT.dispose();
         // Explicitly dispose all geometries/materials and release the WebGL context so switching designs 10+ times never exhausts WebGL contexts!
         scene.traverse((obj) => {
           const mesh = obj as THREE.Mesh;
@@ -1467,37 +1521,46 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       lights.dynamicLights = [];
       pulseMeshesRef.current = [];
 
-      // Lighting preset + Architectural Studio vs Garden backdrop
+      // Lighting preset + Architectural Studio vs Garden backdrop (calibrated for ACESFilmic + RoomEnvironment IBL, zero white blowout!)
       const isStudioBackdrop = config.studioBackdrop !== 'garden';
+      const rendererInstance = rendererRef.current;
       if (config.lighting === 'day') {
         const bgHex = isStudioBackdrop ? '#EFECE5' : '#D8ECFA';
         scene.background = new THREE.Color(bgHex);
         scene.fog = new THREE.FogExp2(bgHex, isStudioBackdrop ? 0.0045 : 0.0085);
-        lights.ambient.intensity = cameraViewMode === 'inside' ? 0.68 : isStudioBackdrop ? 0.56 : 0.5;
-        lights.hemi.intensity = isStudioBackdrop ? 0.68 : 0.58;
-        lights.hemi.color.set(isStudioBackdrop ? '#ffffff' : '#d8ecff');
-        lights.hemi.groundColor.set(isStudioBackdrop ? '#d6d0c4' : '#8f8778');
-        lights.sun.color.set('#fff9ef');
-        lights.sun.intensity = isStudioBackdrop ? 1.55 : 1.48;
-        lights.sun.position.set(18, 26, 20);
+        scene.environmentIntensity = cameraViewMode === 'inside' ? 0.72 : 0.62;
+        if (rendererInstance) rendererInstance.toneMappingExposure = cameraViewMode === 'inside' ? 1.08 : 1.04;
+        lights.ambient.intensity = cameraViewMode === 'inside' ? 0.14 : 0.07;
+        lights.hemi.intensity = cameraViewMode === 'inside' ? 0.45 : isStudioBackdrop ? 0.42 : 0.38;
+        lights.hemi.color.set(isStudioBackdrop ? '#f5f8ff' : '#d8ecff');
+        lights.hemi.groundColor.set(isStudioBackdrop ? '#c8baa6' : '#968a78');
+        lights.sun.color.set('#fff3e0');
+        lights.sun.intensity = cameraViewMode === 'inside' ? 0.95 : isStudioBackdrop ? 1.15 : 1.22;
+        lights.sun.position.set(14, 22, 16);
       } else if (config.lighting === 'sunset') {
         const bgHex = isStudioBackdrop ? '#EFE0D1' : '#F3C49B';
         scene.background = new THREE.Color(bgHex);
         scene.fog = new THREE.FogExp2(bgHex, 0.008);
-        lights.ambient.intensity = 0.48;
-        lights.hemi.intensity = 0.52;
+        scene.environmentIntensity = 0.52;
+        if (rendererInstance) rendererInstance.toneMappingExposure = 1.05;
+        lights.ambient.intensity = 0.08;
+        lights.hemi.intensity = 0.36;
         lights.hemi.color.set('#ffd8b0');
+        lights.hemi.groundColor.set('#9e836e');
         lights.sun.color.set('#ff9b54');
-        lights.sun.intensity = 1.65;
-        lights.sun.position.set(26, 9, 14);
+        lights.sun.intensity = 1.32;
+        lights.sun.position.set(24, 10, 14);
       } else {
         scene.background = new THREE.Color('#131C2B');
         scene.fog = new THREE.FogExp2('#131C2B', 0.011);
-        lights.ambient.intensity = cameraViewMode === 'inside' ? 0.42 : 0.24;
-        lights.hemi.intensity = 0.22;
-        lights.hemi.color.set('#2c3e5e');
+        scene.environmentIntensity = cameraViewMode === 'inside' ? 0.42 : 0.24;
+        if (rendererInstance) rendererInstance.toneMappingExposure = 1.0;
+        lights.ambient.intensity = cameraViewMode === 'inside' ? 0.16 : 0.08;
+        lights.hemi.intensity = 0.18;
+        lights.hemi.color.set('#354b70');
+        lights.hemi.groundColor.set('#1f2633');
         lights.sun.color.set('#7fa4d6');
-        lights.sun.intensity = 0.42;
+        lights.sun.intensity = 0.38;
         lights.sun.position.set(-14, 22, 14);
       }
 
@@ -4938,33 +5001,36 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     mesh.receiveShadow = true;
                     mesh.userData.catalogItemId = item.id;
                     mesh.userData.interiorObject = 'catalogItem';
-                    if ((tintHex || tintHex2) && mesh.material) {
-                      const applySelectiveTint = (m: THREE.Material): THREE.Material => {
+                    if (mesh.material) {
+                      // Preserve original GLB roughness/metalness; apply RoomEnvironment IBL intensity + selective _MAIN/_MAIN2 tint
+                      const enhanceGlbMat = (m: THREE.Material): THREE.Material => {
                         const role = getGlbMaterialRole(m?.name);
                         let targetHex: string | null = null;
                         if (slotInfo.hasNamedSlots) {
-                          // Strict convention: ONLY _MAIN and _MAIN2 are recolored; _KEEP & others stay untouched!
                           if (role === 'main' && tintHex) targetHex = tintHex;
                           else if (role === 'main2' && tintHex2) targetHex = tintHex2;
                         } else if (tintHex) {
-                          // Fallback for legacy unnamed .GLB models
                           targetHex = tintHex;
                         }
-                        if (!targetHex) return m;
                         const cloned = m.clone() as THREE.MeshStandardMaterial;
-                        if (cloned.color && typeof cloned.color.set === 'function') {
+                        if ('envMapIntensity' in cloned && typeof cloned.envMapIntensity === 'number') {
+                          cloned.envMapIntensity = 0.72;
+                        }
+                        if (targetHex && cloned.color && typeof cloned.color.set === 'function') {
                           cloned.color.set(targetHex);
                         }
                         cloned.needsUpdate = true;
                         return cloned;
                       };
                       mesh.material = Array.isArray(mesh.material)
-                        ? mesh.material.map(applySelectiveTint)
-                        : applySelectiveTint(mesh.material);
+                        ? mesh.material.map(enhanceGlbMat)
+                        : enhanceGlbMat(mesh.material);
                     }
                   }
                 });
                 catGroup.remove(placeholder);
+                // Grounded soft contact shadow under the GLB footprint so furniture sits naturally on the floor
+                addFloorContactShadow(catGroup, size.x * scaleFactor, size.z * scaleFactor, 0.106);
                 catGroup.add(glbClone);
               })
               .catch((err) => {
