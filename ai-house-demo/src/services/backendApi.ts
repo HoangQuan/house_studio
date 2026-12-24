@@ -63,7 +63,7 @@ export async function callBackendAIAnalyze(payload: {
   try {
     const res = await fetch(`${API_BASE}/api/v1/ai/analyze`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(),
       body: JSON.stringify({
         ...payload,
         design_id: payload.design_id || undefined,
@@ -86,7 +86,7 @@ export async function callBackendAIChat(payload: {
   try {
     const res = await fetch(`${API_BASE}/api/v1/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(),
       body: JSON.stringify({
         ...payload,
         design_id: payload.design_id || undefined,
@@ -109,7 +109,7 @@ export async function callBackendAIComposite(payload: {
   try {
     const res = await fetch(`${API_BASE}/api/v1/ai/composite`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(),
       body: JSON.stringify({
         ...payload,
         design_id: payload.design_id || undefined,

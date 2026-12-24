@@ -99,6 +99,10 @@ export interface PricingMaterialItem {
 export interface AdminAILogItem {
   id: string;
   user_id?: string | null;
+  user_full_name?: string | null;
+  user_email?: string | null;
+  user_phone?: string | null;
+  user_role?: string | null;
   guest_session_id?: string | null;
   design_id?: string | null;
   stage: string;
@@ -115,6 +119,27 @@ export interface AdminAILogItem {
   http_status?: number | null;
   error_detail?: string | null;
   created_at: string;
+}
+
+export interface AdminDesignItem {
+  id: string;
+  name: string;
+  status: 'draft' | 'saved' | 'published' | string;
+  is_public: boolean;
+  current_version: number;
+  template_slug?: string | null;
+  specs_label: string;
+  thumbnail_url?: string | null;
+  view_count: number;
+  like_count: number;
+  user_id?: string | null;
+  user_full_name?: string | null;
+  user_email?: string | null;
+  user_phone?: string | null;
+  user_role?: string | null;
+  guest_session_id?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export function getStoredToken(): string | null {
@@ -272,7 +297,12 @@ export const adminCreateUser = (payload: {
 
 export const adminUpdateUser = (
   id: string,
-  payload: Partial<Pick<AuthUser, 'full_name' | 'role' | 'company_name' | 'plan' | 'is_active'>>
+  payload: Partial<
+    Pick<
+      AuthUser,
+      'full_name' | 'email' | 'username' | 'phone_number' | 'address' | 'company_name' | 'bio' | 'role' | 'plan' | 'is_active'
+    >
+  > & { new_password?: string }
 ) => apiFetch<AuthUser>(`/api/v1/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
 
 export const adminListLogs = (stage = 'all', status = 'all') => {
@@ -299,6 +329,23 @@ export const adminUpdatePricingMaterial = (id: string, payload: Partial<PricingM
 
 export const adminDeletePricingMaterial = (id: string) =>
   apiFetch<{ ok: boolean }>(`/api/v1/admin/pricing/${id}`, { method: 'DELETE' });
+
+export const adminListDesigns = (q = '', status = 'all', visibility = 'all') => {
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (status && status !== 'all') params.set('status', status);
+  if (visibility && visibility !== 'all') params.set('visibility', visibility);
+  const qs = params.toString();
+  return apiFetch<AdminDesignItem[]>(`/api/v1/admin/designs${qs ? `?${qs}` : ''}`);
+};
+
+export const adminUpdateDesign = (
+  id: string,
+  payload: { name?: string; status?: string; is_public?: boolean }
+) => apiFetch<{ ok: boolean }>(`/api/v1/admin/designs/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+
+export const adminDeleteDesign = (id: string) =>
+  apiFetch<{ ok: boolean }>(`/api/v1/admin/designs/${id}`, { method: 'DELETE' });
 
 export async function adminUploadImage(
   file: File,

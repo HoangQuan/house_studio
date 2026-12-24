@@ -20,6 +20,8 @@ from app.schemas.admin import (
     AdminAICallLogDetailOut,
     AdminCatalogOut,
     AdminCatalogUpsertRequest,
+    AdminDesignOut,
+    AdminDesignUpdateRequest,
     AdminPricingMaterialUpsertRequest,
     AdminStatsOut,
     AdminTemplateOut,
@@ -159,6 +161,7 @@ def admin_delete_template(
     return {"ok": True}
 
 
+
 # ==================== CATALOG ASSETS MANAGEMENT ====================
 @router.get("/catalog", response_model=List[AdminCatalogOut])
 def admin_list_catalog(
@@ -221,6 +224,7 @@ def admin_delete_catalog_asset(
     db.delete(row)
     db.commit()
     return {"ok": True}
+
 
 
 # ==================== USERS MANAGEMENT ====================
@@ -292,18 +296,38 @@ def admin_update_user(
             raise HTTPException(status_code=403, detail="Chỉ Super ADMIN mới được cấp quyền ADMIN.")
         user.role = role
 
-    if payload.full_name is not None:
+    if payload.full_name is not None and payload.full_name.strip():
         user.full_name = payload.full_name.strip()
+    if payload.email is not None and payload.email.strip():
+        new_email = payload.email.strip().lower()
+        if new_email != user.email:
+            if db.query(User).filter(User.email == new_email, User.id != user.id).first():
+                raise HTTPException(status_code=400, detail="Email mới đã được tài khoản khác sử dụng.")
+            user.email = new_email
+    if payload.username is not None:
+        new_un = payload.username.strip() or None
+        if new_un and new_un != user.username:
+            if db.query(User).filter(User.username == new_un, User.id != user.id).first():
+                raise HTTPException(status_code=400, detail="Tên đăng nhập đã tồn tại.")
+        user.username = new_un
     if payload.phone_number is not None:
-        user.phone_number = payload.phone_number
+        user.phone_number = payload.phone_number.strip() or None
+    if payload.address is not None:
+        user.address = payload.address.strip() or None
     if payload.company_name is not None:
-        user.company_name = payload.company_name
+        user.company_name = payload.company_name.strip() or None
+    if payload.bio is not None:
+        user.bio = payload.bio.strip() or None
     if payload.plan is not None:
         user.plan = payload.plan
     if payload.is_active is not None:
+        if user.id == admin.id and not payload.is_active:
+            raise HTTPException(status_code=400, detail="Không thể tự khóa chính tài khoản quản trị đang đăng nhập.")
         user.is_active = payload.is_active
-    if payload.new_password:
-        user.password_hash = get_password_hash(payload.new_password)
+    if payload.new_password and payload.new_password.strip():
+        if len(payload.new_password.strip()) < 6:
+            raise HTTPException(status_code=400, detail="Mật khẩu mới cần ít nhất 6 ký tự.")
+        user.password_hash = get_password_hash(payload.new_password.strip())
 
     user.updated_at = datetime.datetime.utcnow()
     db.commit()
@@ -328,7 +352,54 @@ def admin_list_ai_logs(
         query = query.filter(AICallLog.provider == provider)
     if status_filter and status_filter != "all":
         query = query.filter(AICallLog.status == status_filter)
-    return query.order_by(AICallLog.created_at.desc()).limit(limit).all()
+    rows = query.order_by(AICallLog.created_at.desc()).limit(limit).all()
+
+    # Batch-resolve user info (direct user_id or via linked design owner)
+    user_uuids = set()
+    design_uuids = set()
+    for r in rows:
+        if r.user_id:
+            try:
+                user_uuids.add(UUID(str(r.user_id)))
+            except Exception:
+                pass
+        elif r.design_id:
+            design_uuids.add(r.design_id)
+
+    design_owner_map: dict[UUID, tuple[Optional[str], Optional[str]]] = {}
+    if design_uuids:
+        for d in db.query(HouseDesign).filter(HouseDesign.id.in_(list(design_uuids))).all():
+            design_owner_map[d.id] = (d.user_id, d.author_name)
+            if d.user_id:
+                try:
+                    user_uuids.add(UUID(str(d.user_id)))
+                except Exception:
+                    pass
+
+    users_map: dict[str, User] = {}
+    if user_uuids:
+        for u in db.query(User).filter(User.id.in_(list(user_uuids))).all():
+            users_map[str(u.id)] = u
+
+    enriched: List[AdminAICallLogDetailOut] = []
+    for r in rows:
+        item = AdminAICallLogDetailOut.model_validate(r)
+        uid_str = str(r.user_id) if r.user_id else None
+        fallback_author = None
+        if not uid_str and r.design_id and r.design_id in design_owner_map:
+            uid_str, fallback_author = design_owner_map[r.design_id]
+        u = users_map.get(uid_str) if uid_str else None
+        if u:
+            item.user_id = str(u.id)
+            item.user_full_name = u.full_name
+            item.user_email = u.email
+            item.user_phone = u.phone_number
+            item.user_role = u.role
+        elif fallback_author:
+            item.user_full_name = fallback_author
+        enriched.append(item)
+
+    return enriched
 
 
 # ==================== PRICING & MATERIALS MANAGEMENT ====================
@@ -393,6 +464,114 @@ def admin_delete_pricing_material(
     row = db.query(PricingMaterial).filter(PricingMaterial.id == item_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Không tìm thấy hạng mục đơn giá.")
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
+
+
+# ==================== DESIGNS MANAGEMENT (USER & GUEST DESIGNS) ====================
+@router.get("/designs", response_model=List[AdminDesignOut])
+def admin_list_designs(
+    q: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    visibility: Optional[str] = Query(default=None),
+    limit: int = Query(default=120, ge=1, le=500),
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    query = db.query(HouseDesign)
+    if status_filter and status_filter != "all":
+        query = query.filter(HouseDesign.status == status_filter)
+    if visibility == "public":
+        query = query.filter(HouseDesign.is_public.is_(True))
+    elif visibility == "private":
+        query = query.filter(HouseDesign.is_public.is_(False))
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                HouseDesign.name.ilike(like),
+                HouseDesign.author_name.ilike(like),
+                HouseDesign.template_slug.ilike(like),
+                HouseDesign.guest_session_id.ilike(like),
+            )
+        )
+
+    rows = query.order_by(HouseDesign.updated_at.desc()).limit(limit).all()
+
+    user_uuids = set()
+    for d in rows:
+        if d.user_id:
+            try:
+                user_uuids.add(UUID(str(d.user_id)))
+            except Exception:
+                pass
+
+    users_map: dict[str, User] = {}
+    if user_uuids:
+        for u in db.query(User).filter(User.id.in_(list(user_uuids))).all():
+            users_map[str(u.id)] = u
+
+    out: List[AdminDesignOut] = []
+    for d in rows:
+        cfg = d.config_json or {}
+        specs = f"{cfg.get('landWidth', 5)}×{cfg.get('landDepth', 15)}m • {cfg.get('floors', 2)} tầng • {cfg.get('bedrooms', 3)} PN"
+        u = users_map.get(str(d.user_id)) if d.user_id else None
+        out.append(
+            AdminDesignOut(
+                id=d.id,
+                name=d.name,
+                status=d.status,
+                is_public=bool(d.is_public),
+                current_version=d.current_version or 1,
+                template_slug=d.template_slug,
+                specs_label=specs,
+                thumbnail_url=d.thumbnail_url or d.composite_image_url,
+                view_count=d.view_count or 0,
+                like_count=d.like_count or 0,
+                user_id=str(d.user_id) if d.user_id else None,
+                user_full_name=(u.full_name if u else d.author_name),
+                user_email=(u.email if u else None),
+                user_phone=(u.phone_number if u else None),
+                user_role=(u.role if u else None),
+                guest_session_id=d.guest_session_id,
+                created_at=d.created_at,
+                updated_at=d.updated_at,
+            )
+        )
+    return out
+
+
+@router.patch("/designs/{design_id}")
+def admin_update_design(
+    design_id: UUID,
+    payload: AdminDesignUpdateRequest,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.query(HouseDesign).filter(HouseDesign.id == design_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết kế.")
+    if payload.name is not None and payload.name.strip():
+        row.name = payload.name.strip()
+    if payload.status is not None and payload.status in {"draft", "saved", "published"}:
+        row.status = payload.status
+    if payload.is_public is not None:
+        row.is_public = payload.is_public
+    row.updated_at = datetime.datetime.utcnow()
+    db.commit()
+    return {"ok": True, "id": str(row.id), "is_public": bool(row.is_public), "status": row.status}
+
+
+@router.delete("/designs/{design_id}")
+def admin_delete_design(
+    design_id: UUID,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.query(HouseDesign).filter(HouseDesign.id == design_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết kế.")
     db.delete(row)
     db.commit()
     return {"ok": True}

@@ -9,7 +9,12 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  ExternalLink,
+  FolderKanban,
+  Globe,
+  Heart,
   Loader2,
+  Lock,
   LogOut,
   Plus,
   RefreshCw,
@@ -29,10 +34,13 @@ import {
   adminCreateTemplate,
   adminCreateUser,
   adminDeleteCatalogAsset,
+  adminDeleteDesign,
   adminDeletePricingMaterial,
   adminDeleteTemplate,
+  AdminDesignItem,
   adminGetStats,
   adminListCatalog,
+  adminListDesigns,
   adminListLogs,
   adminListPricingMaterials,
   adminListTemplates,
@@ -40,6 +48,7 @@ import {
   AdminStats,
   AdminTemplateItem,
   adminUpdateCatalogAsset,
+  adminUpdateDesign,
   adminUpdatePricingMaterial,
   adminUpdateTemplate,
   adminUpdateUser,
@@ -56,7 +65,7 @@ interface AdminPageProps {
   onLogout: () => void;
 }
 
-type AdminTab = 'templates' | 'catalog' | 'pricing' | 'users' | 'logs';
+type AdminTab = 'templates' | 'catalog' | 'pricing' | 'designs' | 'users' | 'logs';
 
 export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, onOpenLogin, onLogout }) => {
   const [tab, setTab] = useState<AdminTab>('templates');
@@ -64,6 +73,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
   const [templates, setTemplates] = useState<AdminTemplateItem[]>([]);
   const [catalog, setCatalog] = useState<AdminCatalogItem[]>([]);
   const [pricingItems, setPricingItems] = useState<PricingMaterialItem[]>([]);
+  const [designs, setDesigns] = useState<AdminDesignItem[]>([]);
+  const [designStatusFilter, setDesignStatusFilter] = useState('all');
+  const [designVisFilter, setDesignVisFilter] = useState('all');
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [logs, setLogs] = useState<AdminAILogItem[]>([]);
 
@@ -81,6 +93,21 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
   const [editingPrice, setEditingPrice] = useState<Partial<PricingMaterialItem> | null>(null);
   const [uploadingImageFor, setUploadingImageFor] = useState<'template' | 'catalog' | null>(null);
   const [showNewUserModal, setShowNewUserModal] = useState(false);
+  const [editingUser, setEditingUser] = useState<{
+    id: string;
+    full_name: string;
+    email: string;
+    phone_number: string;
+    address: string;
+    company_name: string;
+    bio: string;
+    role: UserRole;
+    plan: string;
+    is_active: boolean;
+    new_password: string;
+  } | null>(null);
+  const [savingUserEdit, setSavingUserEdit] = useState(false);
+  const [userEditError, setUserEditError] = useState<string | null>(null);
   const [newUserForm, setNewUserForm] = useState({
     full_name: '',
     email: '',
@@ -106,6 +133,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
         setCatalog(await adminListCatalog(assetTypeFilter, searchQ));
       } else if (tab === 'pricing') {
         setPricingItems(await adminListPricingMaterials(pricingCategoryFilter, searchQ));
+      } else if (tab === 'designs') {
+        setDesigns(await adminListDesigns(searchQ, designStatusFilter, designVisFilter));
       } else if (tab === 'users') {
         setUsers(await adminListUsers(roleFilter, searchQ));
       } else if (tab === 'logs') {
@@ -116,7 +145,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
     } finally {
       setLoading(false);
     }
-  }, [isAuthorized, tab, searchQ, assetTypeFilter, pricingCategoryFilter, roleFilter, logStageFilter]);
+  }, [isAuthorized, tab, searchQ, assetTypeFilter, pricingCategoryFilter, designStatusFilter, designVisFilter, roleFilter, logStageFilter]);
 
   useEffect(() => {
     loadData();
@@ -267,25 +296,40 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* KPI Stats Cards */}
+        {/* KPI Stats Cards (clickable to jump straight to that tab!) */}
         {stats && (
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-            {[
-              { label: 'Người dùng', value: stats.total_users, sub: 'Admin / Company / User' },
-              { label: 'Mẫu nhà', value: stats.total_templates, sub: 'Đang lưu trong DB' },
-              { label: 'Vật phẩm & Vật liệu', value: stats.total_catalog_assets, sub: 'Đồ 3D, Cầu thang, Tranh' },
-              { label: 'Thiết kế đã lưu', value: stats.total_designs, sub: 'Gồm cả bản nháp' },
-              {
-                label: 'Lượt gọi AI',
-                value: stats.total_ai_calls,
-                sub: `${stats.failed_ai_calls} lỗi · ${(stats.total_input_tokens + stats.total_output_tokens).toLocaleString()} tok`,
-              },
-            ].map((card) => (
-              <div key={card.label} className="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs">
+            {(
+              [
+                { label: 'Người dùng', value: stats.total_users, sub: 'Admin / Company / User', targetTab: 'users' as AdminTab },
+                { label: 'Mẫu nhà', value: stats.total_templates, sub: 'Đang lưu trong DB', targetTab: 'templates' as AdminTab },
+                { label: 'Vật phẩm & Vật liệu', value: stats.total_catalog_assets, sub: 'Đồ 3D, Cầu thang, Tranh', targetTab: 'catalog' as AdminTab },
+                { label: 'Thiết kế đã lưu', value: stats.total_designs, sub: 'Gồm cả bản nháp · Bấm xem', targetTab: 'designs' as AdminTab },
+                {
+                  label: 'Lượt gọi AI',
+                  value: stats.total_ai_calls,
+                  sub: `${stats.failed_ai_calls} lỗi · ${(stats.total_input_tokens + stats.total_output_tokens).toLocaleString()} tok`,
+                  targetTab: 'logs' as AdminTab,
+                },
+              ]
+            ).map((card) => (
+              <button
+                key={card.label}
+                type="button"
+                onClick={() => {
+                  setTab(card.targetTab);
+                  setSearchQ('');
+                }}
+                className={`text-left bg-white rounded-2xl border p-4 shadow-xs transition-all cursor-pointer ${
+                  tab === card.targetTab
+                    ? 'border-amber-400 ring-2 ring-amber-200/70'
+                    : 'border-stone-200 hover:border-stone-400'
+                }`}
+              >
                 <div className="text-[11px] font-semibold text-stone-500">{card.label}</div>
                 <div className="text-2xl font-extrabold text-stone-900 mt-0.5">{card.value}</div>
                 <div className="text-[10px] text-stone-400 mt-0.5">{card.sub}</div>
-              </div>
+              </button>
             ))}
           </div>
         )}
@@ -298,6 +342,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                 ['templates', Building2, 'Mẫu nhà'],
                 ['catalog', Box, 'Vật phẩm & Vật liệu'],
                 ['pricing', Calculator, 'Đơn giá & Dự toán'],
+                ['designs', FolderKanban, `Thiết kế (${stats?.total_designs ?? designs.length})`],
                 ['users', Users, 'Người dùng'],
                 ['logs', Activity, 'Lịch sử AI Logs'],
               ] as const
@@ -361,6 +406,30 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                 <option value="finishing">Hoàn thiện (Sàn/Trần)</option>
                 <option value="addon">Hạng mục thêm (Thang máy/Pin/Hồ bơi)</option>
               </select>
+            )}
+
+            {tab === 'designs' && (
+              <>
+                <select
+                  value={designStatusFilter}
+                  onChange={(e) => setDesignStatusFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+                >
+                  <option value="all">Tất cả trạng thái</option>
+                  <option value="saved">Đã lưu (saved)</option>
+                  <option value="draft">Bản nháp (draft)</option>
+                  <option value="published">Công bố (published)</option>
+                </select>
+                <select
+                  value={designVisFilter}
+                  onChange={(e) => setDesignVisFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+                >
+                  <option value="all">Tất cả hiển thị</option>
+                  <option value="public">Công khai</option>
+                  <option value="private">Riêng tư</option>
+                </select>
+              </>
             )}
 
             {tab === 'users' && (
@@ -470,6 +539,30 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
               >
                 <Plus className="w-3.5 h-3.5" /> Thêm đơn giá
               </button>
+            )}
+
+            {tab === 'designs' && (
+              <>
+                <select
+                  value={designStatusFilter}
+                  onChange={(e) => setDesignStatusFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+                >
+                  <option value="all">Tất cả trạng thái</option>
+                  <option value="saved">Đã lưu (saved)</option>
+                  <option value="draft">Bản nháp (draft)</option>
+                  <option value="published">Công bố (published)</option>
+                </select>
+                <select
+                  value={designVisFilter}
+                  onChange={(e) => setDesignVisFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl border border-stone-200 text-xs bg-white"
+                >
+                  <option value="all">Tất cả hiển thị</option>
+                  <option value="public">Công khai</option>
+                  <option value="private">Riêng tư</option>
+                </select>
+              </>
             )}
 
             {tab === 'users' && (
@@ -654,6 +747,153 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
           </div>
         )}
 
+        {/* ==================== TAB: SAVED DESIGNS (USER & GUEST) ==================== */}
+        {tab === 'designs' && (
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-stone-50 border-b border-stone-200 text-stone-500 uppercase text-[10px]">
+                <tr>
+                  <th className="p-3">Thiết kế</th>
+                  <th className="p-3">Người tạo</th>
+                  <th className="p-3">Trạng thái</th>
+                  <th className="p-3">Hiển thị</th>
+                  <th className="p-3">Tương tác</th>
+                  <th className="p-3">Cập nhật</th>
+                  <th className="p-3 text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {designs.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center text-stone-400">
+                      Chưa có thiết kế nào khớp bộ lọc.
+                    </td>
+                  </tr>
+                ) : (
+                  designs.map((d) => (
+                    <tr key={d.id} className="hover:bg-stone-50/70">
+                      <td className="p-3">
+                        <div className="flex items-center gap-2.5">
+                          {d.thumbnail_url ? (
+                            <img
+                              src={d.thumbnail_url}
+                              alt={d.name}
+                              className="w-12 h-9 rounded-lg object-cover border border-stone-200 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-9 rounded-lg bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-400 shrink-0">
+                              <Building2 className="w-4 h-4" />
+                            </div>
+                          )}
+                          <div>
+                            <div className="font-bold text-stone-900 flex items-center gap-1.5">
+                              <span className="max-w-[220px] truncate">{d.name}</span>
+                              <span className="px-1.5 py-0.2 rounded bg-stone-100 text-stone-500 text-[10px] font-mono">
+                                v{d.current_version}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-amber-800 font-medium">{d.specs_label}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        {d.user_email || d.user_full_name ? (
+                          <div>
+                            <div className="font-bold text-stone-900 flex items-center gap-1.5">
+                              <span>{d.user_full_name || 'Thành viên'}</span>
+                              {d.user_role && (
+                                <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[9px] font-bold">
+                                  {d.user_role}
+                                </span>
+                              )}
+                            </div>
+                            {d.user_email && <div className="text-[11px] text-stone-500">{d.user_email}</div>}
+                            {d.user_phone && <div className="text-[10px] text-stone-400">{d.user_phone}</div>}
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="text-stone-500 font-medium">Khách (chưa đăng nhập)</div>
+                            {d.guest_session_id && (
+                              <div className="text-[10px] font-mono text-stone-400">
+                                {d.guest_session_id.slice(0, 14)}…
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            d.status === 'saved' || d.status === 'published'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-stone-100 text-stone-600'
+                          }`}
+                        >
+                          {d.status === 'draft' ? 'Bản nháp' : d.status === 'saved' ? 'Đã lưu' : d.status}
+                        </span>
+                      </td>
+                      <td className="p-3">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await adminUpdateDesign(d.id, { is_public: !d.is_public });
+                            loadData();
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold cursor-pointer ${
+                            d.is_public
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-stone-100 text-stone-600 border border-stone-200'
+                          }`}
+                        >
+                          {d.is_public ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                          {d.is_public ? 'Công khai' : 'Riêng tư'}
+                        </button>
+                      </td>
+                      <td className="p-3 whitespace-nowrap">
+                        <div className="flex items-center gap-2.5 text-[11px] text-stone-600">
+                          <span className="inline-flex items-center gap-1">
+                            <Eye className="w-3.5 h-3.5 text-stone-400" /> {d.view_count}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-rose-600 font-semibold">
+                            <Heart className="w-3.5 h-3.5 fill-rose-500" /> {d.like_count}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="p-3 text-stone-500 whitespace-nowrap">
+                        {new Date(d.updated_at).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="p-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <a
+                            href={`/design/${d.id}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-semibold whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3 h-3" /> Xem 3D
+                          </a>
+                          <button
+                            type="button"
+                            title="Xóa thiết kế này"
+                            onClick={async () => {
+                              if (!window.confirm(`Xóa thiết kế "${d.name}"? Hành động này không thể hoàn tác.`)) return;
+                              await adminDeleteDesign(d.id);
+                              loadData();
+                            }}
+                            className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         {/* ==================== TAB 3: USERS ==================== */}
         {tab === 'users' && (
           <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
@@ -662,16 +902,27 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                 <tr>
                   <th className="p-3">Người dùng</th>
                   <th className="p-3">Vai trò (Role)</th>
+                  <th className="p-3">Liên hệ / Địa chỉ</th>
                   <th className="p-3">Công ty / Gói</th>
                   <th className="p-3">Trạng thái</th>
                   <th className="p-3">Ngày tạo</th>
+                  <th className="p-3 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-stone-50/70">
+                {users.map((u) => {
+                  const isSelf = u.id === currentUser.id;
+                  return (
+                  <tr key={u.id} className={`hover:bg-stone-50/70 ${isSelf ? 'bg-amber-50/40' : ''}`}>
                     <td className="p-3">
-                      <div className="font-bold text-stone-900">{u.full_name}</div>
+                      <div className="font-bold text-stone-900 flex items-center gap-1.5">
+                        <span>{u.full_name}</span>
+                        {isSelf && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-200/80 text-amber-950 text-[10px] font-bold">
+                            Bạn
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-stone-500">{u.email}</div>
                     </td>
                     <td className="p-3">
@@ -689,6 +940,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                         <option value="USER">USER</option>
                       </select>
                     </td>
+                    <td className="p-3 text-stone-600">
+                      <div>{u.phone_number || '—'}</div>
+                      <div className="text-[10px] text-stone-400 max-w-[180px] truncate">{u.address || ''}</div>
+                    </td>
                     <td className="p-3">
                       <div className="text-stone-700">{u.company_name || '—'}</div>
                       <span className="text-[10px] uppercase font-bold text-amber-700">{u.plan}</span>
@@ -696,20 +951,47 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                     <td className="p-3">
                       <button
                         type="button"
+                        disabled={isSelf}
                         onClick={async () => {
                           await adminUpdateUser(u.id, { is_active: !u.is_active });
                           loadData();
                         }}
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold cursor-pointer ${
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold cursor-pointer disabled:opacity-60 ${
                           u.is_active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
                         }`}
                       >
                         {u.is_active ? 'Hoạt động' : 'Đã khóa'}
                       </button>
                     </td>
-                    <td className="p-3 text-stone-500">{new Date(u.created_at).toLocaleString('vi-VN')}</td>
+                    <td className="p-3 text-stone-500 whitespace-nowrap">{new Date(u.created_at).toLocaleString('vi-VN')}</td>
+                    <td className="p-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUserEditError(null);
+                          setEditingUser({
+                            id: u.id,
+                            full_name: u.full_name || '',
+                            email: u.email || '',
+                            phone_number: u.phone_number || '',
+                            address: u.address || '',
+                            company_name: u.company_name || '',
+                            bio: u.bio || '',
+                            role: u.role,
+                            plan: u.plan || 'free',
+                            is_active: u.is_active,
+                            new_password: '',
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        Sửa / Đổi MK
+                      </button>
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -807,6 +1089,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
               <thead className="bg-stone-50 border-b border-stone-200 text-stone-500 uppercase text-[10px]">
                 <tr>
                   <th className="p-3">Thời gian</th>
+                  <th className="p-3">Người dùng</th>
                   <th className="p-3">Bước / Provider</th>
                   <th className="p-3">Model / Node</th>
                   <th className="p-3">Tokens &amp; Tốc độ</th>
@@ -817,7 +1100,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
               <tbody className="divide-y divide-stone-100">
                 {logs.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="p-8 text-center text-stone-400">
+                    <td colSpan={7} className="p-8 text-center text-stone-400">
                       Chưa có lịch sử gọi AI nào được ghi nhận.
                     </td>
                   </tr>
@@ -826,6 +1109,30 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
                     <tr key={log.id} className="hover:bg-stone-50/70">
                       <td className="p-3 text-stone-500 whitespace-nowrap">
                         {new Date(log.created_at).toLocaleString('vi-VN')}
+                      </td>
+                      <td className="p-3">
+                        {log.user_full_name || log.user_email ? (
+                          <div>
+                            <div className="font-bold text-stone-900 flex items-center gap-1.5">
+                              <span>{log.user_full_name || 'Thành viên'}</span>
+                              {log.user_role && (
+                                <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[9px] font-bold">
+                                  {log.user_role}
+                                </span>
+                              )}
+                            </div>
+                            {log.user_email && <div className="text-[11px] text-stone-500">{log.user_email}</div>}
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="text-stone-500 font-medium">Khách (chưa đăng nhập)</div>
+                            {log.guest_session_id && (
+                              <div className="text-[10px] font-mono text-stone-400">
+                                {log.guest_session_id.slice(0, 14)}…
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="p-3">
                         <span className="font-bold text-stone-900">{log.stage}</span>
@@ -1302,6 +1609,161 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
         </div>
       )}
 
+      {/* ==================== MODAL EDIT USER & CHANGE PASSWORD ==================== */}
+      {editingUser && (
+        <div className="fixed inset-0 z-50 bg-stone-950/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSavingUserEdit(true);
+              setUserEditError(null);
+              try {
+                await adminUpdateUser(editingUser.id, {
+                  full_name: editingUser.full_name.trim(),
+                  email: editingUser.email.trim(),
+                  phone_number: editingUser.phone_number.trim(),
+                  address: editingUser.address.trim(),
+                  company_name: editingUser.company_name.trim(),
+                  bio: editingUser.bio.trim(),
+                  role: editingUser.role,
+                  plan: editingUser.plan,
+                  is_active: editingUser.is_active,
+                  ...(editingUser.new_password.trim() ? { new_password: editingUser.new_password.trim() } : {}),
+                });
+                setEditingUser(null);
+                loadData();
+              } catch (err) {
+                setUserEditError(err instanceof Error ? err.message : 'Cập nhật người dùng thất bại.');
+              } finally {
+                setSavingUserEdit(false);
+              }
+            }}
+            className="bg-white rounded-2xl w-full max-w-lg p-5 space-y-3 text-xs shadow-2xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-stone-100">
+              <h3 className="font-bold text-sm text-stone-900">
+                Chỉnh sửa người dùng {editingUser.id === currentUser.id ? '(Tài khoản của bạn)' : ''}
+              </h3>
+              <button type="button" onClick={() => setEditingUser(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {userEditError && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-medium">
+                ⚠️ {userEditError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label className="space-y-1">
+                <span className="font-semibold text-stone-600">Họ và tên</span>
+                <input
+                  required
+                  value={editingUser.full_name}
+                  onChange={(e) => setEditingUser({ ...editingUser, full_name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-stone-600">Email</span>
+                <input
+                  required
+                  type="email"
+                  value={editingUser.email}
+                  onChange={(e) => setEditingUser({ ...editingUser, email: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label className="space-y-1">
+                <span className="font-semibold text-stone-600">Số điện thoại</span>
+                <input
+                  value={editingUser.phone_number}
+                  onChange={(e) => setEditingUser({ ...editingUser, phone_number: e.target.value })}
+                  placeholder="VD: 0912 345 678"
+                  className="w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-stone-600">Công ty / Đơn vị</span>
+                <input
+                  value={editingUser.company_name}
+                  onChange={(e) => setEditingUser({ ...editingUser, company_name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-200"
+                />
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <span className="font-semibold text-stone-600">Địa chỉ</span>
+              <input
+                value={editingUser.address}
+                onChange={(e) => setEditingUser({ ...editingUser, address: e.target.value })}
+                placeholder="VD: Hà Nội"
+                className="w-full px-3 py-2 rounded-xl border border-stone-200"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="space-y-1">
+                <span className="font-semibold text-stone-600">Vai trò (Role)</span>
+                <select
+                  value={editingUser.role}
+                  disabled={currentUser.role !== 'ADMIN'}
+                  onChange={(e) => setEditingUser({ ...editingUser, role: e.target.value as UserRole })}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white font-semibold"
+                >
+                  <option value="USER">USER</option>
+                  <option value="COMPANY_ADMIN">COMPANY_ADMIN</option>
+                  {currentUser.role === 'ADMIN' && <option value="ADMIN">ADMIN</option>}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-semibold text-stone-600">Gói tài khoản</span>
+                <select
+                  value={editingUser.plan}
+                  onChange={(e) => setEditingUser({ ...editingUser, plan: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-200 bg-white font-semibold"
+                >
+                  <option value="free">Free</option>
+                  <option value="pro">Pro</option>
+                </select>
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <span className="font-semibold text-stone-600">Giới thiệu ngắn</span>
+              <textarea
+                rows={2}
+                value={editingUser.bio}
+                onChange={(e) => setEditingUser({ ...editingUser, bio: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-stone-200"
+              />
+            </label>
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-1">
+              <label className="block font-bold text-amber-950">Đặt lại mật khẩu mới (để trống nếu không đổi)</label>
+              <input
+                type="password"
+                minLength={6}
+                placeholder="Nhập mật khẩu mới (>= 6 ký tự)..."
+                value={editingUser.new_password}
+                onChange={(e) => setEditingUser({ ...editingUser, new_password: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-stone-100">
+              <button type="button" onClick={() => setEditingUser(null)} className="px-4 py-2 rounded-xl bg-stone-100 cursor-pointer">
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingUserEdit}
+                className="px-5 py-2 rounded-xl bg-stone-900 text-white font-bold cursor-pointer disabled:opacity-60"
+              >
+                {savingUserEdit ? 'Đang lưu...' : 'Lưu thay đổi'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* ==================== MODAL VIEW AI LOG DETAIL ==================== */}
       {selectedLog && (
         <div className="fixed inset-0 z-50 bg-stone-950/60 flex items-center justify-center p-4">
@@ -1320,6 +1782,27 @@ export const AdminPage: React.FC<AdminPageProps> = ({ currentUser, onBackHome, o
               </button>
             </div>
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-stone-50 border border-stone-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold text-stone-800">Người dùng: </span>
+                  {selectedLog.user_full_name || selectedLog.user_email ? (
+                    <span className="text-stone-900 font-semibold">
+                      {selectedLog.user_full_name || 'Thành viên'}
+                      {selectedLog.user_email ? ` (${selectedLog.user_email})` : ''}
+                      {selectedLog.user_phone ? ` · ${selectedLog.user_phone}` : ''}
+                    </span>
+                  ) : (
+                    <span className="text-stone-500">
+                      Khách chưa đăng nhập {selectedLog.guest_session_id ? `(${selectedLog.guest_session_id})` : ''}
+                    </span>
+                  )}
+                </div>
+                {selectedLog.user_role && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
+                    {selectedLog.user_role}
+                  </span>
+                )}
+              </div>
               {selectedLog.error_detail && (
                 <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-mono whitespace-pre-wrap">
                   {selectedLog.error_detail}

@@ -72,9 +72,13 @@ class AdminUserCreateRequest(BaseModel):
 
 class AdminUserUpdateRequest(BaseModel):
     full_name: Optional[str] = None
+    email: Optional[str] = None
+    username: Optional[str] = None
     role: Optional[str] = None
     phone_number: Optional[str] = None
+    address: Optional[str] = None
     company_name: Optional[str] = None
+    bio: Optional[str] = None
     plan: Optional[str] = None
     is_active: Optional[bool] = None
     new_password: Optional[str] = None
@@ -155,6 +159,10 @@ class AdminCatalogOut(BaseModel):
 class AdminAICallLogDetailOut(BaseModel):
     id: UUID
     user_id: Optional[str] = None
+    user_full_name: Optional[str] = None
+    user_email: Optional[str] = None
+    user_phone: Optional[str] = None
+    user_role: Optional[str] = None
     guest_session_id: Optional[str] = None
     design_id: Optional[UUID] = None
     stage: str
@@ -201,6 +209,33 @@ class AdminPricingMaterialUpsertRequest(BaseModel):
     description: str = ""
     sort_order: int = 0
     is_active: bool = True
+
+
+class AdminDesignOut(BaseModel):
+    id: UUID
+    name: str
+    status: str
+    is_public: bool
+    current_version: int
+    template_slug: Optional[str] = None
+    specs_label: str = ""
+    thumbnail_url: Optional[str] = None
+    view_count: int = 0
+    like_count: int = 0
+    user_id: Optional[str] = None
+    user_full_name: Optional[str] = None
+    user_email: Optional[str] = None
+    user_phone: Optional[str] = None
+    user_role: Optional[str] = None
+    guest_session_id: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminDesignUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    status: Optional[str] = None
+    is_public: Optional[bool] = None
 
 
 class AdminStatsOut(BaseModel):
