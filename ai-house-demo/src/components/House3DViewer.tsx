@@ -52,6 +52,11 @@ import {
 } from '../types/house';
 import { createFloorTileTexture, createTVScreenTexture, createWallpaperTexture } from '../utils/interiorTextures';
 import { computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
+import {
+  fetchPublicCatalogAssets,
+  fetchPublicCatalogThumbs,
+  PublicCatalogAssetRow,
+} from '../services/backendApi';
 
 interface CatalogMeta {
   kind: CatalogItemKind;
@@ -289,7 +294,28 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const [selectedWindowId, setSelectedWindowId] = useState<string | null>(null);
     const [selectedCatalogItemId, setSelectedCatalogItemId] = useState<string | null>(null);
     const [showCatalogDrawer, setShowCatalogDrawer] = useState(false);
+    const [liveCatalogAssets, setLiveCatalogAssets] = useState<PublicCatalogAssetRow[]>([]);
+    const [liveCatalogThumbs, setLiveCatalogThumbs] = useState<Record<string, string>>({});
     const [showCutawayFrontWall, setShowCutawayFrontWall] = useState(true);
+
+    useEffect(() => {
+      let active = true;
+      Promise.all([fetchPublicCatalogAssets(true), fetchPublicCatalogThumbs(true)]).then(([assets, map]) => {
+        if (!active) return;
+        if (assets.length > 0) setLiveCatalogAssets(assets);
+        if (Object.keys(map).length > 0) setLiveCatalogThumbs(map);
+      });
+      return () => {
+        active = false;
+      };
+    }, []);
+
+    const resolveCatalogThumb = (keys: string[], fallback: string) => {
+      for (const k of keys) {
+        if (liveCatalogThumbs[k]) return liveCatalogThumbs[k];
+      }
+      return fallback;
+    };
     const [catalogTab, setCatalogTab] = useState<'furniture' | 'materials'>('furniture');
     const [catalogCategory, setCatalogCategory] = useState<'all' | 'bathroom' | 'bedroom' | 'door' | 'living'>('all');
     const [catalogSearch, setCatalogSearch] = useState('');
@@ -8544,8 +8570,43 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       {cameraViewMode === 'inside' ? activeRoomObj?.floor || 1 : cutawayFloor}:
                     </p>
                     {(() => {
+                      // Merge static CATALOG_ITEMS with ALL active DB furniture items (so DB edits & new Admin items appear!)
+                      const mergedCatalog = CATALOG_ITEMS.map((it) => {
+                        const dbMatch = liveCatalogAssets.find(
+                          (a) => a.asset_type === 'furniture' && (a.kind === it.kind || a.slug === `item-${it.kind}`)
+                        );
+                        return dbMatch
+                          ? {
+                              ...it,
+                              label: dbMatch.name || it.label,
+                              desc: dbMatch.description || it.desc,
+                              emoji: dbMatch.icon || it.emoji,
+                              thumb: dbMatch.thumbnail_url || undefined,
+                            }
+                          : { ...it, thumb: undefined as string | undefined };
+                      });
+                      const existingKinds = new Set<string>(mergedCatalog.map((m) => m.kind));
+                      for (const a of liveCatalogAssets) {
+                        if (a.asset_type === 'furniture' && a.kind && !existingKinds.has(a.kind)) {
+                          existingKinds.add(a.kind);
+                          mergedCatalog.push({
+                            kind: a.kind as CatalogItemKind,
+                            category: (a.category === 'structure' || a.category === 'door'
+                              ? 'door'
+                              : ['living', 'bedroom', 'bathroom'].includes(a.category)
+                              ? a.category
+                              : 'living') as 'living' | 'bedroom' | 'bathroom' | 'door',
+                            label: a.name,
+                            emoji: a.icon || '📦',
+                            defaultColor: a.default_color || '#CBD5E1',
+                            desc: a.description || '',
+                            thumb: a.thumbnail_url || undefined,
+                          });
+                        }
+                      }
+
                       const q = normalizeVi(catalogSearch.trim());
-                      const visibleItems = CATALOG_ITEMS.filter((it) => {
+                      const visibleItems = mergedCatalog.filter((it) => {
                         if (q) {
                           return normalizeVi(`${it.label} ${it.desc} ${it.kind}`).includes(q);
                         }
@@ -8561,10 +8622,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       return (
                         <div className="grid grid-cols-2 gap-1.5">
                           {visibleItems.map((item) => {
-                            const previewSrc =
+                            const defaultPreviewSrc =
                               item.kind === 'stair-compact'
                                 ? '/static/previews/catalog/stair-concrete.svg'
                                 : `/static/previews/catalog/item-${item.kind}.svg`;
+                            const previewSrc =
+                              item.thumb ||
+                              resolveCatalogThumb([item.kind, `item-${item.kind}`], defaultPreviewSrc);
                             return (
                               <button
                                 key={item.kind}
@@ -8598,6 +8662,56 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   </div>
                 ) : (
                   <div className="p-2.5 overflow-y-auto space-y-3">
+                    {/* Cầu thang (đồng bộ từ DB asset_type = staircase) */}
+                    <div>
+                      <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide block mb-1.5">
+                        Cầu thang (Bê tông / Gỗ / Đá / Kính / Sắt)
+                      </span>
+                      <div className="grid grid-cols-2 gap-1">
+                        {(() => {
+                          const defaultStairs: Array<{ kind: HouseConfig['stairMaterial']; label: string; slug: string }> = [
+                            { kind: 'concrete', label: 'Bê tông đúc sẵn', slug: 'stair-concrete' },
+                            { kind: 'wood', label: 'Gỗ sồi hiện đại', slug: 'stair-wood' },
+                            { kind: 'stone', label: 'Đá Marble', slug: 'stair-stone' },
+                            { kind: 'glass', label: 'Kính cường lực', slug: 'stair-glass' },
+                            { kind: 'steel', label: 'Xương cá sắt', slug: 'stair-steel' },
+                          ];
+                          const dbStairs = liveCatalogAssets.filter((a) => a.asset_type === 'staircase');
+                          const list =
+                            dbStairs.length > 0
+                              ? dbStairs.map((a) => ({
+                                  kind: a.kind as HouseConfig['stairMaterial'],
+                                  label: a.name,
+                                  thumb: a.thumbnail_url || `/static/previews/catalog/${a.slug}.svg`,
+                                }))
+                              : defaultStairs.map((s) => ({
+                                  kind: s.kind,
+                                  label: s.label,
+                                  thumb: resolveCatalogThumb([s.slug, s.kind], `/static/previews/catalog/${s.slug}.svg`),
+                                }));
+                          return list.map((st) => (
+                            <button
+                              key={`${st.kind}-${st.label}`}
+                              type="button"
+                              onClick={() => onUpdateStairConfig?.({ stairMaterial: st.kind })}
+                              className={`flex items-center gap-1.5 px-1.5 py-1.5 rounded-lg text-[10px] font-semibold text-left cursor-pointer ${
+                                (config.stairMaterial || 'concrete') === st.kind
+                                  ? 'bg-amber-500 text-white'
+                                  : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                              }`}
+                            >
+                              <img
+                                src={st.thumb}
+                                alt={st.label}
+                                className="w-6 h-5 rounded-xs object-cover shrink-0 bg-stone-100"
+                              />
+                              <span className="truncate">{st.label}</span>
+                            </button>
+                          ));
+                        })()}
+                      </div>
+                    </div>
+
                     <div>
                       <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide block mb-1.5">
                         Giấy dán tường & Ốp tường
@@ -8615,7 +8729,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                           >
                             {wp.id !== 'none' ? (
                               <img
-                                src={`/static/previews/catalog/wp-${wp.id}.svg`}
+                                src={resolveCatalogThumb([`wp-${wp.id}`, wp.id], `/static/previews/catalog/wp-${wp.id}.svg`)}
                                 alt={wp.label}
                                 className="w-7 h-6 rounded-sm object-cover border border-white/30 shrink-0 bg-stone-100"
                               />
@@ -8636,25 +8750,34 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                         Tranh treo tường nghệ thuật
                       </span>
                       <div className="grid grid-cols-3 gap-1">
-                        {(
-                          [
-                            ['wall-art-landscape', 'Sơn thủy'],
-                            ['wall-art-botanical', 'Lá nhiệt đới'],
-                            ['wall-art-abstract', 'Trừu tượng'],
-                          ] as const
-                        ).map(([slug, lbl]) => (
-                          <div
-                            key={slug}
-                            className="flex flex-col items-center p-1 rounded-lg bg-white/10 border border-white/10"
-                          >
-                            <img
-                              src={`/static/previews/catalog/${slug}.svg`}
-                              alt={lbl}
-                              className="w-full h-11 rounded-md object-cover bg-stone-100"
-                            />
-                            <span className="text-[9px] text-stone-200 mt-0.5 truncate">{lbl}</span>
-                          </div>
-                        ))}
+                        {(() => {
+                          const dbArt = liveCatalogAssets.filter((a) => a.asset_type === 'wall_art');
+                          const artList =
+                            dbArt.length > 0
+                              ? dbArt.map((a) => ({
+                                  slug: a.slug,
+                                  lbl: a.name,
+                                  thumb: a.thumbnail_url || `/static/previews/catalog/${a.slug}.svg`,
+                                }))
+                              : [
+                                  { slug: 'wall-art-landscape', lbl: 'Sơn thủy', thumb: resolveCatalogThumb(['wall-art-landscape'], '/static/previews/catalog/wall-art-landscape.svg') },
+                                  { slug: 'wall-art-botanical', lbl: 'Lá nhiệt đới', thumb: resolveCatalogThumb(['wall-art-botanical'], '/static/previews/catalog/wall-art-botanical.svg') },
+                                  { slug: 'wall-art-abstract', lbl: 'Trừu tượng', thumb: resolveCatalogThumb(['wall-art-abstract'], '/static/previews/catalog/wall-art-abstract.svg') },
+                                ];
+                          return artList.map((art) => (
+                            <div
+                              key={art.slug}
+                              className="flex flex-col items-center p-1 rounded-lg bg-white/10 border border-white/10"
+                            >
+                              <img
+                                src={art.thumb}
+                                alt={art.lbl}
+                                className="w-full h-11 rounded-md object-cover bg-stone-100"
+                              />
+                              <span className="text-[9px] text-stone-200 mt-0.5 truncate w-full text-center">{art.lbl}</span>
+                            </div>
+                          ));
+                        })()}
                       </div>
                     </div>
 
@@ -8681,7 +8804,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                             }`}
                           >
                             <img
-                              src={`/static/previews/catalog/ceil-${st}.svg`}
+                              src={resolveCatalogThumb([`ceil-${st}`, st], `/static/previews/catalog/ceil-${st}.svg`)}
                               alt={lbl}
                               className="w-6 h-5 rounded-xs object-cover shrink-0 bg-stone-100"
                             />
@@ -8715,7 +8838,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                             }`}
                           >
                             <img
-                              src={`/static/previews/catalog/tile-${tile}.svg`}
+                              src={resolveCatalogThumb([`tile-${tile}`, tile], `/static/previews/catalog/tile-${tile}.svg`)}
                               alt={label}
                               className="w-7 h-6 rounded-sm object-cover border border-white/30 shrink-0 bg-stone-100"
                             />

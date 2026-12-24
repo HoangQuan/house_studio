@@ -392,3 +392,60 @@ export async function fetchPublicTemplates(forceRefresh = false): Promise<HouseT
     return HOUSE_TEMPLATES;
   }
 }
+
+export interface PublicCatalogAssetRow {
+  id: string;
+  slug: string;
+  asset_type: string;
+  category: string;
+  kind: string;
+  name: string;
+  description: string;
+  icon: string;
+  thumbnail_url: string;
+  default_color?: string | null;
+}
+
+let cachedCatalogAssets: PublicCatalogAssetRow[] | null = null;
+let cachedCatalogThumbs: Record<string, string> | null = null;
+
+/**
+ * Fetches full list of active catalog assets from PostgreSQL (`GET /api/v1/catalog`)
+ * so EVERY furniture item, staircase, wall art, wallpaper, ceiling, and floor tile in DB
+ * appears dynamically in the 3D Studio Catalog drawer.
+ */
+export async function fetchPublicCatalogAssets(forceRefresh = false): Promise<PublicCatalogAssetRow[]> {
+  if (!forceRefresh && cachedCatalogAssets) {
+    return cachedCatalogAssets;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/catalog`, { method: 'GET' });
+    if (!res.ok) return [];
+    const rows = (await res.json()) as PublicCatalogAssetRow[];
+    if (!Array.isArray(rows)) return [];
+    cachedCatalogAssets = rows;
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchPublicCatalogThumbs(forceRefresh = false): Promise<Record<string, string>> {
+  if (!forceRefresh && cachedCatalogThumbs) {
+    return cachedCatalogThumbs;
+  }
+  const rows = await fetchPublicCatalogAssets(forceRefresh);
+  const map: Record<string, string> = {};
+  for (const r of rows) {
+    if (!r.thumbnail_url) continue;
+    if (r.slug) map[r.slug] = r.thumbnail_url;
+    if (r.kind) map[r.kind] = r.thumbnail_url;
+    if (r.asset_type === 'wallpaper' && r.kind) map[`wp-${r.kind}`] = r.thumbnail_url;
+    if (r.asset_type === 'ceiling' && r.kind) map[`ceil-${r.kind}`] = r.thumbnail_url;
+    if (r.asset_type === 'floor_tile' && r.kind) map[`tile-${r.kind}`] = r.thumbnail_url;
+    if (r.asset_type === 'furniture' && r.kind) map[`item-${r.kind}`] = r.thumbnail_url;
+    if (r.asset_type === 'staircase' && r.kind) map[`stair-${r.kind}`] = r.thumbnail_url;
+  }
+  cachedCatalogThumbs = map;
+  return map;
+}
