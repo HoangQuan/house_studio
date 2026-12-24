@@ -36,7 +36,7 @@ router = APIRouter(prefix="/admin", tags=["Admin Management"])
 VALID_ROLES = {"ADMIN", "COMPANY_ADMIN", "USER"}
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
-STATIC_UPLOADS_DIR = Path(__file__).resolve().parent.parent.parent / "static" / "uploads"
+STATIC_UPLOADS_DIR = Path(__file__).resolve().parents[3] / "static" / "uploads"
 
 
 @router.post("/upload-image")

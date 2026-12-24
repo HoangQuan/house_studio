@@ -692,31 +692,33 @@ export default function App() {
   const handleApplyReferenceTemplate = (tpl: HouseTemplate) => {
     setActiveTemplateId(tpl.id);
     setManualLandPreset(null);
-    setConfig((prev) => ({
-      ...prev,
+    // Reset cleanly from INITIAL_CONFIG so structural flags (hasBasement, hasElevator, hasMezzanine, hasPool, houseShape, floorOverrides...) NEVER leak from a previous design!
+    setConfig({
+      ...INITIAL_CONFIG,
       ...tpl.preset,
+      floorOverrides: tpl.preset.floorOverrides,
       landPolygon: undefined,
       customRoomsByFloor: undefined,
       userNotes: tpl.samplePrompt,
       paint: {
-        ...prev.paint,
+        ...INITIAL_CONFIG.paint,
         mainWall: {
-          ...prev.paint.mainWall,
+          ...INITIAL_CONFIG.paint.mainWall,
           hex: tpl.mainHex,
           name: `Tông mẫu (${tpl.mainHex})`,
         },
         accentWall: {
-          ...prev.paint.accentWall,
+          ...INITIAL_CONFIG.paint.accentWall,
           hex: tpl.accentHex,
           name: `Điểm nhấn (${tpl.accentHex})`,
         },
         roof: {
-          ...prev.paint.roof,
+          ...INITIAL_CONFIG.paint.roof,
           hex: tpl.roofHex,
           name: `Mái (${tpl.roofHex})`,
         },
       },
-    }));
+    });
     setHighlightGenerateBtn(true);
     if (highlightTimerRef.current) {
       window.clearTimeout(highlightTimerRef.current);
@@ -772,9 +774,13 @@ export default function App() {
       let nextConfig = freshBaseConfig;
       let repairNotes: string[] = [];
       if (result.patch && Object.keys(result.patch).length > 0) {
-        const applied = applyConfigPatch(freshBaseConfig, result.patch);
+        // Architectural principle (Layout Engine v2): at Step 1, Gemini picks the house program (dimensions, floors, rooms count, style, features),
+        // while Parametric Layout Engine v2 guarantees 0-error room geometry/doors/WC sizing — strip customRoomsByFloor so AI never bypasses v2!
+        const { customRoomsByFloor: _ignoredAiRooms, ...programPatch } = result.patch;
+        void _ignoredAiRooms;
+        const applied = applyConfigPatch(freshBaseConfig, programPatch);
         const validated = validateArchitecturalJson(applied.nextConfig);
-        nextConfig = validated.config;
+        nextConfig = { ...validated.config, customRoomsByFloor: undefined };
         repairNotes = validated.repairNotes;
       }
       setConfig(nextConfig);

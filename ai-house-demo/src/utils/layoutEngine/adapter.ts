@@ -107,6 +107,8 @@ function convertSingleEngineFloor(
       continue;
     }
 
+    const dispW = round1(w);
+    const dispD = round1(d);
     roomIdByName.set(er.name, er.id);
     rooms.push({
       id: er.id,
@@ -115,9 +117,9 @@ function convertSingleEngineFloor(
       label: er.name,
       cx,
       cz,
-      width: round1(w),
-      depth: round1(d),
-      areaM2: round1(w * d),
+      width: dispW,
+      depth: dispD,
+      areaM2: round1(dispW * dispD),
     });
   }
 

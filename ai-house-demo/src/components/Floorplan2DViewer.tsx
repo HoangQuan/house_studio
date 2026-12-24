@@ -534,13 +534,21 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 Sân trước ({setback}m)
               </text>
 
-              {/* Garage & Car top-down CAD symbol */}
-              {(config.hasGarage || config.hasCar) && (
+              {/* Garage & Car top-down CAD symbol — parked on the side OPPOSITE the main entrance door */}
+              {(config.hasGarage || config.hasCar) && (() => {
+                const f1MainDoor = layouts[0]?.doors?.find((d) => d.kind === 'main');
+                const mainDoorX = f1MainDoor ? f1MainDoor.x : 0;
+                const carSideSign = mainDoorX <= 0.1 ? 1 : -1;
+                const carCx =
+                  W >= 6.5
+                    ? carSideSign * Math.max(1.5, W / 2 - 1.5)
+                    : carSideSign * Math.max(0.8, W / 2 - 1.15);
+                return (
                 <g>
                   <rect
-                    x={toX((W >= 6 ? -W * 0.22 : 0) - 1.15)}
+                    x={toX(carCx - 1.1)}
                     y={toY(houseFrontZ + 0.4)}
-                    width={toS(2.3)}
+                    width={toS(2.2)}
                     height={toS(Math.min(setback - 0.7, 4.1))}
                     rx={6}
                     fill="rgba(255,255,255,0.75)"
@@ -551,7 +559,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                   {config.hasCar && setback >= 4.5 && (
                     <g>
                       <rect
-                        x={toX((W >= 6 ? -W * 0.22 : 0) - 0.85)}
+                        x={toX(carCx - 0.85)}
                         y={toY(houseFrontZ + 0.55)}
                         width={toS(1.7)}
                         height={toS(Math.min(setback - 0.9, 4.2))}
@@ -561,7 +569,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                         strokeWidth={1.5}
                       />
                       <text
-                        x={toX(W >= 6 ? -W * 0.22 : 0)}
+                        x={toX(carCx)}
                         y={toY(houseFrontZ + 0.55 + Math.min(setback - 0.9, 4.2) / 2) + 4}
                         textAnchor="middle"
                         fontSize="10"
@@ -573,15 +581,25 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                     </g>
                   )}
                 </g>
-              )}
+                );
+              })()}
 
-              {/* Mini Pool */}
-              {config.hasPool && (
+              {/* Mini Pool — placed on opposite side from car */}
+              {config.hasPool && (() => {
+                const f1MainDoor = layouts[0]?.doors?.find((d) => d.kind === 'main');
+                const mainDoorX = f1MainDoor ? f1MainDoor.x : 0;
+                const carSideSign = mainDoorX <= 0.1 ? 1 : -1;
+                const poolW = Math.min(2.2, W * 0.32);
+                const poolCx =
+                  config.hasCar || config.hasGarage
+                    ? -carSideSign * Math.max(1.2, W / 2 - poolW / 2 - 0.4)
+                    : 0;
+                return (
                 <g>
                   <rect
-                    x={toX((config.hasCar || config.hasGarage ? W * 0.25 : 0) - Math.min(1.1, W * 0.16))}
+                    x={toX(poolCx - poolW / 2)}
                     y={toY(houseFrontZ + 0.5)}
-                    width={toS(Math.min(2.2, W * 0.32))}
+                    width={toS(poolW)}
                     height={toS(Math.min(setback - 0.9, 3.0))}
                     rx={5}
                     fill="#BAE6FD"
@@ -589,7 +607,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                     strokeWidth={1.4}
                   />
                   <text
-                    x={toX(config.hasCar || config.hasGarage ? W * 0.25 : 0)}
+                    x={toX(poolCx)}
                     y={toY(houseFrontZ + 0.5 + Math.min(setback - 0.9, 3.0) / 2) + 4}
                     textAnchor="middle"
                     fontSize="10"
@@ -599,7 +617,8 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                     HỒ BƠI
                   </text>
                 </g>
-              )}
+                );
+              })()}
 
               {/* Explicit Rear Yard / Skylight Strip so frontSetback + houseD + rearSetback === landDepth! */}
               {floorLayout.rearSetback > 0.2 && (

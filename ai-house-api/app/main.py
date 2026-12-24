@@ -1,4 +1,5 @@
 import logging
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI
@@ -21,6 +22,15 @@ logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
+_LEGACY_APP_UPLOADS = Path(__file__).resolve().parent / "static" / "uploads"
+if _LEGACY_APP_UPLOADS.exists():
+    for _src in _LEGACY_APP_UPLOADS.rglob("*"):
+        if _src.is_file():
+            _rel = _src.relative_to(_LEGACY_APP_UPLOADS)
+            _dst = STATIC_DIR / "uploads" / _rel
+            _dst.parent.mkdir(parents=True, exist_ok=True)
+            if not _dst.exists():
+                shutil.copy2(_src, _dst)
 
 
 def _ensure_incremental_columns() -> None:

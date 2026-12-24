@@ -546,11 +546,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       camera.position.set(13, 9.5, 16);
       cameraRef.current = camera;
 
-      const renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: true,
-        preserveDrawingBuffer: true,
-      });
+      let renderer: THREE.WebGLRenderer;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: true,
+          alpha: true,
+          preserveDrawingBuffer: true,
+          powerPreference: 'default',
+        });
+      } catch (webglErr) {
+        console.error('[House3DViewer] WebGL initialization failed:', webglErr);
+        container.innerHTML =
+          '<div style="height:100%;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:#57534e;font-size:13px;">Trình duyệt tạm thời hết bộ nhớ đồ họa 3D (WebGL). Vui lòng chuyển sang tab <strong>Mặt bằng 2D</strong> hoặc tải lại trang (F5).</div>';
+        return;
+      }
       renderer.setSize(width, height);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       renderer.shadowMap.enabled = true;
@@ -1192,7 +1201,22 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         window.removeEventListener('keydown', handleKeyDown);
         window.removeEventListener('keyup', handleKeyUp);
         controls.dispose();
+        // Explicitly dispose all geometries/materials and release the WebGL context so switching designs 10+ times never exhausts WebGL contexts!
+        scene.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.geometry) mesh.geometry.dispose();
+          if (mesh.material) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            mats.forEach((m) => m.dispose());
+          }
+        });
         renderer.dispose();
+        try {
+          renderer.forceContextLoss();
+        } catch {
+          // ignore
+        }
+        rendererRef.current = null;
       };
     }, []);
 
@@ -5873,7 +5897,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       }
 
       // ================= GARAGE / CARPORT SHELTER =================
-      const carZoneX = houseW >= 6 ? -houseW * 0.22 : 0;
+      // Park car cleanly on the side OPPOSITE the main entrance door so it NEVER blocks the doorway!
+      const f1MainDoor = buildingLayouts[0]?.doors?.find((d) => d.kind === 'main');
+      const mainDoorX = f1MainDoor ? f1MainDoor.x : 0;
+      const carSideSign = mainDoorX <= 0.1 ? 1 : -1;
+      const carZoneX =
+        houseW >= 6.5
+          ? carSideSign * Math.max(1.6, houseW / 2 - 1.55)
+          : carSideSign * Math.max(0.85, houseW / 2 - 1.15);
       const carZoneZ = frontZ + Math.min(setback * 0.52, 2.35);
 
       if (config.hasGarage) {
@@ -5963,7 +5994,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       if (config.hasPool) {
         const poolW = Math.min(2.4, houseW * 0.36);
         const poolD = Math.min(setback - 0.8, 3.2);
-        const poolX = config.hasCar || config.hasGarage ? houseW * 0.25 : 0;
+        const poolX =
+          config.hasCar || config.hasGarage
+            ? -carSideSign * Math.max(1.4, houseW / 2 - poolW / 2 - 0.45)
+            : 0;
         const poolZ = frontZ + setback * 0.5;
         addBox(envGroup, poolW + 0.35, 0.22, poolD + 0.35, poolX, 0.14, poolZ, concreteMat);
         addBox(

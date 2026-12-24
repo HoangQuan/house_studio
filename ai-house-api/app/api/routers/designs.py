@@ -27,7 +27,7 @@ from app.schemas.house import (
 )
 
 router = APIRouter(prefix="/designs", tags=["House Designs & Drafts"])
-DESIGN_THUMBS_DIR = Path(__file__).resolve().parent.parent.parent / "static" / "uploads" / "designs"
+DESIGN_THUMBS_DIR = Path(__file__).resolve().parents[3] / "static" / "uploads" / "designs"
 
 
 def _persist_data_url_thumbnail(raw_url: Optional[str], design_id: UUID) -> Optional[str]:
