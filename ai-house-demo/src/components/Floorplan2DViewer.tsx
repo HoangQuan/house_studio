@@ -628,10 +628,10 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                   type="range"
                   min={min}
                   max={max}
-                  step={0.2}
-                  value={val}
+                  step={0.1}
+                  value={Math.round(val * 100) / 100}
                   onChange={(e) =>
-                    onUpdateFloorOverride(activeFloorNum, { [key]: parseFloat(e.target.value) })
+                    onUpdateFloorOverride(activeFloorNum, { [key]: Math.round(parseFloat(e.target.value) * 100) / 100 })
                   }
                   className="w-16 accent-amber-600 cursor-pointer"
                 />

@@ -170,6 +170,8 @@ export type InteriorObjectType =
   | 'staircase'
   | 'lighting'
   | 'ceiling'
+  | 'plant'
+  | 'gardenTree'
   | 'catalogItem';
 
 export interface ObjectTransformOffset {
@@ -228,8 +230,10 @@ export interface InteriorDesignConfig {
   removedDoors?: string[];    // IDs of removed built-in doors (e.g. "main-door", "door-f1-bed1")
   removedWindows?: string[];  // IDs of removed built-in windows (e.g. "win-f1-left-0")
   windowOffsets?: Record<string, number>; // along-wall shift (meters) for each individual built-in window
-  hiddenObjects?: string[]; // keys of removed objects: 'sofa' | 'tv' | 'bed' | 'kitchen'
+  hiddenObjects?: string[]; // keys of removed objects: 'sofa' | 'tv' | 'bed' | 'kitchen' | 'plant' | 'gardenTree'
   objectOffsets?: Record<string, ObjectTransformOffset>;
+  plantScale?: number; // 0.5 - 1.4 scale for indoor potted plant
+  gardenTreeScale?: number; // 0.5 - 1.4 scale for yard trees
 }
 
 export interface RoomRect {

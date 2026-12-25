@@ -198,6 +198,15 @@ def admin_delete_template(
 
 
 
+def _sanitize_catalog_metadata(meta: Optional[dict]) -> dict:
+    cleaned = dict(meta or {})
+    for num_key in ("texture_repeat_m", "default_width", "default_depth", "default_height"):
+        val = cleaned.get(num_key)
+        if val is not None and isinstance(val, (int, float)):
+            cleaned[num_key] = round(float(val), 2)
+    return cleaned
+
+
 # ==================== CATALOG ASSETS MANAGEMENT ====================
 @router.get("/catalog", response_model=List[AdminCatalogOut])
 def admin_list_catalog(
@@ -212,7 +221,11 @@ def admin_list_catalog(
     if q and q.strip():
         like = f"%{q.strip()}%"
         query = query.filter(or_(CatalogAsset.name.ilike(like), CatalogAsset.slug.ilike(like), CatalogAsset.kind.ilike(like)))
-    return query.order_by(CatalogAsset.sort_order.asc(), CatalogAsset.created_at.desc()).all()
+    rows = query.order_by(CatalogAsset.sort_order.asc(), CatalogAsset.created_at.desc()).all()
+    for r in rows:
+        if r.metadata_json:
+            r.metadata_json = _sanitize_catalog_metadata(r.metadata_json)
+    return rows
 
 
 @router.post("/catalog", response_model=AdminCatalogOut)
@@ -223,7 +236,9 @@ def admin_create_catalog_asset(
 ):
     if db.query(CatalogAsset).filter(CatalogAsset.slug == payload.slug.strip()).first():
         raise HTTPException(status_code=400, detail="Slug vật phẩm đã tồn tại.")
-    row = CatalogAsset(**payload.model_dump())
+    data = payload.model_dump()
+    data["metadata_json"] = _sanitize_catalog_metadata(data.get("metadata_json"))
+    row = CatalogAsset(**data)
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -240,7 +255,9 @@ def admin_update_catalog_asset(
     row = db.query(CatalogAsset).filter(CatalogAsset.id == asset_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Không tìm thấy vật phẩm.")
-    for k, v in payload.model_dump().items():
+    data = payload.model_dump()
+    data["metadata_json"] = _sanitize_catalog_metadata(data.get("metadata_json"))
+    for k, v in data.items():
         setattr(row, k, v)
     row.updated_at = datetime.datetime.utcnow()
     db.commit()

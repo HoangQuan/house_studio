@@ -831,6 +831,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       maxZ: 5,
     });
     const walkObstaclesRef = useRef<Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>>([]);
+    const builtInObstaclesRef = useRef<Array<{ floor: number; minX: number; maxX: number; minZ: number; maxZ: number }>>([]);
+    const activeInsideFloorRef = useRef<number>(1);
     const insideEyeYRef = useRef<number>(1.95);
     const configRef = useRef(config);
     configRef.current = config;
@@ -1058,6 +1060,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           });
         });
         walkObstaclesRef.current = obs;
+        activeInsideFloorRef.current = roomObj.floor;
 
         const eyeY = 0.4 + (roomObj.floor - 1) * fH + 1.55;
         insideEyeYRef.current = eyeY;
@@ -1731,7 +1734,39 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           });
         }
 
-        // Smooth click-to-walk glide animation in 'inside' mode
+        // Helper: clamp an (x, z) point strictly inside active room walls AND outside all stairwell + built-in furniture (TV/sofa/bed) + catalog obstacles!
+        const clampInsidePos = (rawX: number, rawZ: number): { x: number; z: number; hit: boolean } => {
+          const b = walkBoundsRef.current;
+          let x = Math.max(b.minX, Math.min(b.maxX, rawX));
+          let z = Math.max(b.minZ, Math.min(b.maxZ, rawZ));
+          let hit = x !== rawX || z !== rawZ;
+          const curFl = activeInsideFloorRef.current;
+          const allObs = [
+            ...walkObstaclesRef.current,
+            ...builtInObstaclesRef.current.filter((o) => o.floor === curFl),
+          ];
+          for (let pass = 0; pass < 2; pass++) {
+            for (const ob of allObs) {
+              if (x > ob.minX && x < ob.maxX && z > ob.minZ && z < ob.maxZ) {
+                hit = true;
+                const dLeft = x - ob.minX;
+                const dRight = ob.maxX - x;
+                const dBack = z - ob.minZ;
+                const dFront = ob.maxZ - z;
+                const minD = Math.min(dLeft, dRight, dBack, dFront);
+                if (minD === dLeft) x = ob.minX;
+                else if (minD === dRight) x = ob.maxX;
+                else if (minD === dBack) z = ob.minZ;
+                else z = ob.maxZ;
+                x = Math.max(b.minX, Math.min(b.maxX, x));
+                z = Math.max(b.minZ, Math.min(b.maxZ, z));
+              }
+            }
+          }
+          return { x, z, hit };
+        };
+
+        // Smooth click-to-walk glide animation in 'inside' mode (stops cleanly at walls & TV/furniture!)
         if (cameraModeRef.current === 'inside' && walkTargetRef.current) {
           const delta = walkTargetRef.current.clone().sub(camera.position);
           delta.y = 0;
@@ -1739,12 +1774,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             walkTargetRef.current = null;
           } else {
             const step = delta.multiplyScalar(0.14);
-            camera.position.add(step);
-            controls.target.add(step);
+            const res = clampInsidePos(camera.position.x + step.x, camera.position.z + step.z);
+            const dx = res.x - camera.position.x;
+            const dz = res.z - camera.position.z;
+            camera.position.x = res.x;
+            camera.position.z = res.z;
+            controls.target.x += dx;
+            controls.target.z += dz;
+            if (res.hit) walkTargetRef.current = null;
           }
         }
 
-        // Smooth keyboard & on-screen D-pad walking in 'inside' mode (with interior wall clamping)
+        // Smooth keyboard & on-screen D-pad walking in 'inside' mode (stops cleanly at walls, TV & furniture!)
         if (cameraModeRef.current === 'inside' && keysPressedRef.current.size > 0) {
           walkTargetRef.current = null;
           const speed = 0.095;
@@ -1761,47 +1802,32 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
           if (move.lengthSq() > 0) {
             move.normalize().multiplyScalar(speed);
-            const b = walkBoundsRef.current;
-            const nextX = Math.max(b.minX, Math.min(b.maxX, camera.position.x + move.x));
-            const nextZ = Math.max(b.minZ, Math.min(b.maxZ, camera.position.z + move.z));
-            const appliedX = nextX - camera.position.x;
-            const appliedZ = nextZ - camera.position.z;
-            camera.position.x += appliedX;
-            camera.position.z += appliedZ;
+            const res = clampInsidePos(camera.position.x + move.x, camera.position.z + move.z);
+            const appliedX = res.x - camera.position.x;
+            const appliedZ = res.z - camera.position.z;
+            camera.position.x = res.x;
+            camera.position.z = res.z;
             controls.target.x += appliedX;
             controls.target.z += appliedZ;
           }
         }
 
         controls.update();
-        // Hard-clamp camera strictly inside active room bounds & push out of stairwell/furniture obstacles in 'inside' mode!
+        // Hard-clamp BOTH camera.position AND controls.target inside active room bounds & outside TV/furniture/stairwell!
         if (cameraModeRef.current === 'inside') {
-          const b = walkBoundsRef.current;
-          let clampedX = Math.max(b.minX, Math.min(b.maxX, camera.position.x));
-          let clampedZ = Math.max(b.minZ, Math.min(b.maxZ, camera.position.z));
-          for (const ob of walkObstaclesRef.current) {
-            if (clampedX > ob.minX && clampedX < ob.maxX && clampedZ > ob.minZ && clampedZ < ob.maxZ) {
-              const dLeft = clampedX - ob.minX;
-              const dRight = ob.maxX - clampedX;
-              const dBack = clampedZ - ob.minZ;
-              const dFront = ob.maxZ - clampedZ;
-              const minD = Math.min(dLeft, dRight, dBack, dFront);
-              if (minD === dLeft) clampedX = ob.minX;
-              else if (minD === dRight) clampedX = ob.maxX;
-              else if (minD === dBack) clampedZ = ob.minZ;
-              else clampedZ = ob.maxZ;
-              clampedX = Math.max(b.minX, Math.min(b.maxX, clampedX));
-              clampedZ = Math.max(b.minZ, Math.min(b.maxZ, clampedZ));
-            }
-          }
-          if (clampedX !== camera.position.x || clampedZ !== camera.position.z) {
-            const dx = clampedX - camera.position.x;
-            const dz = clampedZ - camera.position.z;
-            camera.position.x = clampedX;
-            camera.position.z = clampedZ;
+          const res = clampInsidePos(camera.position.x, camera.position.z);
+          if (res.hit) {
+            const dx = res.x - camera.position.x;
+            const dz = res.z - camera.position.z;
+            camera.position.x = res.x;
+            camera.position.z = res.z;
             controls.target.x += dx;
             controls.target.z += dz;
           }
+          // Also keep controls.target inside room bounds so OrbitControls never pulls camera behind a wall or TV!
+          const b = walkBoundsRef.current;
+          controls.target.x = Math.max(b.minX - 0.15, Math.min(b.maxX + 0.15, controls.target.x));
+          controls.target.z = Math.max(b.minZ - 0.15, Math.min(b.maxZ + 0.15, controls.target.z));
         }
         renderer.render(scene, camera);
       };
@@ -1870,6 +1896,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       lights.dynamicLights.forEach((nl) => scene.remove(nl));
       lights.dynamicLights = [];
       pulseMeshesRef.current = [];
+      builtInObstaclesRef.current = [];
 
       // Lighting preset + Architectural Studio vs Garden backdrop (calibrated exposure ~0.90 + warm key light for crisp contrast & rich wood/leather)
       const isStudioBackdrop = config.studioBackdrop !== 'garden';
@@ -4751,11 +4778,36 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const makeDraggableGroup = (key: InteriorObjectType, baseX: number, baseZ: number, baseRotY = 0) => {
               const g = new THREE.Group();
               const off = offsets[key] || { dx: 0, dz: 0, rotY: 0 };
-              g.position.set(baseX + off.dx, yBase, baseZ + off.dz);
+              const gx = baseX + off.dx;
+              const gz = baseZ + off.dz;
+              g.position.set(gx, yBase, gz);
               g.rotation.y = baseRotY + (off.rotY || 0);
               g.userData.draggableKey = key;
               g.userData.floorY = yBase + 0.1;
               houseGroup.add(g);
+
+              // Record built-in furniture obstacle AABB (with safe 0.42m stop margin) so 'inside' camera NEVER clips through TV, sofa, bed, table or plants!
+              const halfSizes: Partial<Record<InteriorObjectType, [number, number]>> = {
+                tv: [0.42, 0.98],
+                sofa: [0.58, 1.15],
+                bed: [0.95, 1.05],
+                dining: [0.85, 0.55],
+                kitchen: [0.45, 1.1],
+                wardrobe: [0.42, 0.85],
+                altar: [0.48, 0.8],
+                plant: [0.34, 0.34],
+              };
+              const hs = halfSizes[key];
+              if (hs) {
+                const pad = 0.42;
+                builtInObstaclesRef.current.push({
+                  floor: f + 1,
+                  minX: gx - hs[0] - pad,
+                  maxX: gx + hs[0] + pad,
+                  minZ: gz - hs[1] - pad,
+                  maxZ: gz + hs[1] + pad,
+                });
+              }
               return g;
             };
 
@@ -4895,18 +4947,28 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               lampShade.userData.interiorObject = 'lighting';
               houseGroup.add(lampShade);
 
-              // Indoor Potted Plant in opposite corner
-              const potX = room.cx + rw / 2 - 0.45;
-              const potZ = room.cz - rd / 2 + 0.48;
-              const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.34, 16), whiteCeramicMat);
-              pot.position.set(potX, yBase + 0.27, potZ);
-              houseGroup.add(pot);
-              const leaves = new THREE.Mesh(
-                new THREE.DodecahedronGeometry(0.32, 1),
-                new THREE.MeshStandardMaterial({ color: '#3F7D44', roughness: 0.85 })
-              );
-              leaves.position.set(potX, yBase + 0.72, potZ);
-              houseGroup.add(leaves);
+              // Selectable, Draggable, Resizable & Removable Indoor Potted Plant (canopy clamped inside room corner so it NEVER clips walls!)
+              if (!hiddenSet.has('plant')) {
+                const pScale = Math.max(0.5, Math.min(1.4, interiorCfg.plantScale ?? 1.0));
+                const canopyR = Math.min(0.28, rw * 0.11, rd * 0.11) * pScale;
+                const potX = room.cx + rw / 2 - canopyR - 0.18;
+                const potZ = room.cz - rd / 2 + canopyR + 0.2;
+                const plantGroup = makeDraggableGroup('plant', potX, potZ);
+                const pot = new THREE.Mesh(
+                  new THREE.CylinderGeometry(0.15 * pScale, 0.12 * pScale, 0.32 * pScale, 16),
+                  whiteCeramicMat
+                );
+                pot.position.set(0, 0.1 + 0.16 * pScale, 0);
+                pot.userData.interiorObject = 'plant';
+                plantGroup.add(pot);
+                const leaves = new THREE.Mesh(
+                  new THREE.DodecahedronGeometry(canopyR, 1),
+                  new THREE.MeshStandardMaterial({ color: '#3F7D44', roughness: 0.85 })
+                );
+                leaves.position.set(0, 0.1 + 0.32 * pScale + canopyR * 0.82, 0);
+                leaves.userData.interiorObject = 'plant';
+                plantGroup.add(leaves);
+              }
 
               // Movable & Removable ArchViz Smart TV + Beveled Walnut Credenza (brass handles + V-legs + recessed soundbar!)
               if (!hiddenSet.has('tv')) {
@@ -5397,12 +5459,22 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             } else if (room.type === 'skylight') {
               // Indoor Zen Skylight Atrium (Giếng trời thông tầng + tiểu cảnh cây xanh!)
               addBox(houseGroup, rw * 0.78, 0.08, rd * 0.78, room.cx, yBase + 0.15, room.cz, concreteMat);
-              const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 1.7, 10), woodMat);
-              trunk.position.set(room.cx, yBase + 0.95, room.cz);
-              houseGroup.add(trunk);
-              const canopy = new THREE.Mesh(new THREE.DodecahedronGeometry(0.68, 1), new THREE.MeshStandardMaterial({ color: '#3F7D44', roughness: 0.82 }));
-              canopy.position.set(room.cx, yBase + 2.05, room.cz);
-              houseGroup.add(canopy);
+              if (!hiddenSet.has('plant')) {
+                const skyMaxR = Math.max(0.16, Math.min(0.34, rw * 0.34, rd * 0.34));
+                const skyScale = Math.max(0.5, Math.min(1.3, interiorCfg.plantScale ?? 1.0));
+                const rFinal = Math.min(skyMaxR, skyMaxR * skyScale);
+                const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.25, 10), woodMat);
+                trunk.position.set(room.cx, yBase + 0.75, room.cz);
+                trunk.userData.interiorObject = 'plant';
+                houseGroup.add(trunk);
+                const canopy = new THREE.Mesh(
+                  new THREE.DodecahedronGeometry(rFinal, 1),
+                  new THREE.MeshStandardMaterial({ color: '#3F7D44', roughness: 0.82 })
+                );
+                canopy.position.set(room.cx, yBase + 1.45, room.cz);
+                canopy.userData.interiorObject = 'plant';
+                houseGroup.add(canopy);
+              }
             } else if (room.type === 'tea-room') {
               // Vietnamese / Japanese Tea Room (Phòng trà / SHC)
               addBox(houseGroup, Math.min(1.25, rw * 0.4), 0.34, Math.min(0.85, rd * 0.32), room.cx, yBase + 0.28, room.cz, woodMat);
@@ -7202,27 +7274,62 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
       }
 
-      // ================= TREES / GARDEN =================
-      if (config.hasGarden) {
+      // ================= TREES / GARDEN (Selectable, Draggable, Resizable, Removable & STRICTLY clamped inside lot bounds!) =================
+      const hiddenYardSet = new Set(interiorCfg.hiddenObjects || []);
+      if (config.hasGarden && !hiddenYardSet.has('gardenTree')) {
         const trunkMat = new THREE.MeshStandardMaterial({ color: '#6E4F3A', roughness: 0.9 });
         const foliageMat = new THREE.MeshStandardMaterial({ color: '#4F8248', roughness: 0.85 });
+        const gScale = Math.max(0.5, Math.min(1.4, interiorCfg.gardenTreeScale ?? 1.0));
+        const gOff = interiorCfg.objectOffsets?.gardenTree || { dx: 0, dz: 0, rotY: 0 };
 
-        const addTree = (tx: number, tz: number, scale = 1) => {
-          const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12 * scale, 0.16 * scale, 1.4 * scale, 8), trunkMat);
-          trunk.position.set(tx, 0.7 * scale, tz);
+        // Base canopy radius proportional to available front setback so canopy NEVER overflows lot boundary or clips house walls!
+        const maxFrontR = Math.max(0.28, Math.min(0.62, (setback - 0.5) * 0.36));
+        const crownR = maxFrontR * gScale;
+        const treeGroup = new THREE.Group();
+        const clampedDx = Math.max(-W / 2 + crownR + 0.5, Math.min(W / 2 - crownR - 0.5, gOff.dx));
+        const clampedDz = Math.max(-setback * 0.35, Math.min(setback * 0.35, gOff.dz));
+        treeGroup.position.set(clampedDx, 0, clampedDz);
+        treeGroup.rotation.y = gOff.rotY || 0;
+        treeGroup.userData.draggableKey = 'gardenTree';
+        treeGroup.userData.floorY = 0.05;
+
+        const addYardTree = (rawTx: number, rawTz: number, localScale = 1) => {
+          const r = Math.min(0.68, crownR * localScale);
+          // Hard-clamp strictly inside lot boundaries [-W/2 + r + 0.14, W/2 - r - 0.14] x [-D/2 + r + 0.14, D/2 - r - 0.14]
+          const tx = Math.max(-W / 2 + r + 0.14, Math.min(W / 2 - r - 0.14, rawTx));
+          const tz = Math.max(-D / 2 + r + 0.14, Math.min(D / 2 - r - 0.14, rawTz));
+          const trunkH = 1.15 * localScale * gScale;
+          const trunk = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.08 * localScale * gScale, 0.11 * localScale * gScale, trunkH, 8),
+            trunkMat
+          );
+          trunk.position.set(tx, trunkH / 2, tz);
           trunk.castShadow = true;
-          envGroup.add(trunk);
+          trunk.userData.interiorObject = 'gardenTree';
+          treeGroup.add(trunk);
 
-          const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(0.85 * scale, 1), foliageMat);
-          crown.position.set(tx, 1.85 * scale, tz);
+          const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), foliageMat);
+          crown.position.set(tx, trunkH + r * 0.68, tz);
           crown.castShadow = true;
-          envGroup.add(crown);
+          crown.userData.interiorObject = 'gardenTree';
+          treeGroup.add(crown);
         };
 
-        addTree(-houseW / 2 - 1.3, D / 2 - 1.2, 1.05);
-        addTree(houseW / 2 + 1.4, frontZ - 1.0, 1.2);
-        if (setback >= 2.8 && !config.hasPool) {
-          addTree(houseW / 2 - 0.75, frontZ + setback * 0.45, 0.65);
+        // Place front yard trees strictly inside the front setback (never outside lot bounds!)
+        if (setback >= 1.6 && !config.hasPool) {
+          const frontYardZ = Math.min(D / 2 - crownR - 0.25, frontZ + Math.max(crownR + 0.32, setback * 0.52));
+          addYardTree(-W / 2 + crownR + 0.25, frontYardZ, 0.92);
+          if (W >= 4.8) {
+            addYardTree(W / 2 - crownR - 0.25, frontYardZ, 0.82);
+          }
+        }
+        // Only place a side-yard tree when there is real side setback inside the lot!
+        const sideGap = (W - houseW) / 2;
+        if (sideGap >= crownR * 2 + 0.28) {
+          addYardTree(houseW / 2 + sideGap / 2, frontZ - 1.2, 0.88);
+        }
+        if (treeGroup.children.length > 0) {
+          houseGroup.add(treeGroup);
         }
       }
     }, [config, cameraViewMode, cutawayFloor, activeRoomObj?.floor, buildingLayouts, showCutawayFrontWall, liveCatalogAssets, liveCatalogThumbs]);
@@ -7558,6 +7665,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   ? '🚿 Thiết bị nhà vệ sinh'
                   : selectedObject === 'wardrobe'
                   ? '🚪 Tủ quần áo'
+                  : selectedObject === 'plant'
+                  ? '🪴 Cây xanh trong nhà'
+                  : selectedObject === 'gardenTree'
+                  ? '🌳 Cây xanh sân vườn'
                   : 'ℹ️ Thông tin chi tiết'}
               </span>
               <button
@@ -7643,6 +7754,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   matText = 'Sứ tráng men + Inox 304';
                 } else if (selectedObject === 'door') {
                   dimText = `${(config.interior.doorWidth || 2.6).toFixed(2)}m × 0.18m × ${(config.interior.doorHeight || 2.55).toFixed(2)}m`;
+                } else if (selectedObject === 'plant') {
+                  const ps = Math.max(0.5, Math.min(1.4, config.interior.plantScale ?? 1.0));
+                  dimText = `${(0.56 * ps).toFixed(2)}m × ${(0.56 * ps).toFixed(2)}m × ${(0.95 * ps).toFixed(2)}m`;
+                  matText = 'Chậu gốm sứ + Cây xanh nội thất';
+                } else if (selectedObject === 'gardenTree') {
+                  const gs = Math.max(0.5, Math.min(1.4, config.interior.gardenTreeScale ?? 1.0));
+                  dimText = `${(1.1 * gs).toFixed(2)}m × ${(1.1 * gs).toFixed(2)}m × ${(2.05 * gs).toFixed(2)}m`;
+                  matText = 'Cây xanh sân vườn (gọn trong lô đất)';
                 }
 
                 return (
@@ -7803,6 +7922,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   ? 'Bộ thiết bị WC mặc định'
                   : selectedObject === 'floor'
                   ? 'Loại đá hoa / Nền nhà'
+                  : selectedObject === 'plant'
+                  ? '🪴 Cây xanh trong nhà'
+                  : selectedObject === 'gardenTree'
+                  ? '🌳 Cây xanh sân vườn'
                   : 'Màu sơn & Giấy dán tường'}
               </span>
               <button
@@ -7976,7 +8099,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     max={2.0}
                     step={0.1}
                     value={config.interior.lightIntensity ?? 1.15}
-                    onChange={(e) => onUpdateInterior?.({ lightIntensity: parseFloat(e.target.value) })}
+                    onChange={(e) => onUpdateInterior?.({ lightIntensity: Math.round(parseFloat(e.target.value) * 100) / 100 })}
                     className="w-full accent-amber-400 cursor-pointer"
                   />
                 </label>
@@ -8036,7 +8159,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     max={1.35}
                     step={0.05}
                     value={config.interior.stairWidthScale ?? 1.0}
-                    onChange={(e) => onUpdateInterior?.({ stairWidthScale: parseFloat(e.target.value) })}
+                    onChange={(e) => onUpdateInterior?.({ stairWidthScale: Math.round(parseFloat(e.target.value) * 100) / 100 })}
                     className="w-full accent-amber-400 cursor-pointer"
                   />
                 </label>
@@ -8572,7 +8695,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       max={4.5}
                       step={0.1}
                       value={config.interior.doorWidth || 2.6}
-                      onChange={(e) => onUpdateInterior?.({ doorWidth: parseFloat(e.target.value) })}
+                      onChange={(e) => onUpdateInterior?.({ doorWidth: Math.round(parseFloat(e.target.value) * 100) / 100 })}
                       className="w-full accent-amber-400 cursor-pointer"
                     />
                   </label>
@@ -8587,7 +8710,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       max={3.1}
                       step={0.05}
                       value={config.interior.doorHeight || 2.55}
-                      onChange={(e) => onUpdateInterior?.({ doorHeight: parseFloat(e.target.value) })}
+                      onChange={(e) => onUpdateInterior?.({ doorHeight: Math.round(parseFloat(e.target.value) * 100) / 100 })}
                       className="w-full accent-amber-400 cursor-pointer"
                     />
                   </label>
@@ -8610,7 +8733,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       max={Math.max(1, Number(((config.landWidth - (config.interior.doorWidth || 2.6)) / 2 - 0.35).toFixed(1)))}
                       step={0.1}
                       value={config.interior.mainDoorOffsetX || 0}
-                      onChange={(e) => onUpdateInterior?.({ mainDoorOffsetX: parseFloat(e.target.value) })}
+                      onChange={(e) => onUpdateInterior?.({ mainDoorOffsetX: Math.round(parseFloat(e.target.value) * 100) / 100 })}
                       className="w-full accent-amber-400 cursor-pointer"
                     />
                   </label>
@@ -9004,7 +9127,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                               max={2.4}
                               step={0.05}
                               value={curWeight}
-                              onChange={(e) => onResizeRoomWeight(targetRm.floor, targetRm.id, parseFloat(e.target.value))}
+                              onChange={(e) => onResizeRoomWeight(targetRm.floor, targetRm.id, Math.round(parseFloat(e.target.value) * 100) / 100)}
                               className="w-full accent-amber-400 cursor-pointer"
                             />
                             <div className="flex justify-between text-[9px] text-stone-400">
@@ -9291,6 +9414,58 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                         ))}
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* Indoor Plant & Yard Tree Controls (resize, move, remove!) */}
+                {(selectedObject === 'plant' || selectedObject === 'gardenTree') && (
+                  <div className="space-y-2.5">
+                    <div>
+                      <div className="flex items-center justify-between text-[10px] text-stone-300 mb-1">
+                        <span>Kích thước cây (tán gọn trong {selectedObject === 'plant' ? 'phòng' : 'lô đất'}):</span>
+                        <span className="font-mono font-bold text-amber-300">
+                          {Math.round(
+                            ((selectedObject === 'plant'
+                              ? config.interior.plantScale
+                              : config.interior.gardenTreeScale) ?? 1) * 100
+                          )}
+                          %
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={1.4}
+                        step={0.1}
+                        value={
+                          selectedObject === 'plant'
+                            ? config.interior.plantScale ?? 1.0
+                            : config.interior.gardenTreeScale ?? 1.0
+                        }
+                        onChange={(e) => {
+                          const v = Math.round(parseFloat(e.target.value) * 100) / 100;
+                          onUpdateInterior?.(
+                            selectedObject === 'plant' ? { plantScale: v } : { gardenTreeScale: v }
+                          );
+                        }}
+                        className="w-full accent-amber-400 cursor-pointer"
+                      />
+                    </div>
+                    <p className="text-[10px] text-stone-400">
+                      💡 Kéo trực tiếp cây trên màn hình 3D để đổi vị trí, hoặc bấm Xóa để ẩn cây này.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const curHidden = new Set(config.interior?.hiddenObjects || []);
+                        curHidden.add(selectedObject);
+                        onUpdateInterior?.({ hiddenObjects: Array.from(curHidden) });
+                        setSelectedObject(null);
+                      }}
+                      className="w-full py-1.5 px-3 rounded-lg bg-red-500/20 hover:bg-red-500 text-red-200 hover:text-white text-xs font-semibold cursor-pointer"
+                    >
+                      🗑️ Xóa {selectedObject === 'plant' ? 'cây trong nhà' : 'cây sân vườn'}
+                    </button>
                   </div>
                 )}
 

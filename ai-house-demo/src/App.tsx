@@ -1652,7 +1652,9 @@ export default function App() {
                     value={config.landWidth}
                     min={3.5}
                     max={18}
-                    onChange={(val) => setConfig((prev) => ({ ...prev, landWidth: val, landPolygon: undefined }))}
+                    onChange={(val) =>
+                      setConfig((prev) => ({ ...prev, landWidth: Math.round(val * 100) / 100, landPolygon: undefined }))
+                    }
                   />
                   <DimensionInput
                     label="Chiều sâu (m)"
@@ -2499,7 +2501,7 @@ export default function App() {
                   )}
 
                   {cameraViewMode === 'inside' && (
-                    <div className="w-full flex items-center gap-1.5 overflow-x-auto pt-1 pb-0.5 border-t border-stone-100">
+                    <div className="w-full flex flex-wrap items-center gap-1.5 pt-1 pb-0.5 border-t border-stone-100">
                       {allRooms.map((rm) => (
                         <button
                           key={rm.id}
