@@ -588,6 +588,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
     const [selectedWallRoomId, setSelectedWallRoomId] = useState<string | null>(null);
     const [selectedDoorId, setSelectedDoorId] = useState<string | null>(null);
+    // Ephemeral door open/close overrides for readOnly Tour Mode so visitors on shared links can open doors & walk into rooms without mutating the saved design!
+    const [tourDoorOverrides, setTourDoorOverrides] = useState<Record<string, boolean>>({});
+    const [tourAllDoorsOpen, setTourAllDoorsOpen] = useState<boolean | null>(null);
     const [selectedWindowId, setSelectedWindowId] = useState<string | null>(null);
     const [selectedCatalogItemId, setSelectedCatalogItemId] = useState<string | null>(null);
     const [editScope, setEditScope] = useState<'single' | 'all'>('single');
@@ -2165,8 +2168,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       const doorPanelMat = makeDoorMatByType(interiorCfg.doorMaterial);
       const getDoorState = (doorId: string) => {
         const dc = interiorCfg.doorCustoms?.[doorId];
+        const baseOpen = dc?.open ?? Boolean(interiorCfg.doorOpen);
+        const effOpen = readOnly
+          ? doorId in tourDoorOverrides
+            ? tourDoorOverrides[doorId]
+            : tourAllDoorsOpen !== null
+            ? tourAllDoorsOpen
+            : baseOpen
+          : baseOpen;
         return {
-          open: dc?.open ?? Boolean(interiorCfg.doorOpen),
+          open: effOpen,
           mechanism: dc?.mechanism ?? interiorCfg.doorMechanism,
           material: dc?.material ?? interiorCfg.doorMaterial,
           panelMat: dc?.material ? makeDoorMatByType(dc.material) : doorPanelMat,
@@ -3752,8 +3763,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             addMainDoorBox(houseGroup, 0.1, doorH + 0.1, 0.18, dCx + doorW / 2 + 0.05, yBase + doorH / 2, frontZ + 0.02, frameMat);
             addMainDoorBox(houseGroup, doorW + 0.2, 0.12, 0.18, dCx, yBase + doorH + 0.05, frontZ + 0.02, frameMat);
 
+            const mainDoorSt = getDoorState('main-door');
             // Overhead sliding track rail when mechanism === 'sliding'
-            if (interiorCfg.doorMechanism === 'sliding') {
+            if (mainDoorSt.mechanism === 'sliding') {
               addMainDoorBox(houseGroup, doorW * 1.9, 0.08, 0.14, dCx, yBase + doorH + 0.12, frontZ + 0.1, frameMat);
             }
 
@@ -3762,17 +3774,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               const pivotGroup = new THREE.Group();
               const hingeX = dCx + side * (doorW / 2);
               const slideShift =
-                interiorCfg.doorMechanism === 'sliding' && interiorCfg.doorOpen ? side * (leafW * 0.88) : 0;
+                mainDoorSt.mechanism === 'sliding' && mainDoorSt.open ? side * (leafW * 0.88) : 0;
 
               pivotGroup.position.set(hingeX + slideShift, yBase + doorH / 2, frontZ - wallT / 2);
-              if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+              if (mainDoorSt.mechanism === 'swing' && mainDoorSt.open) {
                 // Swing cleanly INWARD into the living room so opening the main door is immediately visible from inside!
                 pivotGroup.rotation.y = -side * 1.32;
               }
 
               const offsetX = -side * (leafW / 2);
               // Leaf border frame
-              addMainDoorBox(pivotGroup, leafW, doorH, 0.06, offsetX, 0, 0, doorPanelMat);
+              addMainDoorBox(pivotGroup, leafW, doorH, 0.06, offsetX, 0, 0, mainDoorSt.panelMat);
               if (interiorCfg.doorMaterial === 'glass-alu') {
                 // Sleek Xingfa aluminum stiles & horizontal bar
                 addMainDoorBox(pivotGroup, 0.055, doorH, 0.08, offsetX - leafW / 2 + 0.03, 0, 0, frameMat);
@@ -6848,7 +6860,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const isDouble = item.kind === 'door-double';
             const dW = (isDouble ? 1.85 : 0.95) * (item.scaleW || 1);
             const dH = isCutawayTop ? Math.min(wallDisplayH - 0.14, 2.2) : 2.25;
-            const isOpen = Boolean(item.powerOn);
+            const isOpen = readOnly
+              ? item.id in tourDoorOverrides
+                ? tourDoorOverrides[item.id]
+                : tourAllDoorsOpen !== null
+                ? tourAllDoorsOpen
+                : Boolean(item.powerOn)
+              : Boolean(item.powerOn);
             const mech = item.doorMechanism || 'swing';
             const dMatType = item.doorMaterial;
             // Sleek architectural door casing (slim 5.5cm trim, barely 2cm proud of wall — no chunky black box!)
@@ -6933,7 +6951,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const wH = isCutawayTop ? Math.min(wallDisplayH - 0.75, 1.35) : 1.45;
             const wY = isCutawayTop ? Math.min(wallDisplayH * 0.52, 1.35) : 1.62;
             const frameDepth = wallT + 0.14;
-            const isOpen = Boolean(item.powerOn);
+            const isOpen = readOnly
+              ? item.id in tourDoorOverrides
+                ? tourDoorOverrides[item.id]
+                : tourAllDoorsOpen !== null
+                ? tourAllDoorsOpen
+                : Boolean(item.powerOn)
+              : Boolean(item.powerOn);
 
             addCatBox(wW + 0.1, 0.065, frameDepth, 0, wY + wH / 2, 0, itemColorMat);
             addCatBox(wW + 0.1, 0.065, frameDepth, 0, wY - wH / 2, 0, itemColorMat);
@@ -6963,7 +6987,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const cW = 2.0 * (item.scaleW || 1);
             const cTopY = isCutawayTop ? Math.min(wallDisplayH - 0.08, 2.42) : 2.72;
             const cH = Math.max(1.5, cTopY - 0.16);
-            const isOpen = Boolean(item.powerOn);
+            const isOpen = readOnly
+              ? item.id in tourDoorOverrides
+                ? tourDoorOverrides[item.id]
+                : tourAllDoorsOpen !== null
+                ? tourAllDoorsOpen
+                : Boolean(item.powerOn)
+              : Boolean(item.powerOn);
             const zOffset = wallT / 2 + 0.09; // sits cleanly on the interior face of the wall/window
 
             // Curtain rod + decorative finials
@@ -7191,7 +7221,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const eW = 1.3 * sc;
             const eD = 1.3 * sc;
             const eH = isCutawayTop ? Math.min(wallDisplayH - 0.05, 2.45) : 2.65;
-            const isOpen = Boolean(item.powerOn);
+            const isOpen = readOnly
+              ? item.id in tourDoorOverrides
+                ? tourDoorOverrides[item.id]
+                : tourAllDoorsOpen !== null
+                ? tourAllDoorsOpen
+                : Boolean(item.powerOn)
+              : Boolean(item.powerOn);
             const steelMat = new THREE.MeshStandardMaterial({ color: '#D1D5DB', roughness: 0.22, metalness: 0.85 });
             const shaftGlass = new THREE.MeshStandardMaterial({ color: '#93C5FD', transparent: true, opacity: 0.35, roughness: 0.08 });
             const ledMat = new THREE.MeshStandardMaterial({ color: '#FBBF24', emissive: '#F59E0B', emissiveIntensity: 1.5 });
@@ -7903,7 +7939,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           houseGroup.add(treeGroup);
         }
       }
-    }, [config, cameraViewMode, cutawayFloor, activeRoomObj?.floor, buildingLayouts, showCutawayFrontWall, liveCatalogAssets, liveCatalogThumbs]);
+    }, [config, cameraViewMode, cutawayFloor, activeRoomObj?.floor, buildingLayouts, showCutawayFrontWall, liveCatalogAssets, liveCatalogThumbs, readOnly, tourDoorOverrides, tourAllDoorsOpen]);
 
     // Add a catalog item via 1-click OR HTML5 drag-and-drop directly onto the 3D floor!
     const addCatalogItem = (kind: CatalogItemKind, clientX?: number, clientY?: number) => {
@@ -8388,6 +8424,32 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       </span>
                     )}
                   </div>
+                  {(selectedPlacedItem.kind === 'door-single' || selectedPlacedItem.kind === 'door-double') && (() => {
+                    const isItemDoorOpen =
+                      selectedPlacedItem.id in tourDoorOverrides
+                        ? tourDoorOverrides[selectedPlacedItem.id]
+                        : tourAllDoorsOpen !== null
+                        ? tourAllDoorsOpen
+                        : Boolean(selectedPlacedItem.powerOn);
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTourDoorOverrides((prev) => ({
+                            ...prev,
+                            [selectedPlacedItem.id]: !isItemDoorOpen,
+                          }))
+                        }
+                        className={`w-full mt-1.5 py-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                          isItemDoorOpen
+                            ? 'bg-emerald-500 text-white border-emerald-400 hover:bg-emerald-600'
+                            : 'bg-amber-500 text-stone-950 border-amber-400 hover:bg-amber-400'
+                        }`}
+                      >
+                        {isItemDoorOpen ? '🔓 CỬA ĐANG MỞ — Bấm để Đóng' : '🚪 CỬA ĐANG ĐÓNG — Bấm để Mở vào phòng'}
+                      </button>
+                    );
+                  })()}
                 </>
               )}
               {selectedObject === 'interiorWall' && (
@@ -8426,20 +8488,59 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   <span className="font-semibold text-white">{config.interior.floorTile}</span>
                 </div>
               )}
-              {selectedObject === 'door' && (
-                <div className="flex items-center justify-between">
-                  <span className="text-stone-400">Chất liệu:</span>
-                  <span className="font-semibold text-white">
-                    {config.interior.doorMaterial === 'wood-oak'
-                      ? 'Gỗ sồi sáng'
-                      : config.interior.doorMaterial === 'wood-walnut'
-                      ? 'Gỗ óc chó trầm'
-                      : config.interior.doorMaterial === 'steel-black'
-                      ? 'Thép đen hiện đại'
-                      : 'Kính nhôm Xingfa'}
-                  </span>
-                </div>
-              )}
+              {selectedObject === 'door' && (() => {
+                const dId = selectedDoorId || 'main-door';
+                const baseOpen = config.interior.doorCustoms?.[dId]?.open ?? Boolean(config.interior.doorOpen);
+                const isTourOpen =
+                  dId in tourDoorOverrides
+                    ? tourDoorOverrides[dId]
+                    : tourAllDoorsOpen !== null
+                    ? tourAllDoorsOpen
+                    : baseOpen;
+                return (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-stone-400">Chất liệu:</span>
+                      <span className="font-semibold text-white">
+                        {config.interior.doorMaterial === 'wood-oak'
+                          ? 'Gỗ sồi sáng'
+                          : config.interior.doorMaterial === 'wood-walnut'
+                          ? 'Gỗ óc chó trầm'
+                          : config.interior.doorMaterial === 'steel-black'
+                          ? 'Thép đen hiện đại'
+                          : 'Kính nhôm Xingfa'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTourDoorOverrides((prev) => ({
+                          ...prev,
+                          [dId]: !isTourOpen,
+                        }))
+                      }
+                      className={`w-full py-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                        isTourOpen
+                          ? 'bg-emerald-500 text-white border-emerald-400 hover:bg-emerald-600'
+                          : 'bg-amber-500 text-stone-950 border-amber-400 hover:bg-amber-400'
+                      }`}
+                    >
+                      {isTourOpen ? '🔓 CỬA ĐANG MỞ — Bấm để Đóng' : '🚪 CỬA ĐANG ĐÓNG — Bấm để Mở vào phòng'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextAll = !(tourAllDoorsOpen ?? isTourOpen);
+                        setTourAllDoorsOpen(nextAll);
+                        setTourDoorOverrides({});
+                      }}
+                      className="w-full py-1.5 rounded-lg text-[10px] font-semibold bg-white/10 hover:bg-white/20 text-stone-200 transition-colors cursor-pointer"
+                    >
+                      {tourAllDoorsOpen ? '🔒 Đóng lại tất cả cửa' : '✨ Mở tất cả cửa để đi tham quan'}
+                    </button>
+                  </div>
+                );
+              })()}
               {selectedObject === 'window' && (
                 <div className="flex items-center justify-between">
                   <span className="text-stone-400">Khung cửa sổ:</span>
