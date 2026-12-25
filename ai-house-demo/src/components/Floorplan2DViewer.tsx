@@ -1850,6 +1850,21 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 🚶 Tham quan 3D phòng này
               </button>
             )}
+            {onApplyRoomAction && floorLayout.rooms.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const lbl = selectedRoomObj2D.label;
+                  onApplyRoomAction({ action: 'remove', floor: activeFloorNum, labelMatch: lbl });
+                  setSelectedRoomId2D(null);
+                  setRecentRoomActionNote(`Đã xóa "${lbl}" khỏi Tầng ${activeFloorNum}`);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/90 hover:bg-red-500 text-white font-bold text-[11px] cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                Xóa phòng này
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setSelectedRoomId2D(null)}

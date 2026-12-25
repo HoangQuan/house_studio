@@ -2,6 +2,7 @@ export type HouseStyle = 'modern' | 'japanese' | 'neoclassical' | 'tropical';
 export type FacadeStyle = 'modern-box' | 'tropical-curved' | 'arch-classic' | 'breeze-block';
 export type StudioBackdrop = 'studio' | 'garden';
 export type RoofType = 'flat' | 'japanese' | 'thai' | 'half-terrace' | 'tum-terrace';
+export type TumStyle = 'rear-open' | 'open-stairbox' | 'pergola-garden' | 'japanese-tum' | 'center-split' | 'corner-l' | (string & {});
 export type LightingMode = 'day' | 'sunset' | 'night';
 export type PaintZone = 'mainWall' | 'accentWall' | 'trim' | 'roof' | 'gate';
 export type PaintBrand = 'Dulux' | 'Jotun' | 'Nippon';
@@ -84,6 +85,9 @@ export type CatalogItemKind =
   | 'shower-head'
   | 'shower-glass'
   | 'bathtub'
+  | 'washing-machine'
+  | 'water-tank'
+  | 'drying-rack'
   | 'plant-pot'
   | 'dining-set'
   | 'stair-compact'
@@ -348,6 +352,7 @@ export interface HouseConfig {
   facadeStyle?: FacadeStyle; // kiểu hình khối mặt tiền nghệ thuật (Hiện đại / Bo cong nhiệt đới / Vòm cổ điển / Gạch bông gió)
   studioBackdrop?: StudioBackdrop; // 'studio' (nền studio kiến trúc kem dịu) | 'garden' (nền sân cỏ)
   roofType: RoofType;
+  tumStyle?: TumStyle; // Kiểu tầng tum khi roofType === 'tum-terrace'
   hasBalcony: boolean;
   hasWoodSlats: boolean;  // lam gỗ/nhôm trang trí
   hasGate: boolean;

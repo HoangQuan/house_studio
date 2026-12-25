@@ -3,6 +3,7 @@ import {
   callBackendAIAnalyze,
   callBackendAIChat,
   callBackendAIComposite,
+  fetchPublicCatalogAssets,
   getSavedServerDesignId,
 } from './backendApi';
 import {
@@ -15,6 +16,36 @@ import {
   RoomType,
 } from '../types/house';
 import { computeBuildingLayout, recommendedFloorsForBedrooms } from '../utils/roomLayout';
+
+// Helper: load live Roof & Tum catalog items from Admin DB to inject directly into AI prompts!
+async function buildDynamicRoofTumPromptBlock(): Promise<string> {
+  try {
+    const assets = await fetchPublicCatalogAssets();
+    const roofs = assets.filter((a) => a.asset_type === 'roof' && a.kind);
+    const tums = assets.filter((a) => a.asset_type === 'tum' && a.kind);
+    if (roofs.length === 0 && tums.length === 0) return '';
+
+    const lines: string[] = [
+      '\nDANH SÁCH MÁI NHÀ & TẦNG TUM TỪ CƠ SỞ DỮ LIỆU ADMIN (ƯU TIÊN CHỌN ĐÚNG MÃ PHÙ HỢP VỚI YÊU CẦU CHỦ NHÀ):',
+    ];
+    if (roofs.length > 0) {
+      lines.push('- Loại Mái nhà (trường "roofType"):');
+      roofs.forEach((r) => {
+        const styleVal = String(r.metadata_json?.roof_style || r.kind);
+        lines.push(`  • "${styleVal}": ${r.name}${r.description ? ` — ${r.description}` : ''}`);
+      });
+    }
+    if (tums.length > 0) {
+      lines.push('- Loại Tầng Tum (trường "tumStyle", dùng khi roofType = "tum-terrace"):');
+      tums.forEach((t) => {
+        lines.push(`  • "${t.kind}": ${t.name}${t.description ? ` — ${t.description}` : ''}`);
+      });
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
 
 // Chính sách phạm vi hỗ trợ (tham khảo chuẩn LMS-ICI scope_policy_block)
 const CONSTRUCTION_SCOPE_POLICY_BLOCK = `CHÍNH SÁCH PHẠM VI HỖ TRỢ CỦA NGÔI NHÀ SỐ (BẮT BUỘC TUÂN THỦ TUYỆT ĐỐI):
@@ -273,9 +304,38 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     patch.hasBasement = !text.includes('bỏ ') && !text.includes('không ');
     changes.push(patch.hasBasement ? 'Thêm tầng bán hầm để xe' : 'Bỏ tầng bán hầm');
   }
-  if (text.includes('tầng lửng') || text.includes('tang lung') || text.includes('thông tầng')) {
-    patch.hasMezzanine = !text.includes('bỏ ') && !text.includes('không ');
-    changes.push(patch.hasMezzanine ? 'Thêm tầng lửng thông tầng' : 'Bỏ tầng lửng');
+  if (
+    text.includes('tum') ||
+    text.includes('sân thượng rộng') ||
+    text.includes('sân rộng để giặt') ||
+    text.includes('sân phơi rộng') ||
+    text.includes('trồng cây tầng thượng') ||
+    text.includes('không mái')
+  ) {
+    patch.roofType = 'tum-terrace';
+    if (text.includes('không mái') || text.includes('mở 100') || text.includes('chỉ hộp thang') || text.includes('mở toàn phần')) {
+      patch.tumStyle = 'open-stairbox';
+      changes.push('Đổi tầng thượng thành Sân thượng mở 100% (chỉ hộp thang, không mái che)');
+    } else if (text.includes('pergola') || text.includes('giàn lam')) {
+      patch.tumStyle = 'pergola-garden';
+      changes.push('Đổi tầng thượng thành Tum + Giàn lam Pergola sân vườn');
+    } else if (text.includes('tum mái nhật') || (text.includes('tum') && text.includes('mái nhật'))) {
+      patch.tumStyle = 'japanese-tum';
+      changes.push('Đổi tầng thượng thành Tum mái Nhật 4 dốc + Sân trước thoáng');
+    } else if (text.includes('tum giữa') || (text.includes('sân trước') && text.includes('sân sau'))) {
+      patch.tumStyle = 'center-split';
+      changes.push('Đổi tầng thượng thành Tum giữa (Sân trà trước + Sân phơi sau)');
+    } else if (text.includes('tum góc') || text.includes('chữ l')) {
+      patch.tumStyle = 'corner-l';
+      changes.push('Đổi tầng thượng thành Tum góc chữ L siêu thoáng');
+    } else {
+      patch.tumStyle = 'rear-open';
+      changes.push('Đổi tầng trên cùng thành Tầng Tum + Sân thượng mở rộng (trồng cây & giặt phơi)');
+    }
+  }
+  if (text.includes('tầng lửng') || text.includes('gác lửng') || text.includes('tang lung') || text.includes('thông tầng')) {
+    patch.hasMezzanine = !text.includes('bỏ ') && !text.includes('xóa ') && !text.includes('không ');
+    changes.push(patch.hasMezzanine ? 'Thêm tầng lửng thông tầng' : 'Xóa tầng lửng');
   }
   if (text.includes('thang máy') || text.includes('thang may') || text.includes('elevator')) {
     patch.hasElevator = !text.includes('bỏ ') && !text.includes('không ');
@@ -729,6 +789,7 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
     // style ("modern"|"japanese"|"neoclassical"|"tropical"),
     // facadeStyle ("modern-box"|"tropical-curved"|"arch-classic"|"breeze-block" — chọn "tropical-curved" nếu chủ nhà muốn nhà nhiệt đới bo cong/ô thoáng/giàn lam, "arch-classic" nếu muốn vòm cong Địa Trung Hải/tân cổ điển, "breeze-block" nếu muốn gạch bông gió, mặc định "modern-box"),
     // roofType ("flat"|"japanese"|"thai"|"half-terrace"|"tum-terrace"),
+    // tumStyle (chỉ điền khi roofType === "tum-terrace", chọn đúng mã từ danh sách Tum DB: "rear-open"|"open-stairbox"|"pergola-garden"|"japanese-tum"|"center-split"|"corner-l"|...),
     // hasBalcony (boolean), hasWoodSlats (boolean), hasGate (boolean), hasGarden (boolean),
     // hasGarage (boolean), hasCar (boolean), hasPool (boolean), hasRooftopGarden (boolean), hasSolarPanels (boolean — lắp tấm pin năng lượng mặt trời trên mái),
     // openPlanLiving (boolean, nên đặt true để phòng khách - bếp thông thoáng hiện đại),
@@ -744,14 +805,17 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
   }
 }`;
 
-  const reqParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [{ text: prompt }];
+  const dynamicRoofTumBlock = await buildDynamicRoofTumPromptBlock();
+  const fullPrompt = dynamicRoofTumBlock ? `${prompt}\n${dynamicRoofTumBlock}` : prompt;
+
+  const reqParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [{ text: fullPrompt }];
   if (photoMatch) {
     reqParts.push({ inlineData: { mimeType: photoMatch[1], data: photoMatch[2] } });
   }
 
   // 1. Ưu tiên gọi Backend Python (ai-house-api: Muse AI + Gemini server-side + lưu ai_call_logs vào PostgreSQL)
   const backendRes = await callBackendAIAnalyze({
-    prompt,
+    prompt: fullPrompt,
     config_json: config,
     land_photo_url: hasPhoto ? resolvedLandDataUrl : null,
     design_id: getSavedServerDesignId(),
@@ -1010,8 +1074,9 @@ QUAN TRỌNG:
 - Nếu người dùng đòi hồ bơi / hồ cá -> đặt hasPool: true.
 - Nếu người dùng đòi sơn màu bên trong phòng -> đặt interiorWallColor: "#HEX".
 - Nếu người dùng muốn mái lửng / nửa mái nửa sân phơi / mái có chỗ phơi quần áo -> PHẢI đặt roofType: "half-terrace" trong patch!
-- Nếu người dùng muốn tầng tum + sân thượng -> PHẢI đặt roofType: "tum-terrace"!
-- Nếu người dùng muốn tầng lửng thông tầng -> đặt hasMezzanine: true; muốn tầng hầm / bán hầm để xe -> đặt hasBasement: true!
+- Nếu người dùng muốn tầng tum + sân thượng rộng / sân phơi rộng / trồng cây tầng thượng / tầng trên chỉ có phòng để đồ và sân phơi -> PHẢI đặt roofType: "tum-terrace" VÀ chọn đúng "tumStyle" phù hợp nhất từ danh sách Tum bên dưới (VD: nói "không mái che / mở 100%" -> tumStyle: "open-stairbox"; nói "giàn lam pergola" -> "pergola-garden"; nói "tum mái Nhật" -> "japanese-tum"; nói "tum giữa" -> "center-split"; nói "tum góc L" -> "corner-l"; mặc định -> "rear-open")!
+- CHỈ đặt hasMezzanine: true khi người dùng NÓI RÕ "gác lửng / tầng lửng / thông tầng" (MẶC ĐỊNH LUÔN LÀ hasMezzanine: false!). Nếu người dùng muốn xóa/bỏ gác lửng -> đặt hasMezzanine: false!
+- Muốn tầng hầm / bán hầm để xe -> đặt hasBasement: true!
 - Nếu người dùng muốn nới rộng / thu hẹp hành lang hoặc kích thước WC (VD: "nới hành lang từ 1,1 lên 1,2m", "hành lang 1,2m", "WC rộng 1,3m") -> PHẢI ghi vào interior: { hallwayWidth: 1.2, wcWidth: 1.3 } (hallwayWidth từ 1.0 đến 1.4m; wcWidth từ 1.0 đến 2.2m)!
 - Nếu người dùng muốn đổi kiểu lan can ban công / sân thượng / sân phơi (lan can kính, lan can sắt, lan can gỗ) -> PHẢI ghi vào interior: { balconyRailingStyle: "glass" | "iron" | "wood", balconyRailingColor?: "#HEX" }!
 - QUY TẮC TRUNG THỰC TUYỆT ĐỐI: CHỈ nói đã cập nhật trên 3D những gì bạn thực sự ghi vào "patch" JSON và KHÁC với cấu hình hiện tại. Nếu người dùng yêu cầu kết cấu đặc biệt chưa có trong schema (VD: "thang máy kính", "cầu thang xoắn ốc", "nhà hình tròn"), PHẢI trả về patch: {} và trả lời trung thực rằng hệ thống 3D hiện chưa hỗ trợ tính năng đó (kèm gợi ý giải pháp gần nhất).
@@ -1026,7 +1091,7 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
     // houseShape ("rectangle"|"l-shape"),
     // style ("modern"|"japanese"|"neoclassical"|"tropical"),
     // facadeStyle ("modern-box"|"tropical-curved"|"arch-classic"|"breeze-block"),
-    // roofType ("flat"|"japanese"|"thai"|"half-terrace"|"tum-terrace"), hasBalcony (boolean), hasWoodSlats (boolean),
+    // roofType ("flat"|"japanese"|"thai"|"half-terrace"|"tum-terrace"), tumStyle ("rear-open"|"open-stairbox"|"pergola-garden"|"japanese-tum"|"center-split"|"corner-l"|...), hasBalcony (boolean), hasWoodSlats (boolean),
     // hasGate (boolean), hasGarden (boolean), hasGarage (boolean), hasCar (boolean),
     // hasPool (boolean), hasRooftopGarden (boolean), hasSolarPanels (boolean), interiorWallColor ("#HEX"),
     // openPlanLiving (boolean), layoutPattern ("mid-stair"|"rear-stair"|"side-villa"), stairPosition ("left"|"center"|"right"),
@@ -1068,7 +1133,8 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
   const deterministicInterior = extractExplicitInteriorPatch(userMessage);
 
   // 1. Ưu tiên gọi Backend Python (Muse AI + Gemini server-side + lưu ai_call_logs vào PostgreSQL)
-  const fullPrompt = `${systemPrompt}\n\nYêu cầu của chủ nhà: "${userMessage}"`;
+  const dynamicRoofTumBlock = await buildDynamicRoofTumPromptBlock();
+  const fullPrompt = `${systemPrompt}${dynamicRoofTumBlock ? `\n${dynamicRoofTumBlock}` : ''}\n\nYêu cầu của chủ nhà: "${userMessage}"`;
   const backendRes = await callBackendAIChat({
     prompt: fullPrompt,
     user_message: userMessage,

@@ -214,6 +214,7 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
   if (Object.keys(restPatch).length > 0) {
     if (restPatch.floors && restPatch.floors !== prev.floors) realAppliedNotes.push(`Đổi thành ${restPatch.floors} tầng`);
     if (restPatch.roofType && restPatch.roofType !== prev.roofType) realAppliedNotes.push(`Đổi kiểu mái`);
+    if (restPatch.tumStyle && restPatch.tumStyle !== prev.tumStyle) realAppliedNotes.push(`Đổi kiểu tầng Tum (${restPatch.tumStyle})`);
     if (restPatch.facadeStyle && restPatch.facadeStyle !== prev.facadeStyle) {
       realAppliedNotes.push(`Đổi mặt tiền: ${FACADE_STYLE_LABELS[restPatch.facadeStyle].label}`);
     }
@@ -2483,7 +2484,7 @@ export default function App() {
 
                   {/* Sub-controls for Cutaway Floor or Inside Room */}
                   {cameraViewMode === 'cutaway' && (
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       {Array.from({ length: config.floors }, (_, i) => i + 1).map((fl) => (
                         <button
                           key={fl}
@@ -2494,11 +2495,68 @@ export default function App() {
                               : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
                           }`}
                         >
-                          Tầng {fl}
+                          {config.roofType === 'tum-terrace' && config.floors >= 2 && fl === config.floors
+                            ? `Tầng ${fl} (Tum & Sân thượng)`
+                            : `Tầng ${fl}`}
                         </button>
                       ))}
                     </div>
                   )}
+
+                  {/* Quick 1-click toggles for Special Floor Structures (Tum + Open Terrace, Mezzanine, Basement) */}
+                  <div className="w-full flex flex-wrap items-center gap-1.5 pt-1 border-t border-stone-100">
+                    <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wide mr-0.5">
+                      Kết cấu đặc biệt:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          roofType: prev.roofType === 'tum-terrace' ? 'flat' : 'tum-terrace',
+                        }))
+                      }
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        config.roofType === 'tum-terrace'
+                          ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                          : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                      }`}
+                    >
+                      {config.roofType === 'tum-terrace' ? '✓ Tầng tum + Sân thượng mở' : '+ Tầng tum + Sân thượng mở'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          hasMezzanine: !prev.hasMezzanine,
+                        }))
+                      }
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        config.hasMezzanine
+                          ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
+                          : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                      }`}
+                    >
+                      {config.hasMezzanine ? '✕ Xóa Gác lửng' : '+ Gác lửng'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          hasBasement: !prev.hasBasement,
+                        }))
+                      }
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        config.hasBasement
+                          ? 'bg-stone-800 text-white border-stone-900 shadow-2xs'
+                          : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                      }`}
+                    >
+                      {config.hasBasement ? '✕ Xóa Bán hầm' : '+ Bán hầm'}
+                    </button>
+                  </div>
 
                   {cameraViewMode === 'inside' && (
                     <div className="w-full flex flex-wrap items-center gap-1.5 pt-1 pb-0.5 border-t border-stone-100">

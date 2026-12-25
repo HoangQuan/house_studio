@@ -128,3 +128,79 @@ Admin có thể đổi quyền **bất cứ lúc nào** ngay tại cột **Quy�
 - File `.GLB` lý tưởng: **0.5 MB – 4 MB** (dưới 50.000 tam giác / polygons).
 - Tránh tải file `.GLB` quá nặng (`> 10 MB`) vì điện thoại có thể load chậm hoặc tốn RAM WebGL.
 - Có thể nén nhanh file `.GLB` bằng công cụ miễn phí online **glTF Report** ([gltf.report](https://gltf.report)) hoặc `gltf-transform` trước khi upload lên Admin.
+
+---
+
+## 5. Tạo & Tùy biến Mái / Tầng Tum cấu trúc mới bằng Parametric Blocks JSON
+
+Khác với đồ nội thất rời (dùng `.GLB`), **Mái nhà (`roof`)** và **Tầng Tum (`tum`)** sử dụng **Parametric JSON** trong ô **`metadata_json`** để:
+- Tự co giãn chuẩn xác theo mọi kích thước đất (`4×12m`, `5×15m`, `8×15m`, nhà chữ L...) mà không bị méo hay sai tỷ lệ.
+- Giữ trọn khả năng tương tác cho người dùng: **đi vào trong tầng tum, kéo vách 2D, thêm/xóa phòng, đặt máy giặt / bồn nước / giàn phơi / cây xanh**.
+- **An toàn 100% với mẫu cũ:** Các mẫu Mái/Tum hiện có không khai báo `blocks` vẫn chạy nguyên bản theo cấu hình tham số cũ (`open_only`, `has_pergola`, `roof_style`...), không ảnh hưởng thiết kế đã lưu.
+
+### A. Cách thao tác nhanh trong Admin
+
+1. Vào **Quản trị (`/admin`) → Tab "Vật phẩm & Vật liệu"** → lọc hoặc chọn `+ Thêm vật phẩm` với Loại = **`Tầng Tum (tum)`** hoặc **`Mái nhà (roof)`**.
+2. Tại mục **Cấu trúc Mái / Tum (JSON)**, bấm một trong **4 nút mẫu khởi tạo nhanh**:
+   - **Tum mái lệch + Pergola** (`shed-pergola`)
+   - **2 khối Tum + Sân giữa** (`twin-courtyard`)
+   - **Tum vòm Địa Trung Hải** (`arch-med`)
+   - **Sân thượng mở + Giàn lam** (`open-pergola`)
+3. Quan sát **Bản vẽ xem trước 2D trực tiếp** ngay bên dưới để kiểm tra vị trí từng khối (màu xanh dương: khối phòng kín; xanh lá: bồn cây; vàng: giàn lam; xám: bồn nước).
+4. Chỉnh tọa độ trong ô JSON nếu muốn → bấm **Lưu**. Nếu có lỗi tọa độ hoặc vượt giới hạn, hệ thống sẽ báo chi tiết từng dòng và **chặn lưu** để bảo vệ bản vẽ 3D.
+
+### B. Hệ tọa độ chuẩn hóa (`0.0 → 1.0`)
+
+Mọi tọa độ khối được nhập theo **tỷ lệ của mặt bằng tầng tum** (tự động nhân theo chiều rộng & chiều sâu thật của ngôi nhà):
+- **`x1`, `x2`** (Trục ngang): `0.0` = mép **trái**, `1.0` = mép **phải**.
+- **`z1`, `z2`** (Trục sâu): `0.0` = mép **sau nhà**, `1.0` = mép **mặt tiền (trước nhà)**.
+
+### C. Các loại khối (`kind`) & kiểu mái (`roof`) hỗ trợ
+
+| `kind` | Ý nghĩa trong 3D | Thuộc tính tùy chọn |
+| :--- | :--- | :--- |
+| **`enclosure`** | Khối phòng Tum kín (có tường, cửa kính mở ra sân, mái riêng) | `roof`: `flat` (mái bằng), `shed-left` / `shed-right` / `shed-front` / `shed-back` (mái lệch 1 mái theo hướng), `japanese` (mái Nhật), `thai` (mái Thái), `arch` (mái vòm cong)<br>`height_m`: chiều cao `2.2` – `4.2` m (mặc định `3.0`)<br>`overhang_m`: độ đua mái `0.0` – `1.2` m (mặc định `0.35`)<br>`door_side`: `auto` \| `front` \| `back` \| `left` \| `right` \| `none`<br>`wall_color` / `roof_color`: mã màu hex (VD: `#334155`) |
+| **`pergola`** | Giàn lam che nắng (gỗ / nhôm) có trụ đỡ, không che kín bầu trời | `height_m`: cao độ giàn lam (`2.2` – `4.2` m)<br>`slats`: số thanh lam (`3` – `16`)<br>`color`: mã màu hex (VD: `#92400e`) |
+| **`planter`** | Bồn cây sân thượng xây gạch/bê tông kèm cây xanh | `height_m`: chiều cao bồn (`0.3` – `1.2` m, mặc định `0.55`)<br>`color`: màu thành bồn |
+| **`water_tank`** | Bồn nước inox đặt trên khung chân kỹ thuật | `color`: màu thân bồn (mặc định inox `#cbd5e1`) |
+
+### D. Ràng buộc an toàn hệ thống tự kiểm tra khi Lưu
+
+- Tối đa **6 khối (`blocks`)** cho một mẫu Tum/Mái.
+- Tọa độ hợp lệ: `0.0 ≤ x1 < x2 ≤ 1.0` và `0.0 ≤ z1 < z2 ≤ 1.0` (không tràn ra ngoài lô đất).
+- Khối phòng kín (`enclosure`) phải rộng và sâu tối thiểu **`0.18`** (18% sàn) để đảm bảo không gian đi lại bên trong.
+- Chiều cao `height_m` nằm trong **`2.2` – `4.2` m** (riêng `planter` là `0.3` – `1.2` m); độ đua mái `overhang_m` trong **`0.0` – `1.2` m**.
+
+### E. Ví dụ JSON đầy đủ (Tum mái lệch + Giàn lam + Bồn cây)
+
+```json
+{
+  "open_only": false,
+  "has_pergola": true,
+  "roof_style": "shed-right",
+  "blocks": [
+    {
+      "kind": "enclosure",
+      "label": "Tum mái lệch",
+      "x1": 0.04, "x2": 0.96, "z1": 0.04, "z2": 0.44,
+      "height_m": 3.1,
+      "roof": "shed-right",
+      "overhang_m": 0.45,
+      "door_side": "front"
+    },
+    {
+      "kind": "pergola",
+      "label": "Giàn lam sân trước",
+      "x1": 0.06, "x2": 0.94, "z1": 0.48, "z2": 0.78,
+      "height_m": 2.9,
+      "slats": 8
+    },
+    {
+      "kind": "planter",
+      "label": "Bồn cây mặt tiền",
+      "x1": 0.06, "x2": 0.94, "z1": 0.86, "z2": 0.96,
+      "height_m": 0.55
+    }
+  ]
+}
+```

@@ -59,6 +59,8 @@ import {
   UserRole,
 } from '../services/authApi';
 
+import { ROOF_TUM_BLOCK_PRESETS, validateRoofTumBlocks } from '../utils/roofTumBlocks';
+
 interface AdminPageProps {
   currentUser: AuthUser | null;
   onBackHome: () => void;
@@ -186,6 +188,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     if (assetType === 'staircase') return 'stair-';
     if (assetType === 'ceiling') return 'ceil-';
     if (assetType === 'wall_art') return 'wall-art-';
+    if (assetType === 'roof') return 'roof-';
+    if (assetType === 'tum') return 'tum-';
     return 'item-';
   };
   const [roleFilter, setRoleFilter] = useState('all');
@@ -195,6 +199,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [editingTpl, setEditingTpl] = useState<Partial<AdminTemplateItem> | null>(null);
   const [editingCat, setEditingCat] = useState<Partial<AdminCatalogItem> | null>(null);
   const [repeatInputText, setRepeatInputText] = useState<string>('');
+  const [metaJsonDraft, setMetaJsonDraft] = useState<string>('');
+  const [metaJsonError, setMetaJsonError] = useState<string | null>(null);
   const [editingPrice, setEditingPrice] = useState<Partial<PricingMaterialItem> | null>(null);
   const [uploadingImageFor, setUploadingImageFor] = useState<'template' | 'catalog' | 'catalog-texture' | null>(null);
   const [uploadingModel, setUploadingModel] = useState(false);
@@ -341,6 +347,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       const cleanedMeta = { ...(editingCat.metadata_json || {}) };
       if (cleanedMeta.texture_repeat_m != null && !Number.isNaN(Number(cleanedMeta.texture_repeat_m))) {
         cleanedMeta.texture_repeat_m = Math.round(Number(cleanedMeta.texture_repeat_m) * 100) / 100;
+      }
+      if ((editingCat.asset_type === 'tum' || editingCat.asset_type === 'roof') && cleanedMeta.blocks != null) {
+        const blkCheck = validateRoofTumBlocks(cleanedMeta.blocks);
+        if (!blkCheck.valid) {
+          setMetaJsonError(blkCheck.errors[0]);
+          setError(`Lỗi cấu trúc blocks: ${blkCheck.errors[0]}`);
+          return;
+        }
+        cleanedMeta.blocks = blkCheck.blocks;
       }
       const payload = { ...editingCat, metadata_json: cleanedMeta };
       if (payload.id) {
@@ -515,6 +530,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <option value="wallpaper">Giấy dán tường</option>
                   <option value="floor_tile">Đá hoa &amp; Sàn</option>
                   <option value="ceiling">Trần nhà</option>
+                  <option value="roof">Mái nhà</option>
+                  <option value="tum">Tầng Tum &amp; Sân thượng</option>
                 </select>
                 <select
                   value={catalogTierFilter}
@@ -927,6 +944,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           setRepeatInputText(
                             meta.texture_repeat_m != null ? String(meta.texture_repeat_m) : ''
                           );
+                          setMetaJsonDraft(JSON.stringify(meta, null, 2));
+                          setMetaJsonError(null);
                           setEditingCat({ ...c, metadata_json: meta });
                         }}
                         className="p-1.5 rounded-lg bg-stone-100 hover:bg-amber-100 text-stone-700 cursor-pointer"
@@ -1570,6 +1589,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <option value="staircase">Cầu thang (staircase)</option>
                   <option value="ceiling">Trần nhà (ceiling)</option>
                   <option value="wall_art">Tranh treo tường (wall_art)</option>
+                  <option value="roof">Kiểu Mái nhà tương tác (roof)</option>
+                  <option value="tum">Kiểu tầng Tum tương tác (tum)</option>
                 </select>
               </label>
               <label className="block">
@@ -1752,8 +1773,175 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 />
               </label>
 
-              {/* 3D Model (.GLB) Upload — ONLY for 3D furniture objects, NOT flat surface materials/walls */}
-              {(editingCat.asset_type || 'furniture') === 'furniture' &&
+              {/* Parametric Roof Structure Config (NO .GLB — keeps 100% interactive 3D architecture!) */}
+              {editingCat.asset_type === 'roof' ? (
+                <div className="block col-span-2 p-3 rounded-xl bg-indigo-50/80 border border-indigo-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-indigo-950">🏡 Cấu hình Mái nhà tương tác (Tham số cấu trúc — không dùng .GLB)</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-[11px] text-indigo-950">
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Dáng mái nền (`roof_style`)</span>
+                      <select
+                        value={String(editingCat.metadata_json?.roof_style || editingCat.kind || 'flat')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), roof_style: e.target.value },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-indigo-300 bg-white font-semibold"
+                      >
+                        <option value="flat">Mái bằng hiện đại</option>
+                        <option value="japanese">Mái Nhật 4 dốc</option>
+                        <option value="thai">Mái Thái chữ A</option>
+                        <option value="half-terrace">Mái lửng (Nửa mái + Sân phơi)</option>
+                        <option value="tum-terrace">Tầng Tum + Sân thượng mở</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Hệ số độ dốc (0–0.5)</span>
+                      <DecimalInput
+                        value={
+                          editingCat.metadata_json?.slope_ratio != null
+                            ? Number(editingCat.metadata_json.slope_ratio)
+                            : 0.24
+                        }
+                        onChangeValue={(v) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: {
+                              ...(editingCat.metadata_json || {}),
+                              slope_ratio: v != null ? Math.max(0, Math.min(0.5, v)) : 0,
+                            },
+                          })
+                        }
+                        placeholder="0.24"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white font-mono font-bold"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Độ văng mái (m)</span>
+                      <DecimalInput
+                        value={
+                          editingCat.metadata_json?.overhang_m != null
+                            ? Number(editingCat.metadata_json.overhang_m)
+                            : 0.55
+                        }
+                        onChangeValue={(v) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: {
+                              ...(editingCat.metadata_json || {}),
+                              overhang_m: v != null ? Math.max(0.1, Math.min(1.2, v)) : 0.55,
+                            },
+                          })
+                        }
+                        placeholder="0.55"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white font-mono font-bold"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[10px] text-indigo-900/90 leading-relaxed">
+                    💡 Admin có thể thêm, sửa, ẩn/hiện hoặc xóa các loại Mái nhà tại đây. Danh sách Mái trên Studio 3D sẽ tự động đồng bộ ngay!
+                  </p>
+                </div>
+              ) : editingCat.asset_type === 'tum' ? (
+                <div className="block col-span-2 p-3 rounded-xl bg-amber-50/80 border border-amber-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-amber-950">🏠 Cấu hình Tầng Tum tương tác (Tham số cấu trúc — không dùng .GLB)</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-[11px] text-amber-950">
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Vị trí khối Tum</span>
+                      <select
+                        value={String(editingCat.metadata_json?.tum_position || 'rear')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), tum_position: e.target.value },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-amber-300 bg-white font-semibold"
+                      >
+                        <option value="rear">Lùi phía sau (Sân trước rộng)</option>
+                        <option value="stair-only">Chỉ hộp thang (Sân mở toàn phần)</option>
+                        <option value="center">Đặt giữa nhà (Sân trước &amp; sau)</option>
+                        <option value="corner-l">Góc chữ L (Sân chữ L thoáng)</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Kiểu mái che khối Tum</span>
+                      <select
+                        value={String(editingCat.metadata_json?.tum_roof || 'flat')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), tum_roof: e.target.value },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-amber-300 bg-white font-semibold"
+                      >
+                        <option value="flat">Mái bằng hiện đại</option>
+                        <option value="japanese">Mái Nhật 4 dốc</option>
+                        <option value="none">Không mái che (Mở 100%)</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Tỷ lệ sâu khối Tum (0.2–0.55)</span>
+                      <DecimalInput
+                        value={
+                          editingCat.metadata_json?.tum_depth_ratio != null
+                            ? Number(editingCat.metadata_json.tum_depth_ratio)
+                            : 0.38
+                        }
+                        onChangeValue={(v) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: {
+                              ...(editingCat.metadata_json || {}),
+                              tum_depth_ratio: v != null ? Math.max(0.2, Math.min(0.55, v)) : 0.38,
+                            },
+                          })
+                        }
+                        placeholder="0.38"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white font-mono font-bold"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 text-[11px] text-amber-950 pt-0.5">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editingCat.metadata_json?.has_pergola)}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), has_pergola: e.target.checked },
+                          })
+                        }
+                      />
+                      <span>🌿 Có giàn lam Pergola sân thượng</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editingCat.metadata_json?.has_water_tank)}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), has_water_tank: e.target.checked },
+                          })
+                        }
+                      />
+                      <span>🛢️ Đặt sẵn bồn nước trên mái Tum</span>
+                    </label>
+                  </div>
+                  <p className="text-[10px] text-amber-900/90 leading-relaxed">
+                    💡 Kiểu Tum dùng tham số cấu trúc để người dùng vẫn <strong>đi vào trong, thêm/xóa phòng, kéo vách 2D–3D và đặt máy giặt/bồn nước/cây cảnh</strong> tự do trên tầng thượng.
+                  </p>
+                </div>
+              ) : (editingCat.asset_type || 'furniture') === 'furniture' &&
               !['partition-brick', 'partition-gypsum', 'wall-custom'].includes(editingCat.kind || '') ? (
               <div className="block col-span-2 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -2058,6 +2246,151 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 </p>
               </div>
               )}
+
+              {/* Advanced Direct JSON Structure Editor (`metadata_json`) + Live 2D Block Preview + Validator for Tum & Roof! */}
+              {(editingCat.asset_type === 'tum' || editingCat.asset_type === 'roof') && (() => {
+                const blkCheck = validateRoofTumBlocks(editingCat.metadata_json?.blocks);
+                return (
+                <div className="block col-span-2 p-3 rounded-xl bg-stone-50 border border-stone-200 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-stone-800 text-[11px]">
+                      ⚙️ Cấu trúc tự do bằng Parametric Blocks JSON (<code>metadata_json</code>)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {Array.isArray(editingCat.metadata_json?.blocks) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextMeta = { ...(editingCat.metadata_json || {}) };
+                            delete nextMeta.blocks;
+                            setEditingCat({ ...editingCat, metadata_json: nextMeta });
+                            setMetaJsonDraft(JSON.stringify(nextMeta, null, 2));
+                            setMetaJsonError(null);
+                          }}
+                          className="text-[10px] font-semibold text-red-600 hover:underline cursor-pointer"
+                        >
+                          ✕ Xóa blocks (về cơ bản)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMetaJsonDraft(JSON.stringify(editingCat.metadata_json || {}, null, 2));
+                          setMetaJsonError(null);
+                        }}
+                        className="text-[10px] font-semibold text-amber-700 hover:underline cursor-pointer"
+                      >
+                        ↻ Đồng bộ từ form trên
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 1-Click Starter Structure Presets */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] text-stone-500 font-semibold">Chèn mẫu cấu trúc mới:</span>
+                    {ROOF_TUM_BLOCK_PRESETS.map((pr) => (
+                      <button
+                        key={pr.id}
+                        type="button"
+                        onClick={() => {
+                          const nextMeta = { ...(editingCat.metadata_json || {}), blocks: pr.blocks };
+                          setEditingCat({ ...editingCat, metadata_json: nextMeta });
+                          setMetaJsonDraft(JSON.stringify(nextMeta, null, 2));
+                          setMetaJsonError(null);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-white hover:bg-amber-50 border border-stone-200 hover:border-amber-300 text-[10px] font-semibold text-stone-700 cursor-pointer transition-colors"
+                      >
+                        {pr.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
+                    <div className="sm:col-span-8">
+                      <textarea
+                        rows={7}
+                        value={metaJsonDraft || JSON.stringify(editingCat.metadata_json || {}, null, 2)}
+                        onChange={(e) => {
+                          const txt = e.target.value;
+                          setMetaJsonDraft(txt);
+                          try {
+                            const parsed = JSON.parse(txt);
+                            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                              const check = validateRoofTumBlocks(parsed.blocks);
+                              setMetaJsonError(check.valid ? null : check.errors[0]);
+                              setEditingCat({ ...editingCat, metadata_json: parsed });
+                            } else {
+                              setMetaJsonError('JSON phải là một đối tượng { ... }');
+                            }
+                          } catch {
+                            setMetaJsonError('Cú pháp JSON chưa hợp lệ (kiểm tra dấu ngoặc / dấu phẩy)');
+                          }
+                        }}
+                        className="w-full px-2.5 py-2 rounded-lg border border-stone-300 bg-white font-mono text-[10.5px] leading-relaxed text-stone-800"
+                      />
+                    </div>
+
+                    {/* Live 2D Top-Down Blueprint Preview of `blocks` */}
+                    <div className="sm:col-span-4 bg-white rounded-lg border border-stone-200 p-2 flex flex-col items-center">
+                      <span className="text-[9.5px] font-bold text-stone-500 uppercase tracking-wide mb-1">
+                        Xem trước 2D (Từ trên xuống)
+                      </span>
+                      <svg viewBox="0 0 120 140" className="w-full max-w-[130px] h-auto">
+                        <text x="60" y="9" textAnchor="middle" fontSize="7" fill="#78716C" fontWeight="700">SAU NHÀ (z=0)</text>
+                        <rect x="10" y="14" width="100" height="110" rx="3" fill="#F5F3EE" stroke="#57534E" strokeWidth="1.5" strokeDasharray="3 2" />
+                        {blkCheck.blocks.length > 0 ? (
+                          blkCheck.blocks.map((b, i) => {
+                            const rx = 10 + b.x1 * 100;
+                            const ry = 14 + b.z1 * 110;
+                            const rw = Math.max(4, (b.x2 - b.x1) * 100);
+                            const rh = Math.max(4, (b.z2 - b.z1) * 110);
+                            const fill =
+                              b.kind === 'enclosure'
+                                ? '#FDE68A'
+                                : b.kind === 'pergola'
+                                ? '#E7E5E4'
+                                : b.kind === 'planter'
+                                ? '#86EFAC'
+                                : '#BAE6FD';
+                            const stroke =
+                              b.kind === 'enclosure'
+                                ? '#B45309'
+                                : b.kind === 'pergola'
+                                ? '#78716C'
+                                : b.kind === 'planter'
+                                ? '#15803D'
+                                : '#0369A1';
+                            return (
+                              <g key={i}>
+                                <rect x={rx} y={ry} width={rw} height={rh} rx="2" fill={fill} stroke={stroke} strokeWidth="1.2" />
+                                <text x={rx + rw / 2} y={ry + rh / 2 + 2.5} textAnchor="middle" fontSize="6" fontWeight="700" fill="#1C1917">
+                                  {b.kind === 'enclosure' ? b.roof || 'flat' : b.kind}
+                                </text>
+                              </g>
+                            );
+                          })
+                        ) : (
+                          <text x="60" y="72" textAnchor="middle" fontSize="7" fill="#A8A29E">
+                            Đang dùng tham số cơ bản
+                          </text>
+                        )}
+                        <text x="60" y="135" textAnchor="middle" fontSize="7" fill="#B45309" fontWeight="700">MẶT TIỀN (z=1)</text>
+                      </svg>
+                    </div>
+                  </div>
+
+                  {metaJsonError ? (
+                    <div className="text-[10px] font-semibold text-red-600">⚠️ {metaJsonError}</div>
+                  ) : !blkCheck.valid ? (
+                    <div className="text-[10px] font-semibold text-red-600">⚠️ {blkCheck.errors[0]}</div>
+                  ) : (
+                    <div className="text-[10px] text-stone-500 leading-relaxed">
+                      ✓ Hợp lệ ({blkCheck.blocks.length > 0 ? `${blkCheck.blocks.length} khối Parametric Blocks` : 'tham số cơ bản'}) — Hệ tọa độ <code>0→1</code> tự co giãn theo mọi kích thước nhà. Loại khối: <code>enclosure</code> (mái: <code>flat</code>, <code>shed-left/right/front/back</code>, <code>japanese</code>, <code>thai</code>, <code>arch</code>), <code>pergola</code>, <code>planter</code>, <code>water_tank</code>.
+                    </div>
+                  )}
+                </div>
+                );
+              })()}
             </div>
             <div className="flex justify-end gap-2 pt-3 border-t border-stone-100">
               <button type="button" onClick={() => setEditingCat(null)} className="px-4 py-2 rounded-xl bg-stone-100 cursor-pointer">

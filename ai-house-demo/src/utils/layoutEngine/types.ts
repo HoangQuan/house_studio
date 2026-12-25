@@ -167,6 +167,7 @@ export interface DesignProgram {
   hasAltar?: boolean;
   hasBasement?: boolean;
   hasMezzanine?: boolean;
+  roofType?: 'flat' | 'japanese' | 'thai' | 'half-terrace' | 'tum-terrace';
   houseShape?: 'rectangle' | 'l-shape';
   landPolygon?: Point2D[];
   sideWindowCount?: number;

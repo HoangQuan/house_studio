@@ -326,6 +326,7 @@ import {
   RoofType,
   RoomRect,
   SofaStyle,
+  TumStyle,
   TVChannel,
   TVMountType,
   TVSizeInch,
@@ -336,6 +337,7 @@ import {
 } from '../types/house';
 import { createFloorTileTexture, createTVScreenTexture, createWallpaperTexture } from '../utils/interiorTextures';
 import { computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
+import { validateRoofTumBlocks } from '../utils/roofTumBlocks';
 import {
   fetchPublicCatalogAssets,
   fetchPublicCatalogThumbs,
@@ -401,6 +403,9 @@ const CATALOG_ITEMS: CatalogMeta[] = [
   { kind: 'partition-gypsum', category: 'living', label: 'Vách ngăn thạch cao', emoji: '⬜', defaultColor: '#F5F3EE', desc: 'Phẳng mịn, len chân tường gọn đẹp', colorable: true },
   { kind: 'partition-brick', category: 'living', label: 'Vách tường gạch', emoji: '🧱', defaultColor: '#B35B3F', desc: 'Tường gạch xây mộc/gạch thẻ nổi khối', colorable: true },
   { kind: 'plant-pot', category: 'living', label: 'Chậu cây xanh', emoji: '🪴', defaultColor: '#3F7D44', desc: 'Trang trí góc phòng', colorable: true },
+  { kind: 'washing-machine', category: 'bathroom', label: 'Máy giặt cửa trước', emoji: '🫧', defaultColor: '#E2E8F0', desc: 'Đặt phòng giặt hoặc sân thượng Tum', hasPower: true, colorable: true },
+  { kind: 'water-tank', category: 'bathroom', label: 'Bồn nước / Bể nước', emoji: '🛢️', defaultColor: '#CBD5E1', desc: 'Bồn inox hoặc bể nước đặt sân thượng', colorable: true },
+  { kind: 'drying-rack', category: 'bathroom', label: 'Giàn phơi inox', emoji: '👕', defaultColor: '#94A3B8', desc: 'Giàn phơi 2 thanh đặt sân thượng / ban công', colorable: true },
   { kind: 'stair-compact', category: 'living', label: 'Cầu thang ướm', emoji: '🪜', defaultColor: '#C99B6B', desc: 'Ướm thử vị trí thang', colorable: true },
   { kind: 'elevator', category: 'living', label: 'Thang máy gia đình', emoji: '🛗', defaultColor: '#334155', desc: 'Lồng kính + cửa inox, đóng/mở', hasPower: true, colorable: true },
 ];
@@ -542,7 +547,7 @@ interface House3DViewerProps {
   onUpdateWindowConfig?: (patch: Partial<Pick<HouseConfig, 'windowStyle' | 'sideWindowCount' | 'frontExtraWindows'>>) => void;
   onUpdateStairConfig?: (patch: Partial<Pick<HouseConfig, 'stairPosition' | 'stairMaterial' | 'stairRailing' | 'hasElevator'>>) => void;
   onUpdateRoofConfig?: (
-    patch: Partial<Pick<HouseConfig, 'roofType' | 'hasRooftopGarden' | 'hasBasement' | 'hasMezzanine' | 'hasSolarPanels'>>
+    patch: Partial<Pick<HouseConfig, 'roofType' | 'tumStyle' | 'hasRooftopGarden' | 'hasBasement' | 'hasMezzanine' | 'hasSolarPanels'>>
   ) => void;
   onUpdateFloorOverride?: (floorNum: number, patch: Partial<FloorWallOverride>) => void;
   onResizeRoomWeight?: (floorNum: number, roomId: string, nextWeight: number) => void;
@@ -1025,33 +1030,42 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         camera.near = 0.04;
         camera.updateProjectionMatrix();
 
-        // Tighten walkable bounds strictly to the active room's inner walls (padded 0.42m inward) so camera NEVER clips through walls or stairs!
-        const padX = Math.min(0.45, Math.max(0.22, roomObj.width * 0.15));
-        const padZ = Math.min(0.45, Math.max(0.22, roomObj.depth * 0.15));
-        walkBoundsRef.current = {
-          minX: roomObj.cx - roomObj.width / 2 + padX,
-          maxX: roomObj.cx + roomObj.width / 2 - padX,
-          minZ: roomObj.cz - roomObj.depth / 2 + padZ,
-          maxZ: roomObj.cz + roomObj.depth / 2 - padZ,
-        };
+        // Allow free-roaming across the ENTIRE active floor's inner footprint so the user can walk
+        // out through open doors into the corridor and other rooms, while solid interior walls (with
+        // doorway cutouts), stairwell & furniture obstacles prevent clipping!
+        const fl = buildingLayoutsRef.current[Math.max(0, roomObj.floor - 1)];
+        const flB = fl?.bounds;
+        const floorPad = 0.34;
+        walkBoundsRef.current = flB
+          ? {
+              minX: flB.minX + floorPad,
+              maxX: flB.maxX - floorPad,
+              minZ: flB.minZ + floorPad,
+              maxZ: flB.maxZ - floorPad,
+            }
+          : {
+              minX: roomObj.cx - roomObj.width / 2 + floorPad,
+              maxX: roomObj.cx + roomObj.width / 2 - floorPad,
+              minZ: roomObj.cz - roomObj.depth / 2 + floorPad,
+              maxZ: roomObj.cz + roomObj.depth / 2 - floorPad,
+            };
 
         // Collect solid obstacle AABBs on this floor (stairwell + placed furniture including TV/plants) with safe stop margin so camera NEVER near-clips into objects!
         const obs: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
-        const fl = buildingLayoutsRef.current[Math.max(0, roomObj.floor - 1)];
         if (fl?.stairwell) {
           const sw = fl.stairwell;
           obs.push({
-            minX: sw.cx - sw.width / 2 - 0.45,
-            maxX: sw.cx + sw.width / 2 + 0.45,
-            minZ: sw.cz - sw.depth / 2 - 0.45,
-            maxZ: sw.cz + sw.depth / 2 + 0.45,
+            minX: sw.cx - sw.width / 2 - 0.2,
+            maxX: sw.cx + sw.width / 2 + 0.2,
+            minZ: sw.cz - sw.depth / 2 - 0.2,
+            maxZ: sw.cz + sw.depth / 2 + 0.2,
           });
         }
         (cfg.interior?.placedItems || []).forEach((it) => {
           if (it.floor !== roomObj.floor) return;
           if (it.kind.startsWith('door-') || it.kind.startsWith('window-') || it.kind.startsWith('curtain-') || it.kind === 'ac-unit') return;
-          const halfW = Math.min(1.25, Math.max(0.38, 0.5 * (it.scaleW || 1))) + 0.42;
-          const halfD = Math.min(1.1, Math.max(0.38, 0.46 * (it.scaleW || 1))) + 0.42;
+          const halfW = Math.min(1.25, Math.max(0.38, 0.5 * (it.scaleW || 1))) + 0.35;
+          const halfD = Math.min(1.1, Math.max(0.38, 0.46 * (it.scaleW || 1))) + 0.35;
           obs.push({
             minX: it.x - halfW,
             maxX: it.x + halfW,
@@ -1064,11 +1078,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
         const eyeY = 0.4 + (roomObj.floor - 1) * fH + 1.55;
         insideEyeYRef.current = eyeY;
+        const padX = Math.min(0.45, Math.max(0.22, roomObj.width * 0.15));
+        const padZ = Math.min(0.45, Math.max(0.22, roomObj.depth * 0.15));
+        const roomMinX = roomObj.cx - roomObj.width / 2 + padX;
+        const roomMaxX = roomObj.cx + roomObj.width / 2 - padX;
+        const roomMinZ = roomObj.cz - roomObj.depth / 2 + padZ;
+        const roomMaxZ = roomObj.cz + roomObj.depth / 2 - padZ;
         const marginX = Math.max(0.28, Math.min(roomObj.width * 0.28, 0.95));
         const marginZ = Math.max(0.28, Math.min(roomObj.depth * 0.28, 0.95));
-        const b = walkBoundsRef.current;
-        const startX = Math.max(b.minX, Math.min(b.maxX, roomObj.cx - marginX));
-        const startZ = Math.max(b.minZ, Math.min(b.maxZ, roomObj.cz + marginZ));
+        const startX = Math.max(roomMinX, Math.min(roomMaxX, roomObj.cx - marginX));
+        const startZ = Math.max(roomMinZ, Math.min(roomMaxZ, roomObj.cz + marginZ));
         const camPos = new THREE.Vector3(startX, eyeY, startZ);
         const lookAtRoom = new THREE.Vector3(roomObj.cx + marginX * 0.35, eyeY - 0.08, roomObj.cz - marginZ * 0.35);
         const dir = lookAtRoom.clone().sub(camPos).normalize();
@@ -1589,12 +1608,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         raycaster.setFromCamera(pointer, camera);
         const hits = raycaster.intersectObjects(houseGroupRef.current.children, true);
 
-        // Priority 1: Check clickable doorway hotspots to enter a room
-        for (const hit of hits) {
-          const roomId = hit.object.userData?.enterRoomId as string | undefined;
-          if (roomId && onEnterRoomRef.current) {
-            onEnterRoomRef.current(roomId);
-            return;
+        // Priority 1: Check clickable doorway hotspots to enter a room (in exterior/cutaway mode; in 'inside' mode, clicking the floor or doorway ring walks smoothly there instead of teleporting/no-oping!)
+        if (cameraModeRef.current !== 'inside') {
+          for (const hit of hits) {
+            const roomId = hit.object.userData?.enterRoomId as string | undefined;
+            if (roomId && onEnterRoomRef.current) {
+              onEnterRoomRef.current(roomId);
+              return;
+            }
           }
         }
 
@@ -1618,7 +1639,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           }
         }
 
-        // Priority 3: Clickable interior objects (and Doors/Windows/Roof in Exterior mode!)
+        // Priority 3: Clickable interior objects (and Doors/Windows/Roof/GardenTree in Exterior mode — NEVER X-ray through solid roof/walls to hidden interior doors!)
         for (const hit of hits) {
           const objType = hit.object.userData?.interiorObject as InteriorObjectType | undefined;
           if (objType === 'ceiling' && cameraModeRef.current === 'inside' && hit.point.y < camera.position.y) {
@@ -1647,6 +1668,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               lastClickedWallRef.current = { floor: hitFloor, x: hit.point.x, z: hit.point.z };
             }
             return;
+          }
+          // In Exterior mode, stop at the first solid painted exterior surface (wall/trim/roof) so clicks NEVER pass through walls to hidden interior doors!
+          if (cameraModeRef.current === 'exterior' && hit.object.userData?.paintZone) {
+            if (hit.object.userData.paintZone === 'roof') {
+              setSelectedObject('roof');
+              onSelectRef.current?.('roof');
+              return;
+            }
+            break;
           }
         }
 
@@ -2474,19 +2504,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           addBox(houseGroup, fW + 0.06, 0.06, fD + 0.06, fCx, yBase - 0.05, fCz, warmWoodSoffitMat);
         }
 
-        // Mezzanine Gallery Floor (Tầng lửng thông tầng nhìn xuống phòng khách!)
+        // Mezzanine Gallery Floor (Tầng lửng thông tầng nhìn xuống phòng khách — clickable to toggle off in 1 click!)
         if (f === 0 && config.hasMezzanine && cameraViewMode !== 'exterior') {
           const mezD = fD * 0.44;
           const mezCz = fBackZ + wallT + mezD / 2;
           const mezY = yBase + fH * 0.64;
-          addBox(houseGroup, fW - wallT * 2.1, 0.14, mezD, fCx, mezY, mezCz, woodFloorMat);
+          addBox(houseGroup, fW - wallT * 2.1, 0.14, mezD, fCx, mezY, mezCz, woodFloorMat, undefined, 'roof');
           // Glass safety railing overlooking the double-height living room
           const mezRailGlass = new THREE.MeshStandardMaterial({ color: '#A7CCE0', transparent: true, opacity: 0.42, roughness: 0.1 });
-          addBox(houseGroup, fW - wallT * 2.2, 0.85, 0.04, fCx, mezY + 0.48, mezCz + mezD / 2 - 0.04, mezRailGlass);
-          addBox(houseGroup, fW - wallT * 2.2, 0.05, 0.07, fCx, mezY + 0.92, mezCz + mezD / 2 - 0.04, woodMat);
+          addBox(houseGroup, fW - wallT * 2.2, 0.85, 0.04, fCx, mezY + 0.48, mezCz + mezD / 2 - 0.04, mezRailGlass, undefined, 'roof');
+          addBox(houseGroup, fW - wallT * 2.2, 0.05, 0.07, fCx, mezY + 0.92, mezCz + mezD / 2 - 0.04, woodMat, undefined, 'roof');
           if (cameraViewMode === 'cutaway' && isCutawayTop) {
-            const mezLabel = createRoomLabelSprite('Tầng lửng thông tầng', `Sàn lửng ${(fW * mezD).toFixed(0)} m²`, 0.58);
+            const mezLabel = createRoomLabelSprite('Tầng lửng (Bấm để tắt)', `Sàn lửng ${(fW * mezD).toFixed(0)} m²`, 0.56);
             mezLabel.position.set(fCx, mezY + 1.35, mezCz);
+            mezLabel.userData.interiorObject = 'roof';
             houseGroup.add(mezLabel);
           }
         }
@@ -2600,6 +2631,32 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           }
         };
 
+        // True Tum + Large Open Terrace Top Floor (Tầng Tum + Sân thượng mở rộng chuẩn nhà phố/biệt thự VN!)
+        const isTumTopFloor =
+          config.roofType === 'tum-terrace' && config.floors >= 2 && f === config.floors - 1;
+        const activeTumStylePre: TumStyle = config.tumStyle || 'rear-open';
+        const dbTumPre = isTumTopFloor
+          ? liveCatalogAssets.find(
+              (a) =>
+                a.asset_type === 'tum' &&
+                (a.kind === activeTumStylePre || a.slug === activeTumStylePre || a.slug === `tum-${activeTumStylePre}`)
+            )
+          : undefined;
+        const tumRoofKindPre = String(
+          dbTumPre?.metadata_json?.tum_roof ||
+            (activeTumStylePre === 'open-stairbox'
+              ? 'none'
+              : activeTumStylePre === 'japanese-tum'
+              ? 'japanese'
+              : 'flat')
+        );
+        const tumBlocksCheck = isTumTopFloor ? validateRoofTumBlocks(dbTumPre?.metadata_json?.blocks) : { valid: true, errors: [], blocks: [] };
+        const customTumBlocks = tumBlocksCheck.valid ? tumBlocksCheck.blocks : [];
+        const hasCustomTumBlocks = isTumTopFloor && customTumBlocks.length > 0;
+        const isFullyOpenRooftop = isTumTopFloor && (tumRoofKindPre === 'none' || hasCustomTumBlocks);
+        const tumDepthActual = Math.max(2.8, Math.min(4.4, fD * 0.38));
+        const tumFrontZ = fBackZ + tumDepthActual;
+
         const extManualDoorsOnFloor = (interiorCfg.placedItems || []).filter(
           (it) => it.floor === f + 1 && (it.kind === 'door-single' || it.kind === 'door-double')
         );
@@ -2636,6 +2693,40 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const ec1 = align === 'start' ? c1 : align === 'end' ? c2 - effLen : segMid - effLen / 2;
             const ec2 = ec1 + effLen;
             const effSegMid = (ec1 + ec2) / 2;
+
+            // Open Terrace on Tum Top Floor: when tumRoof === 'none', ALL 4 outer walls become 1.1m open railing;
+            // otherwise front ~62% of top floor has NO enclosed walls/roof — only 1.1m safety railing!
+            if (
+              isTumTopFloor &&
+              (isFullyOpenRooftop ||
+                sideKey === 'front' ||
+                ((sideKey === 'left' || sideKey === 'right') && effSegMid > tumFrontZ + 0.05))
+            ) {
+              const prefStyle = interiorCfg.balconyRailingStyle || 'glass';
+              const mappedRail: WallRailingMaterial =
+                wCust?.railing && wCust.railing !== 'none'
+                  ? wCust.railing
+                  : prefStyle === 'iron'
+                  ? 'iron-black'
+                  : prefStyle === 'wood'
+                  ? 'wood-slat'
+                  : 'glass';
+              const rx = axis === 'x' ? effSegMid : fixedCoord;
+              const rz = axis === 'x' ? fixedCoord : effSegMid;
+              addBox(
+                houseGroup,
+                axis === 'x' ? effLen : wallT,
+                0.18,
+                axis === 'x' ? wallT : effLen,
+                rx,
+                yBase + 0.09,
+                rz,
+                trimMat,
+                'trim'
+              );
+              renderWallRailing(segId, axis, rx, rz, effLen, yBase + 0.18, 1.06, mappedRail);
+              continue;
+            }
 
             // Open Rear Balcony / Laundry Terrace on upper floors: render curb + prominent 1.1m safety railing
             // instead of a solid flat exterior back wall so the rear balcony glass railing is clearly visible from outside!
@@ -2792,9 +2883,349 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
 
         // Left, Right & Back exterior walls split cleanly per room!
+        if (isTumTopFloor) {
+          zCuts.push(tumFrontZ);
+        }
         buildSegmentedExteriorWall('left', 'z', fLeftX + wallT / 2, fBackZ, fFrontZ, zCuts);
         buildSegmentedExteriorWall('right', 'z', fRightX - wallT / 2, fBackZ, fFrontZ, zCuts);
         buildSegmentedExteriorWall('back', 'x', fBackZ + wallT / 2, fLeftX, fRightX, xCuts);
+
+        // Dedicated Tum Penthouse Architecture on Top Floor — supports BOTH custom Parametric Blocks JSON (`blocks`) AND legacy parameter styles!
+        if (isTumTopFloor && hasCustomTumBlocks) {
+          // Outdoor anti-slip terrace pad across entire rooftop floor (walkableFloor so clicking steps onto the terrace instead of opening Roof settings!)
+          const outdoorTileMat = new THREE.MeshStandardMaterial({ color: '#C7C2B8', roughness: 0.88 });
+          const customTerracePad = addBox(houseGroup, fW - 0.36, 0.04, fD - 0.36, fCx, yBase + 0.11, fCz, outdoorTileMat, undefined, undefined);
+          customTerracePad.userData.walkableFloor = true;
+
+          // Render every Admin-defined Parametric Block scaled cleanly to (fLeftX..fRightX, fBackZ..fFrontZ)
+          const planterMat = new THREE.MeshStandardMaterial({ color: '#E7E5E4', roughness: 0.85 });
+          const foliageMat = new THREE.MeshStandardMaterial({ color: '#3F7D44', roughness: 0.85 });
+          const inoxMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.22, metalness: 0.88 });
+
+          for (const blk of customTumBlocks) {
+            const bx1 = fLeftX + blk.x1 * fW;
+            const bx2 = fLeftX + blk.x2 * fW;
+            const bz1 = fBackZ + blk.z1 * fD;
+            const bz2 = fBackZ + blk.z2 * fD;
+            const bw = Math.max(0.35, bx2 - bx1);
+            const bd = Math.max(0.35, bz2 - bz1);
+            const bcx = (bx1 + bx2) / 2;
+            const bcz = (bz1 + bz2) / 2;
+
+            if (blk.kind === 'enclosure') {
+              const bh = isCutawayTop ? Math.min(wallDisplayH, blk.height_m || fH) : blk.height_m || fH;
+              const ov = blk.overhang_m ?? 0.35;
+              // Determine which wall gets the glass doorway opening
+              let doorSide = blk.door_side || 'auto';
+              if (doorSide === 'auto') {
+                const spaceFront = 1 - blk.z2;
+                const spaceBack = blk.z1;
+                const spaceLeft = blk.x1;
+                const spaceRight = 1 - blk.x2;
+                const maxSpace = Math.max(spaceFront, spaceBack, spaceLeft, spaceRight);
+                doorSide =
+                  maxSpace === spaceFront
+                    ? 'front'
+                    : maxSpace === spaceBack
+                    ? 'back'
+                    : maxSpace === spaceLeft
+                    ? 'left'
+                    : 'right';
+              }
+
+              // 4 enclosure walls (leave wide glass sliding door on doorSide!)
+              const addBlockWall = (side: 'front' | 'back' | 'left' | 'right') => {
+                const isX = side === 'front' || side === 'back';
+                const len = isX ? bw : bd;
+                const wx = side === 'left' ? bx1 + wallT / 2 : side === 'right' ? bx2 - wallT / 2 : bcx;
+                const wz = side === 'back' ? bz1 + wallT / 2 : side === 'front' ? bz2 - wallT / 2 : bcz;
+                if (side === doorSide && len >= 1.4) {
+                  const dW = Math.min(2.0, len * 0.5);
+                  const pW = Math.max(0.25, (len - dW) / 2);
+                  if (isX) {
+                    addBox(houseGroup, pW, bh, wallT, bx1 + pW / 2, yBase + bh / 2, wz, mainWallMat, 'mainWall', 'roof');
+                    addBox(houseGroup, pW, bh, wallT, bx2 - pW / 2, yBase + bh / 2, wz, mainWallMat, 'mainWall', 'roof');
+                    if (bh > 2.2) {
+                      addBox(houseGroup, dW, bh - 2.15, wallT, bcx, yBase + 2.15 + (bh - 2.15) / 2, wz, mainWallMat, 'mainWall', 'roof');
+                    }
+                    addBox(houseGroup, dW - 0.08, Math.min(bh - 0.1, 2.12), 0.06, bcx, yBase + Math.min(bh - 0.1, 2.12) / 2 + 0.05, wz, glassMat, undefined, 'roof');
+                  } else {
+                    addBox(houseGroup, wallT, bh, pW, wx, yBase + bh / 2, bz1 + pW / 2, mainWallMat, 'mainWall', 'roof');
+                    addBox(houseGroup, wallT, bh, pW, wx, yBase + bh / 2, bz2 - pW / 2, mainWallMat, 'mainWall', 'roof');
+                    if (bh > 2.2) {
+                      addBox(houseGroup, wallT, bh - 2.15, dW, wx, yBase + 2.15 + (bh - 2.15) / 2, bcz, mainWallMat, 'mainWall', 'roof');
+                    }
+                    addBox(houseGroup, 0.06, Math.min(bh - 0.1, 2.12), dW - 0.08, wx, yBase + Math.min(bh - 0.1, 2.12) / 2 + 0.05, bcz, glassMat, undefined, 'roof');
+                  }
+                } else {
+                  addBox(
+                    houseGroup,
+                    isX ? bw : wallT,
+                    bh,
+                    isX ? wallT : bd,
+                    wx,
+                    yBase + bh / 2,
+                    wz,
+                    mainWallMat,
+                    'mainWall',
+                    'roof'
+                  );
+                }
+              };
+              addBlockWall('front');
+              addBlockWall('back');
+              addBlockWall('left');
+              addBlockWall('right');
+
+              // Roof geometry for this enclosure block
+              if (!isCutawayTop) {
+                const rType = blk.roof || 'flat';
+                const rw = bw + ov * 2;
+                const rd = bd + ov * 2;
+                const rTopY = yBase + bh;
+                if (rType === 'flat') {
+                  addBox(houseGroup, rw, 0.22, rd, bcx, rTopY + 0.11, bcz, roofMat, 'roof', 'roof');
+                } else if (rType === 'japanese' || rType === 'thai') {
+                  const pitchH = Math.min(2.1, Math.max(0.95, Math.min(bw, bd) * (rType === 'thai' ? 0.36 : 0.24)));
+                  const radius = Math.max(rw, rd) * 0.72;
+                  const coneGeo = new THREE.ConeGeometry(radius, pitchH, 4);
+                  coneGeo.rotateY(Math.PI / 4);
+                  coneGeo.scale(rw / (radius * Math.SQRT2), 1, rd / (radius * Math.SQRT2));
+                  const rMesh = new THREE.Mesh(coneGeo, roofMat);
+                  rMesh.position.set(bcx, rTopY + pitchH / 2 + 0.06, bcz);
+                  rMesh.castShadow = true;
+                  rMesh.receiveShadow = true;
+                  rMesh.userData.paintZone = 'roof';
+                  rMesh.userData.interiorObject = 'roof';
+                  houseGroup.add(rMesh);
+                  addBox(houseGroup, rw, 0.14, rd, bcx, rTopY + 0.05, bcz, trimMat, 'trim', 'roof');
+                } else if (rType === 'arch') {
+                  // Barrel-vault Mediterranean arch roof
+                  const archR = bw / 2 + ov * 0.4;
+                  const archGeo = new THREE.CylinderGeometry(archR, archR, rd, 24, 1, false, 0, Math.PI);
+                  archGeo.rotateZ(Math.PI / 2);
+                  archGeo.rotateY(Math.PI / 2);
+                  archGeo.scale(1, 0.48, 1);
+                  const archMesh = new THREE.Mesh(archGeo, roofMat);
+                  archMesh.position.set(bcx, rTopY + 0.06, bcz);
+                  archMesh.castShadow = true;
+                  archMesh.userData.paintZone = 'roof';
+                  archMesh.userData.interiorObject = 'roof';
+                  houseGroup.add(archMesh);
+                  addBox(houseGroup, rw, 0.14, rd, bcx, rTopY + 0.05, bcz, trimMat, 'trim', 'roof');
+                } else if (rType.startsWith('shed-')) {
+                  // Mono-pitch slanted shed roof (shed-left / shed-right / shed-front / shed-back)
+                  const tiltAngle = 0.18;
+                  const slab = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.2, rd), roofMat);
+                  slab.position.set(bcx, rTopY + 0.32, bcz);
+                  if (rType === 'shed-right') slab.rotation.z = -tiltAngle;
+                  else if (rType === 'shed-left') slab.rotation.z = tiltAngle;
+                  else if (rType === 'shed-front') slab.rotation.x = tiltAngle;
+                  else if (rType === 'shed-back') slab.rotation.x = -tiltAngle;
+                  slab.castShadow = true;
+                  slab.receiveShadow = true;
+                  slab.userData.paintZone = 'roof';
+                  slab.userData.interiorObject = 'roof';
+                  houseGroup.add(slab);
+                }
+              }
+            } else if (blk.kind === 'pergola') {
+              const ph = Math.min(fH, blk.height_m || 2.85);
+              // 4 corner columns + top frame + wood louver beams
+              [bx1 + 0.1, bx2 - 0.1].forEach((px) => {
+                [bz1 + 0.1, bz2 - 0.1].forEach((pz) => {
+                  addBox(houseGroup, 0.11, ph, 0.11, px, yBase + ph / 2, pz, frameMat, undefined, 'roof');
+                });
+              });
+              addBox(houseGroup, bw, 0.12, 0.12, bcx, yBase + ph - 0.06, bz1 + 0.1, frameMat, undefined, 'roof');
+              addBox(houseGroup, bw, 0.12, 0.12, bcx, yBase + ph - 0.06, bz2 - 0.1, frameMat, undefined, 'roof');
+              addBox(houseGroup, 0.12, 0.12, bd, bx1 + 0.1, yBase + ph - 0.06, bcz, frameMat, undefined, 'roof');
+              addBox(houseGroup, 0.12, 0.12, bd, bx2 - 0.1, yBase + ph - 0.06, bcz, frameMat, undefined, 'roof');
+              const count = Math.max(3, Math.min(12, Math.floor(bd / 0.42)));
+              for (let i = 0; i < count; i++) {
+                const rz = bz1 + ((i + 0.5) * bd) / count;
+                addBox(houseGroup, bw - 0.12, 0.09, 0.075, bcx, yBase + ph - 0.05, rz, woodMat, undefined, 'roof');
+              }
+            } else if (blk.kind === 'planter') {
+              addBox(houseGroup, bw, 0.36, bd, bcx, yBase + 0.28, bcz, planterMat, undefined, 'roof');
+              addBox(houseGroup, Math.max(0.2, bw - 0.12), 0.42, Math.max(0.2, bd - 0.12), bcx, yBase + 0.62, bcz, foliageMat, undefined, 'roof');
+            } else if (blk.kind === 'water_tank') {
+              const tLen = Math.min(1.5, Math.max(0.75, bw * 0.85));
+              const tRad = Math.min(0.45, Math.max(0.26, bd * 0.38));
+              addBox(houseGroup, tLen * 0.85, 0.3, tRad * 1.4, bcx, yBase + 0.25, bcz, frameMat, undefined, 'roof');
+              const tank = new THREE.Mesh(new THREE.CylinderGeometry(tRad, tRad, tLen, 16), inoxMat);
+              tank.rotation.z = Math.PI / 2;
+              tank.position.set(bcx, yBase + 0.4 + tRad, bcz);
+              tank.castShadow = true;
+              tank.userData.interiorObject = 'roof';
+              houseGroup.add(tank);
+            }
+          }
+          // Front safety railing along open front edge
+          const prefStyleB = interiorCfg.balconyRailingStyle || 'glass';
+          const mappedRailB: WallRailingMaterial =
+            prefStyleB === 'iron' ? 'iron-black' : prefStyleB === 'wood' ? 'wood-slat' : 'glass';
+          addBox(houseGroup, fW, 0.18, wallT, fCx, yBase + 0.09, fFrontZ - wallT / 2, trimMat, 'trim', 'roof');
+          renderWallRailing(`ext-f${f + 1}-front-tum-blk`, 'x', fCx, fFrontZ - wallT / 2, fW, yBase + 0.18, 1.06, mappedRailB);
+        } else if (isTumTopFloor) {
+          const activeTumStyle: TumStyle = config.tumStyle || 'rear-open';
+          const dbTum = liveCatalogAssets.find(
+            (a) => a.asset_type === 'tum' && (a.kind === activeTumStyle || a.slug === activeTumStyle || a.slug === `tum-${activeTumStyle}`)
+          );
+          const tumMeta = (dbTum?.metadata_json || {}) as Record<string, unknown>;
+          const tumPos = String(
+            tumMeta.tum_position ||
+              (activeTumStyle === 'open-stairbox'
+                ? 'stair-only'
+                : activeTumStyle === 'corner-l'
+                ? 'corner-l'
+                : activeTumStyle === 'center-split'
+                ? 'center'
+                : 'rear')
+          );
+          const tumRoofKind = String(
+            tumMeta.tum_roof ||
+              (activeTumStyle === 'open-stairbox'
+                ? 'none'
+                : activeTumStyle === 'japanese-tum'
+                ? 'japanese'
+                : 'flat')
+          );
+          const tumRatio =
+            typeof tumMeta.tum_depth_ratio === 'number'
+              ? Math.max(0.2, Math.min(0.55, tumMeta.tum_depth_ratio))
+              : tumPos === 'stair-only'
+              ? 0.24
+              : 0.38;
+          const hasPergola =
+            tumMeta.has_pergola != null ? Boolean(tumMeta.has_pergola) : activeTumStyle === 'pergola-garden';
+          const hasWaterTank =
+            tumMeta.has_water_tank != null
+              ? Boolean(tumMeta.has_water_tank)
+              : tumRoofKind === 'flat' && tumPos !== 'stair-only';
+
+          const tumH = wallDisplayH;
+          const isStairOnly = tumPos === 'stair-only';
+          const isCornerL = tumPos === 'corner-l';
+          const isCenterSplit = tumPos === 'center';
+          const tumW = isStairOnly ? Math.max(2.1, Math.min(2.8, fW * 0.42)) : isCornerL ? Math.max(2.6, fW * 0.56) : fW;
+          const tumLeftX = isCornerL || isStairOnly ? fRightX - tumW : fLeftX;
+          const tumCenterX = tumLeftX + tumW / 2;
+          const tumD = Math.max(2.2, Math.min(5.2, fD * tumRatio));
+          const tumBackZ = isCenterSplit ? fCz - tumD / 2 : fBackZ;
+          const tumFrontActualZ = tumBackZ + tumD;
+          const tumCenterZ = tumBackZ + tumD / 2;
+
+          // Build Tum enclosure walls ONLY when tumRoofKind !== 'none' (when 'none', keep a low stair guardrail for 100% open rooftop!)
+          if (tumRoofKind !== 'none') {
+            const doorW = Math.min(2.0, tumW * 0.38);
+            const leftPierW = Math.max(0.32, (tumW - doorW) * 0.42);
+            const rightPierW = Math.max(0.32, tumW - doorW - leftPierW);
+            addBox(houseGroup, leftPierW, tumH, wallT, tumLeftX + leftPierW / 2, yBase + tumH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
+            addBox(houseGroup, rightPierW, tumH, wallT, tumLeftX + tumW - rightPierW / 2, yBase + tumH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
+            const doorCx = tumLeftX + leftPierW + doorW / 2;
+            if (tumH > 2.2) {
+              const lintelH = tumH - 2.18;
+              addBox(houseGroup, doorW, lintelH, wallT, doorCx, yBase + 2.18 + lintelH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
+            }
+            if (isCornerL || isStairOnly) {
+              addBox(houseGroup, wallT, tumH, tumD, tumLeftX + wallT / 2, yBase + tumH / 2, tumCenterZ, mainWallMat, 'mainWall', 'roof');
+            }
+            if (isCenterSplit) {
+              addBox(houseGroup, tumW, tumH, wallT, tumCenterX, yBase + tumH / 2, tumBackZ, mainWallMat, 'mainWall', 'roof');
+            }
+            addBox(houseGroup, doorW - 0.08, Math.min(tumH - 0.1, 2.15), 0.06, doorCx, yBase + Math.min(tumH - 0.1, 2.15) / 2 + 0.05, tumFrontActualZ, glassMat, undefined, 'roof');
+            addBox(houseGroup, doorW, 0.06, 0.12, doorCx, yBase + Math.min(tumH - 0.05, 2.18), tumFrontActualZ, frameMat, undefined, 'roof');
+          } else {
+            // Open rooftop (no overhead roof!): compact 1.1m safety glass surround around stairwell hatch only
+            const prefStyle0 = interiorCfg.balconyRailingStyle || 'glass';
+            const mappedRail0: WallRailingMaterial = prefStyle0 === 'iron' ? 'iron-black' : prefStyle0 === 'wood' ? 'wood-slat' : 'glass';
+            renderWallRailing(`ext-f${f + 1}-stairbox-f`, 'x', tumCenterX, tumFrontActualZ, tumW, yBase + 0.12, 1.05, mappedRail0);
+            renderWallRailing(`ext-f${f + 1}-stairbox-l`, 'z', tumLeftX, tumCenterZ, tumD, yBase + 0.12, 1.05, mappedRail0);
+          }
+
+          // Tum Roof Style: Japanese 4-slope pitched roof vs Modern Flat Overhang Canopy vs None (100% open!)
+          if (!isCutawayTop && tumRoofKind !== 'none') {
+            if (tumRoofKind === 'japanese') {
+              const jRoofH = Math.min(1.65, Math.max(1.05, tumW * 0.22));
+              const ov = 0.55;
+              const radius = Math.max(tumW + ov * 2, tumD + ov * 2) * 0.72;
+              const coneGeo = new THREE.ConeGeometry(radius, jRoofH, 4);
+              coneGeo.rotateY(Math.PI / 4);
+              const sx = (tumW + ov * 2) / (radius * Math.SQRT2);
+              const sz = (tumD + ov * 2) / (radius * Math.SQRT2);
+              coneGeo.scale(sx, 1, sz);
+              const jMesh = new THREE.Mesh(coneGeo, roofMat);
+              jMesh.position.set(tumCenterX, yBase + fH + jRoofH / 2 + 0.06, tumCenterZ);
+              jMesh.castShadow = true;
+              jMesh.receiveShadow = true;
+              jMesh.userData.paintZone = 'roof';
+              jMesh.userData.interiorObject = 'roof';
+              houseGroup.add(jMesh);
+              addBox(houseGroup, tumW + ov * 2, 0.14, tumD + ov * 2, tumCenterX, yBase + fH + 0.05, tumCenterZ, woodMat, 'trim', 'roof');
+            } else {
+              addBox(houseGroup, tumW + 0.45, 0.22, tumD + 0.65, tumCenterX, yBase + fH + 0.11, tumCenterZ + 0.2, roofMat, 'roof', 'roof');
+              if (hasWaterTank) {
+                const inoxMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.22, metalness: 0.88 });
+                const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 1.35, 16), inoxMat);
+                tank.rotation.z = Math.PI / 2;
+                tank.position.set(tumLeftX + tumW - 1.0, yBase + fH + 0.72, tumBackZ + 1.0);
+                tank.castShadow = true;
+                tank.userData.interiorObject = 'roof';
+                houseGroup.add(tank);
+                addBox(houseGroup, 1.15, 0.26, 0.55, tumLeftX + tumW - 1.0, yBase + fH + 0.35, tumBackZ + 1.0, frameMat, undefined, 'roof');
+              }
+            }
+          }
+
+          // Pergola Wood/Steel Sunshade Beams over Front Terrace when hasPergola === true
+          const terraceD = Math.max(1.8, fFrontZ - tumFrontActualZ);
+          const terraceCz = tumFrontActualZ + terraceD / 2;
+          if (!isCutawayTop && hasPergola) {
+            const pergD = Math.min(terraceD - 0.3, 3.2);
+            const pergStartZ = tumFrontActualZ + 0.25;
+            const pergEndZ = pergStartZ + pergD;
+            addBox(houseGroup, 0.12, fH, 0.12, fLeftX + 0.24, yBase + fH / 2, pergEndZ, frameMat, undefined, 'roof');
+            addBox(houseGroup, 0.12, fH, 0.12, fRightX - 0.24, yBase + fH / 2, pergEndZ, frameMat, undefined, 'roof');
+            addBox(houseGroup, fW - 0.36, 0.14, 0.14, fCx, yBase + fH - 0.08, pergEndZ, frameMat, undefined, 'roof');
+            const beamCount = Math.max(4, Math.min(8, Math.floor(pergD / 0.42)));
+            for (let b = 0; b < beamCount; b++) {
+              const bz = pergStartZ + ((b + 0.5) * pergD) / beamCount;
+              addBox(houseGroup, fW - 0.4, 0.1, 0.08, fCx, yBase + fH - 0.06, bz, woodMat, undefined, 'roof');
+            }
+          }
+
+          // Front open terrace: outdoor anti-slip tile pad + built-in green planter boxes along front rail + stainless drying rack!
+          const outdoorTileMat = new THREE.MeshStandardMaterial({ color: '#C7C2B8', roughness: 0.88 });
+          const legacyTerracePad = addBox(houseGroup, fW - 0.36, 0.04, terraceD - 0.24, fCx, yBase + 0.11, terraceCz, outdoorTileMat, undefined, undefined);
+          legacyTerracePad.userData.walkableFloor = true;
+          // Lush planter boxes along the front terrace railing
+          const planterMat = new THREE.MeshStandardMaterial({ color: '#E7E5E4', roughness: 0.85 });
+          const foliageMat = new THREE.MeshStandardMaterial({ color: '#3F7D44', roughness: 0.85 });
+          const planterW = Math.min(2.2, fW * 0.36);
+          addBox(houseGroup, planterW, 0.36, 0.42, fLeftX + planterW / 2 + 0.32, yBase + 0.28, fFrontZ - 0.42, planterMat);
+          addBox(houseGroup, planterW - 0.14, 0.42, 0.32, fLeftX + planterW / 2 + 0.32, yBase + 0.62, fFrontZ - 0.42, foliageMat);
+          if (fW >= 5.2) {
+            addBox(houseGroup, planterW * 0.8, 0.36, 0.42, fRightX - planterW * 0.4 - 0.32, yBase + 0.28, fFrontZ - 0.42, planterMat);
+            addBox(houseGroup, planterW * 0.8 - 0.14, 0.42, 0.32, fRightX - planterW * 0.4 - 0.32, yBase + 0.62, fFrontZ - 0.42, foliageMat);
+          }
+          // Stainless steel laundry drying rack (placed on rear terrace for center-split, else side of terrace)
+          const inoxRackMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.2, metalness: 0.9 });
+          const rackX = fRightX - Math.min(1.6, fW * 0.26);
+          const rackZ = isCenterSplit
+            ? fBackZ + Math.max(0.8, (tumBackZ - fBackZ) * 0.5)
+            : tumFrontActualZ + Math.min(1.4, terraceD * 0.35);
+          const rackLen = Math.min(1.8, fW * 0.3);
+          addBox(houseGroup, 0.035, 1.4, 0.035, rackX - rackLen / 2, yBase + 0.8, rackZ, inoxRackMat);
+          addBox(houseGroup, 0.035, 1.4, 0.035, rackX + rackLen / 2, yBase + 0.8, rackZ, inoxRackMat);
+          addBox(houseGroup, rackLen + 0.08, 0.03, 0.03, rackX, yBase + 1.48, rackZ, inoxRackMat);
+          // Front open terrace safety railing (1.1m)
+          const prefStyle = interiorCfg.balconyRailingStyle || 'glass';
+          const mappedRail: WallRailingMaterial =
+            prefStyle === 'iron' ? 'iron-black' : prefStyle === 'wood' ? 'wood-slat' : 'glass';
+          addBox(houseGroup, fW, 0.18, wallT, fCx, yBase + 0.09, fFrontZ - wallT / 2, trimMat, 'trim', 'roof');
+          renderWallRailing(`ext-f${f + 1}-front-tum`, 'x', fCx, fFrontZ - wallT / 2, fW, yBase + 0.18, 1.06, mappedRail);
+        }
 
         // Golden 3D Cutaway Wall Stretch/Shrink Handles on the 4 Outer Walls (drag directly to grow/shrink floor & rooms!)
         const activeFloorOv = getFloorOverride(config, f + 1);
@@ -3286,8 +3717,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           }
         }
 
-        // ================= FACADE DETAILS (skip front clutter on cutaway top) =================
-        if (!isCutawayTop) {
+        // ================= FACADE DETAILS (skip front clutter on cutaway top & open Tum top floor) =================
+        if (!isCutawayTop && !isTumTopFloor) {
           const accentW = Math.min(houseW * 0.36, 2.5);
           const accentX = f % 2 === 0 ? -houseW / 2 + accentW / 2 + 0.12 : houseW / 2 - accentW / 2 - 0.12;
 
@@ -4101,6 +4532,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const drawSolid = (scx: number, scz: number, sLen: number) => {
             const w = axis === 'x' ? sLen : 0.1;
             const d = axis === 'x' ? 0.1 : sLen;
+            // Record solid interior partition obstacle with tight along-wall padding (0.04m) so open doorways (0.75m+) remain freely walkable!
+            if (effH >= 0.7) {
+              const halfX = axis === 'x' ? sLen / 2 + 0.04 : 0.23;
+              const halfZ = axis === 'x' ? 0.23 : sLen / 2 + 0.04;
+              builtInObstaclesRef.current.push({
+                floor: f + 1,
+                minX: scx - halfX,
+                maxX: scx + halfX,
+                minZ: scz - halfZ,
+                maxZ: scz + halfZ,
+              });
+            }
             const segMatType = wCust?.material || 'default';
             if (segMatType === 'glass') {
               const gMat = new THREE.MeshPhysicalMaterial({
@@ -4702,6 +5145,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 const bathLeftWall = addBox(houseGroup, 0.1, partH, rd, wcLeftX, partMid, room.cz, interiorWallMat, undefined, 'interiorWall');
                 bathLeftWall.userData.wallId = wallId;
                 bathLeftWall.userData.wallRoomId = room.id;
+                builtInObstaclesRef.current.push({
+                  floor: f + 1,
+                  minX: wcLeftX - 0.23,
+                  maxX: wcLeftX + 0.23,
+                  minZ: room.cz - rd / 2 - 0.04,
+                  maxZ: room.cz + rd / 2 + 0.04,
+                });
               }
 
               if (wcRightFacesCorr && !isWcSideDoorRemoved) {
@@ -4714,13 +5164,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 if (frontSegD > 0.1) {
                   addPartitionSegment(`${wallId}-right-F`, 'z', wcRightX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
                 }
+                const wcDoorSt = getDoorState(wcSideDoorId);
                 const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                 const intPivot = new THREE.Group();
                 intPivot.position.set(wcRightX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
-                if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+                if (wcDoorSt.mechanism === 'swing' && wcDoorSt.open) {
                   intPivot.rotation.y = -1.3;
                 }
-                const dLeaf = addBox(intPivot, 0.06, intDoorH, wcDoorW - 0.04, 0, 0, wcDoorW / 2, doorPanelMat, undefined, 'door');
+                const dLeaf = addBox(intPivot, 0.06, intDoorH, wcDoorW - 0.04, 0, 0, wcDoorW / 2, wcDoorSt.panelMat, undefined, 'door');
                 dLeaf.userData.doorId = wcSideDoorId;
                 const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, wcDoorW - 0.14, doorHandleMat, undefined, 'door');
                 dHandle.userData.doorId = wcSideDoorId;
@@ -5604,10 +6055,23 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               labelSprite.position.set(lx, ly, lz);
               labelSprite.userData.enterRoomId = room.id;
               houseGroup.add(labelSprite);
+            }
 
-              // Glowing floor ring at the room entrance (clickable!)
-              const doorX = room.type === 'bathroom' ? room.cx - rw / 2 + 0.35 : room.cx + rw / 2 - 0.55;
-              const doorZ = room.type === 'bathroom' ? room.cz + rd / 2 : room.cz + rd / 2 - 0.22;
+            // Glowing floor walk-target ring: show in BOTH Cutaway (to enter room) AND Inside mode on the active floor (including Rooftop Terrace!)
+            const showFloorRing =
+              showLabel || (cameraViewMode === 'inside' && f + 1 === (activeRoomObj?.floor ?? 1));
+            if (showFloorRing && room.type !== 'skylight') {
+              const isOpenSpace = room.type === 'balcony' || room.type === 'laundry';
+              const doorX = isOpenSpace
+                ? room.cx
+                : room.type === 'bathroom'
+                ? room.cx - rw / 2 + 0.35
+                : room.cx + rw / 2 - 0.55;
+              const doorZ = isOpenSpace
+                ? room.cz
+                : room.type === 'bathroom'
+                ? room.cz + rd / 2
+                : room.cz + rd / 2 - 0.22;
 
               const ringGeo = new THREE.RingGeometry(0.22, 0.34, 28);
               const ringMat = new THREE.MeshBasicMaterial({
@@ -5618,8 +6082,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               });
               const ring = new THREE.Mesh(ringGeo, ringMat);
               ring.rotation.x = -Math.PI / 2;
-              ring.position.set(doorX, yBase + 0.13, doorZ);
+              ring.position.set(doorX, yBase + 0.145, doorZ);
               ring.userData.enterRoomId = room.id;
+              ring.userData.walkableFloor = true;
               houseGroup.add(ring);
               pulseMeshesRef.current.push(ring);
             }
@@ -6300,6 +6765,70 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               addCatBox(0.38, 0.44, 0.38, cx, 0.32, -0.62, lightWoodMat);
               addCatBox(0.38, 0.44, 0.38, cx, 0.32, 0.62, lightWoodMat);
             });
+          } else if (item.kind === 'washing-machine') {
+            // Front-load Washing Machine (Máy giặt cửa trước — placeable inside Tum / laundry / rooftop!)
+            const sc = Math.max(0.7, Math.min(1.5, item.scaleW || 1));
+            const wmW = 0.62 * sc;
+            const wmH = 0.86 * sc;
+            const wmD = 0.6 * sc;
+            addCatBox(wmW, wmH, wmD, 0, 0.1 + wmH / 2, 0, itemColorMat);
+            // Dark control strip + glass drum door
+            addCatBox(wmW - 0.04, 0.12 * sc, 0.02, 0, 0.1 + wmH - 0.09 * sc, wmD / 2 + 0.01, frameMat);
+            const drumRing = new THREE.Mesh(new THREE.CylinderGeometry(0.21 * sc, 0.21 * sc, 0.05, 20), frameMat);
+            drumRing.rotation.x = Math.PI / 2;
+            drumRing.position.set(0, 0.1 + wmH * 0.44, wmD / 2 + 0.02);
+            drumRing.userData.interiorObject = 'catalogItem';
+            drumRing.userData.catalogItemId = item.id;
+            catGroup.add(drumRing);
+            const drumGlass = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.16 * sc, 0.16 * sc, 0.06, 20),
+              new THREE.MeshStandardMaterial({
+                color: item.powerOn !== false ? '#38BDF8' : '#1E293B',
+                roughness: 0.12,
+                metalness: 0.3,
+              })
+            );
+            drumGlass.rotation.x = Math.PI / 2;
+            drumGlass.position.set(0, 0.1 + wmH * 0.44, wmD / 2 + 0.025);
+            drumGlass.userData.interiorObject = 'catalogItem';
+            drumGlass.userData.catalogItemId = item.id;
+            catGroup.add(drumGlass);
+          } else if (item.kind === 'water-tank') {
+            // Rooftop Stainless Water Tank / Reserve Tank (Bồn nước / Bể nước đặt sân thượng)
+            const sc = Math.max(0.65, Math.min(1.8, item.scaleW || 1));
+            const inoxMat = new THREE.MeshStandardMaterial({
+              color: item.color || '#CBD5E1',
+              roughness: 0.22,
+              metalness: 0.82,
+            });
+            // Steel cradle legs
+            addCatBox(1.15 * sc, 0.34 * sc, 0.65 * sc, 0, 0.1 + 0.17 * sc, 0, frameMat);
+            // Horizontal cylindrical stainless tank
+            const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.42 * sc, 0.42 * sc, 1.35 * sc, 20), inoxMat);
+            cyl.rotation.z = Math.PI / 2;
+            cyl.position.set(0, 0.1 + 0.34 * sc + 0.4 * sc, 0);
+            cyl.castShadow = true;
+            cyl.userData.interiorObject = 'catalogItem';
+            cyl.userData.catalogItemId = item.id;
+            catGroup.add(cyl);
+          } else if (item.kind === 'drying-rack') {
+            // Stainless Laundry Drying Rack (Giàn phơi quần áo 2 thanh inox)
+            const sc = Math.max(0.6, Math.min(2.2, item.scaleW || 1));
+            const rW = 1.6 * sc;
+            const rH = 1.48;
+            const rD = 0.56;
+            const inoxMat = new THREE.MeshStandardMaterial({
+              color: item.color || '#E2E8F0',
+              roughness: 0.2,
+              metalness: 0.88,
+            });
+            [-rW / 2 + 0.04, rW / 2 - 0.04].forEach((px) => {
+              addCatBox(0.035, rH, 0.035, px, 0.1 + rH / 2, -rD / 2 + 0.05, inoxMat);
+              addCatBox(0.035, rH - 0.18, 0.035, px, 0.1 + (rH - 0.18) / 2, rD / 2 - 0.05, inoxMat);
+              addCatBox(0.04, 0.04, rD, px, 0.14, 0, inoxMat);
+            });
+            addCatBox(rW, 0.03, 0.03, 0, 0.1 + rH, -rD / 2 + 0.05, inoxMat);
+            addCatBox(rW, 0.03, 0.03, 0, 0.1 + rH - 0.18, rD / 2 - 0.05, inoxMat);
           } else if (item.kind === 'plant-pot') {
             const pSc = Math.max(0.5, Math.min(1.5, item.scaleW || 1));
             const pot = new THREE.Mesh(
@@ -6745,38 +7274,39 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             roughness: 0.06,
             metalness: 0.08,
           });
-          // Low solid perimeter curb (0.35m) + 0.75m safety railing -> 1.1m total rooftop safety rail
-          addBox(houseGroup, topW + 0.3, parapetH, 0.22, topCx, roofBaseY + parapetH / 2, topFrontZ + 0.04, roofMat, 'roof');
-          addBox(houseGroup, topW + 0.3, parapetH, 0.22, topCx, roofBaseY + parapetH / 2, topBackZ, roofMat, 'roof');
-          addBox(houseGroup, 0.22, parapetH, topD + 0.2, topCx - topW / 2 - 0.02, roofBaseY + parapetH / 2, topCz, roofMat, 'roof');
-          addBox(houseGroup, 0.22, parapetH, topD + 0.2, topCx + topW / 2 + 0.02, roofBaseY + parapetH / 2, topCz, roofMat, 'roof');
+          // Solid clickable flat roof deck slab + perimeter curb (clicking anywhere on flat roof opens Roof & Tum picker!)
+          addBox(houseGroup, topW, 0.08, topD, topCx, roofBaseY + 0.04, topCz, roofMat, 'roof', 'roof');
+          addBox(houseGroup, topW + 0.3, parapetH, 0.22, topCx, roofBaseY + parapetH / 2, topFrontZ + 0.04, roofMat, 'roof', 'roof');
+          addBox(houseGroup, topW + 0.3, parapetH, 0.22, topCx, roofBaseY + parapetH / 2, topBackZ, roofMat, 'roof', 'roof');
+          addBox(houseGroup, 0.22, parapetH, topD + 0.2, topCx - topW / 2 - 0.02, roofBaseY + parapetH / 2, topCz, roofMat, 'roof', 'roof');
+          addBox(houseGroup, 0.22, parapetH, topD + 0.2, topCx + topW / 2 + 0.02, roofBaseY + parapetH / 2, topCz, roofMat, 'roof', 'roof');
 
           const upperRailH = totalRailH - parapetH;
           const upperMidY = roofBaseY + parapetH + upperRailH / 2;
           const topBarY = roofBaseY + totalRailH;
-          // Front & Back 1.1m safety railings
+          // Front & Back 1.1m safety railings (clickable -> Roof & Tum picker)
           [topFrontZ + 0.04, topBackZ].forEach((rz) => {
-            addBox(houseGroup, topW, 0.05, 0.06, topCx, topBarY, rz, rPostMat);
+            addBox(houseGroup, topW, 0.05, 0.06, topCx, topBarY, rz, rPostMat, undefined, 'roof');
             if (railStyle === 'glass') {
-              addBox(houseGroup, topW - 0.1, upperRailH - 0.05, 0.025, topCx, upperMidY, rz, rGlassMat);
+              addBox(houseGroup, topW - 0.1, upperRailH - 0.05, 0.025, topCx, upperMidY, rz, rGlassMat, undefined, 'roof');
             } else {
               const pickets = Math.max(6, Math.round(topW / 0.18));
               for (let k = 1; k < pickets; k++) {
                 const kx = topCx - topW / 2 + (k * topW) / pickets;
-                addBox(houseGroup, railStyle === 'wood' ? 0.04 : 0.022, upperRailH, 0.025, kx, upperMidY, rz, rPostMat);
+                addBox(houseGroup, railStyle === 'wood' ? 0.04 : 0.022, upperRailH, 0.025, kx, upperMidY, rz, rPostMat, undefined, 'roof');
               }
             }
           });
           // Left & Right 1.1m safety railings
           [topCx - topW / 2 - 0.02, topCx + topW / 2 + 0.02].forEach((rx) => {
-            addBox(houseGroup, 0.06, 0.05, topD, rx, topBarY, topCz, rPostMat);
+            addBox(houseGroup, 0.06, 0.05, topD, rx, topBarY, topCz, rPostMat, undefined, 'roof');
             if (railStyle === 'glass') {
-              addBox(houseGroup, 0.025, upperRailH - 0.05, topD - 0.1, rx, upperMidY, topCz, rGlassMat);
+              addBox(houseGroup, 0.025, upperRailH - 0.05, topD - 0.1, rx, upperMidY, topCz, rGlassMat, undefined, 'roof');
             }
           });
 
           for (let b = 0; b < 5; b++) {
-            addBox(houseGroup, topW * 0.88, 0.14, 0.18, topCx, roofBaseY + totalRailH + 0.12, topFrontZ - 0.6 - b * 0.65, woodMat);
+            addBox(houseGroup, topW * 0.88, 0.14, 0.18, topCx, roofBaseY + totalRailH + 0.12, topFrontZ - 0.6 - b * 0.65, woodMat, undefined, 'roof');
           }
 
           if (config.hasRooftopGarden) {
@@ -6785,15 +7315,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             addBox(houseGroup, 0.9, 0.72, 0.9, topCx, roofBaseY + 0.4, topCz, lightWoodMat);
           }
         } else if (config.roofType === 'tum-terrace') {
-          // Rooftop Tum Penthouse + Front/Back Open Terraces (Tầng tum + Sân thượng chuẩn nhà phố Việt Nam!)
-          const tumW = topW * 0.78;
+          // For 2+ floors, the top floor itself IS the Tum + Wide Open Terrace — do NOT fall through to Thai roof!
+          if (config.floors < 2) {
+            const tumW = topW * 0.78;
           const tumD = topD * 0.42;
           const tumH = 2.75;
           const tumCz = topCz - topD * 0.04;
-          // Tum enclosed penthouse box + glass sliding door + flat overhang canopy
-          addBox(houseGroup, tumW, tumH, tumD, topCx, roofBaseY + tumH / 2, tumCz, mainWallMat, 'mainWall');
-          addBox(houseGroup, tumW + 0.4, 0.22, tumD + 0.5, topCx, roofBaseY + tumH + 0.11, tumCz + 0.15, roofMat, 'roof');
-          addBox(houseGroup, tumW * 0.55, 2.05, 0.08, topCx, roofBaseY + 1.05, tumCz + tumD / 2 + 0.02, glassMat);
+          // Tum enclosed penthouse box + glass sliding door + flat overhang canopy (clickable to switch Tum/Roof style!)
+          addBox(houseGroup, tumW, tumH, tumD, topCx, roofBaseY + tumH / 2, tumCz, mainWallMat, 'mainWall', 'roof');
+          addBox(houseGroup, tumW + 0.4, 0.22, tumD + 0.5, topCx, roofBaseY + tumH + 0.11, tumCz + 0.15, roofMat, 'roof', 'roof');
+          addBox(houseGroup, tumW * 0.55, 2.05, 0.08, topCx, roofBaseY + 1.05, tumCz + tumD / 2 + 0.02, glassMat, undefined, 'roof');
           // Full perimeter rooftop terrace safety parapet + glass railing
           const pH = 0.95;
           const rGlass = new THREE.MeshStandardMaterial({ color: '#A7CCE0', transparent: true, opacity: 0.42, roughness: 0.1 });
@@ -6814,6 +7345,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           addBox(houseGroup, 0.04, 1.5, 0.04, topCx - rackW / 2, roofBaseY + 0.78, rackZ, inoxMat);
           addBox(houseGroup, 0.04, 1.5, 0.04, topCx + rackW / 2, roofBaseY + 0.78, rackZ, inoxMat);
           addBox(houseGroup, rackW + 0.1, 0.035, 0.035, topCx, roofBaseY + 1.5, rackZ, inoxMat);
+          }
         } else if (config.roofType === 'half-terrace') {
           // Half-Terrace Roof (Mái lửng: Nửa trước mái dốc Nhật sang trọng + Nửa sau sân phơi thoáng gió có lan can & giàn phơi!)
           const frontRoofD = topD * 0.56;
@@ -7604,12 +8136,25 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
         {activePaintZone && cameraViewMode === 'exterior' && (
           <div className="pointer-events-none absolute top-3 left-3 bg-white/90 backdrop-blur-sm border border-stone-200 px-3 py-1.5 rounded-full text-xs font-medium text-stone-700 shadow-sm">
-            Mẹo: Nhấp trực tiếp lên tường, mái hoặc cổng 3D để chọn vùng sơn
+            Mẹo: Nhấp trực tiếp lên tường, mái hoặc cổng 3D để chọn vùng sơn / đổi loại mái
           </div>
+        )}
+        {!readOnly && cameraViewMode === 'exterior' && onUpdateRoofConfig && (
+          <button
+            type="button"
+            onClick={() => setSelectedObject((prev) => (prev === 'roof' ? null : 'roof'))}
+            className={`absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold shadow-md border transition-colors cursor-pointer ${
+              selectedObject === 'roof'
+                ? 'bg-amber-500 text-stone-950 border-amber-600'
+                : 'bg-stone-900/90 hover:bg-stone-800 text-amber-300 border-amber-400/40'
+            }`}
+          >
+            🏠 Đổi loại Mái &amp; Tum
+          </button>
         )}
         {cameraViewMode === 'inside' && activeRoomObj && (
           <>
-            <div className="absolute top-3 left-3 right-3 flex flex-wrap items-start justify-between gap-2 pointer-events-none">
+            <div className={`absolute top-3 left-3 ${readOnly ? 'right-3' : 'right-48'} z-20 flex flex-wrap items-start justify-between gap-2 pointer-events-none`}>
               <div className="bg-stone-900/85 backdrop-blur-sm text-white px-3.5 py-2 rounded-xl text-xs shadow-md border border-amber-400/40">
                 <div className="font-bold text-amber-300">
                   Tầng {activeRoomObj.floor} • {activeRoomObj.label}: {activeRoomObj.width}m × {activeRoomObj.depth}m ({activeRoomObj.areaM2} m²)
@@ -7671,7 +8216,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
         {/* Read-Only Tour Mode Info Card: shows item/material specs cleanly without allowing edits or dragging */}
         {readOnly && selectedObject && config.interior && (
-          <div className="absolute bottom-14 left-3 z-20 w-72 bg-stone-900/94 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-xl overflow-hidden">
+          <div className="absolute bottom-14 left-3 z-30 w-72 max-h-[calc(100%-8.75rem)] overflow-y-auto bg-stone-900/94 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-xl">
             <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5">
               <span className="text-xs font-bold text-amber-300 truncate pr-2">
                 {selectedObject === 'catalogItem' && selectedPlacedMeta
@@ -7746,6 +8291,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     'desk-office': [1.3, 0.65, 0.75],
                     'bookshelf': [1.2, 0.36, 2.0],
                     'plant-pot': [0.55, 0.55, 1.2],
+                    'washing-machine': [0.62, 0.6, 0.86],
+                    'water-tank': [1.35, 0.84, 1.16],
+                    'drying-rack': [1.6, 0.56, 1.48],
                   };
                   const bd = baseDims[k] || [1.0, 0.6, 0.85];
                   dimText = fmtDim(bd[0], bd[1], bd[2]);
@@ -7920,7 +8468,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         {/* Floating Interior / Door Object Inspector Menu (hidden in readOnly tour mode) */}
         {!readOnly && selectedObject && config.interior && (
           <div
-            className={`absolute bottom-14 left-3 z-20 w-72 max-h-[calc(100%-5.5rem)] flex flex-col bg-stone-900/94 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-xl overflow-hidden transition-opacity duration-150 ${
+            className={`absolute bottom-14 left-3 z-30 w-72 ${
+              cameraViewMode === 'inside' ? 'max-h-[calc(100%-11.75rem)]' : 'max-h-[calc(100%-8.75rem)]'
+            } flex flex-col bg-stone-900/94 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-xl overflow-hidden transition-opacity duration-150 ${
               isDragging3D ? 'opacity-0 pointer-events-none' : 'opacity-100'
             }`}
           >
@@ -7977,35 +8527,132 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             </div>
             <div className="overflow-y-auto px-3.5 py-2.5 space-y-2.5">
 
-            {/* Roof Style & Special Floors Controls (click on Roof in 3D!) */}
+            {/* Roof Style & Tum Type Switcher (click directly on any Roof or Tum in 3D!) */}
             {selectedObject === 'roof' && (
               <div className="space-y-2.5">
                 <div>
-                  <span className="text-[10px] text-stone-400 block mb-1.5">Chọn kiểu mái nhà:</span>
+                  <span className="text-[10px] text-stone-400 block mb-1.5">1 · Chọn loại Mái nhà (từ thư viện Admin — thay thế mái cũ):</span>
                   <div className="grid grid-cols-2 gap-1.5">
-                    {(
-                      [
-                        ['flat', 'Mái bằng hiện đại'],
-                        ['japanese', 'Mái Nhật'],
-                        ['thai', 'Mái Thái'],
-                        ['half-terrace', 'Mái lửng (Sân phơi)'],
-                        ['tum-terrace', 'Tầng tum + Sân thượng'],
-                      ] as Array<[RoofType, string]>
-                    ).map(([rt, lbl]) => (
-                      <button
-                        key={rt}
-                        onClick={() => onUpdateRoofConfig?.({ roofType: rt })}
-                        className={`py-2 px-2 rounded-lg text-[10px] font-semibold text-left cursor-pointer ${
-                          rt === 'tum-terrace' ? 'col-span-2 text-center' : ''
-                        } ${
-                          config.roofType === rt
-                            ? 'bg-amber-500 text-white shadow-xs'
-                            : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                        }`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
+                    {(() => {
+                      const defaultRoofs: Array<{
+                        kind: string;
+                        roofStyle: RoofType;
+                        label: string;
+                        tier: 'free' | 'login' | 'paid';
+                      }> = [
+                        { kind: 'flat', roofStyle: 'flat', label: '🏢 Mái bằng hiện đại', tier: 'free' },
+                        { kind: 'japanese', roofStyle: 'japanese', label: '🏯 Mái Nhật', tier: 'free' },
+                        { kind: 'thai', roofStyle: 'thai', label: '🏡 Mái Thái', tier: 'free' },
+                        { kind: 'half-terrace', roofStyle: 'half-terrace', label: '🌤️ Mái lửng (Sân phơi)', tier: 'free' },
+                        { kind: 'tum-terrace', roofStyle: 'tum-terrace', label: '🏠 Tầng tum + Sân thượng mở', tier: 'free' },
+                      ];
+                      const dbRoofs = liveCatalogAssets.filter((a) => a.asset_type === 'roof' && a.kind);
+                      const validRoofStyles = new Set<RoofType>(['flat', 'japanese', 'thai', 'half-terrace', 'tum-terrace']);
+                      const roofList =
+                        dbRoofs.length > 0
+                          ? dbRoofs.map((a) => {
+                              const rawStyle = String(a.metadata_json?.roof_style || a.kind) as RoofType;
+                              return {
+                                kind: a.kind,
+                                roofStyle: validRoofStyles.has(rawStyle) ? rawStyle : ('flat' as RoofType),
+                                label: `${a.icon || '🏠'} ${a.name}`,
+                                tier: getAssetAccessTier(a),
+                              };
+                            })
+                          : defaultRoofs;
+                      return roofList.map((rItem) => (
+                        <button
+                          key={rItem.kind}
+                          type="button"
+                          onClick={() => {
+                            if (!checkAssetAccess(rItem.tier, rItem.label)) return;
+                            onUpdateRoofConfig?.({ roofType: rItem.roofStyle });
+                          }}
+                          className={`py-2 px-2 rounded-lg text-[10px] font-semibold text-left cursor-pointer flex items-center justify-between gap-1 ${
+                            rItem.roofStyle === 'tum-terrace' ? 'col-span-2 justify-center' : ''
+                          } ${
+                            config.roofType === rItem.roofStyle
+                              ? 'bg-amber-500 text-white shadow-xs'
+                              : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                          }`}
+                        >
+                          <span className="truncate">{rItem.label}</span>
+                          {isAssetLocked(rItem.tier) && (
+                            <span
+                              className={`px-1 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
+                                rItem.tier === 'paid' ? 'bg-amber-400 text-stone-950' : 'bg-sky-500 text-white'
+                              }`}
+                            >
+                              {rItem.tier === 'paid' ? '👑' : '🔒'}
+                            </span>
+                          )}
+                        </button>
+                      ));
+                    })()}
+                  </div>
+                </div>
+
+                {/* Tum Style Picker: dynamically loaded from Admin DB (`asset_type === 'tum'`) — NO .GLB, 100% interactive rooms/walls! */}
+                <div className="pt-2 border-t border-white/10">
+                  <span className="text-[10px] text-amber-300 font-semibold block mb-1.5">
+                    2 · Chọn loại Tum (từ thư viện Admin — thêm/xóa phòng &amp; đặt đồ tự do):
+                  </span>
+                  <div className="grid grid-cols-1 gap-1">
+                    {(() => {
+                      const defaultTumList: Array<{ kind: string; title: string; desc: string; tier: 'free' | 'login' | 'paid' }> = [
+                        { kind: 'rear-open', title: '🏠 Tum sau + Sân trước rộng', desc: 'Tum gọn sau 38%, sân mở 62% trồng cây & phơi đồ', tier: 'free' },
+                        { kind: 'open-stairbox', title: '☀️ Sân thượng mở 100% (Không mái che)', desc: 'Chỉ hộp cầu thang gọn, toàn bộ sân thượng thoáng mở', tier: 'free' },
+                        { kind: 'pergola-garden', title: '🌿 Tum + Giàn lam Pergola', desc: 'Thêm giàn lam che nắng bán phần trên sân thượng', tier: 'free' },
+                        { kind: 'japanese-tum', title: '⛩️ Tum mái Nhật 4 dốc', desc: 'Khối tum lợp mái Nhật sang trọng + sân trước thoáng', tier: 'free' },
+                        { kind: 'center-split', title: '↔️ Tum giữa (Sân trước + Sân sau)', desc: 'Sân trà phía trước + sân phơi kín đáo phía sau', tier: 'free' },
+                        { kind: 'corner-l', title: '📐 Tum góc chữ L siêu thoáng', desc: 'Khối tum gọn góc phải, sân thượng chữ L cực rộng', tier: 'free' },
+                      ];
+                      const dbTums = liveCatalogAssets.filter((a) => a.asset_type === 'tum' && a.kind);
+                      const mergedTums =
+                        dbTums.length > 0
+                          ? dbTums.map((a) => ({
+                              kind: a.kind,
+                              title: `${a.icon || '🏠'} ${a.name}`,
+                              desc: a.description || 'Kiểu tầng tum tương tác cấu hình trong Admin',
+                              tier: getAssetAccessTier(a),
+                            }))
+                          : defaultTumList;
+                      return mergedTums.map((tItem) => {
+                        const isActive =
+                          config.roofType === 'tum-terrace' && (config.tumStyle || 'rear-open') === tItem.kind;
+                        return (
+                          <button
+                            key={tItem.kind}
+                            type="button"
+                            onClick={() => {
+                              if (!checkAssetAccess(tItem.tier, tItem.title)) return;
+                              onUpdateRoofConfig?.({ roofType: 'tum-terrace', tumStyle: tItem.kind });
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-emerald-500 text-white shadow-xs'
+                                : 'bg-white/8 text-stone-200 hover:bg-white/18'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[11px] font-bold leading-tight">{tItem.title}</span>
+                              {isAssetLocked(tItem.tier) && (
+                                <span
+                                  className={`px-1.5 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
+                                    tItem.tier === 'paid' ? 'bg-amber-400 text-stone-950' : 'bg-sky-500 text-white'
+                                  }`}
+                                >
+                                  {tItem.tier === 'paid' ? '👑 PRO' : '🔒 Login'}
+                                </span>
+                              )}
+                            </div>
+                            <div className={`text-[9px] mt-0.5 ${isActive ? 'text-emerald-50' : 'text-stone-400'}`}>
+                              {tItem.desc}
+                            </div>
+                          </button>
+                        );
+                      });
+                    })()}
                   </div>
                 </div>
 
@@ -9912,12 +10559,21 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       selectedPlacedItem.kind === 'elevator' ||
                       selectedPlacedItem.kind === 'altar-cabinet' ||
                       selectedPlacedItem.kind === 'wine-cabinet' ||
-                      selectedPlacedItem.kind === 'plant-pot') && (
+                      selectedPlacedItem.kind === 'plant-pot' ||
+                      selectedPlacedItem.kind === 'washing-machine' ||
+                      selectedPlacedItem.kind === 'water-tank' ||
+                      selectedPlacedItem.kind === 'drying-rack') && (
                       <label className="block">
                         <div className="flex justify-between text-[10px] text-stone-300 mb-0.5">
                           <span>
                             {selectedPlacedItem.kind === 'plant-pot'
                               ? 'Kích thước chậu cây (gọn trong phòng)'
+                              : selectedPlacedItem.kind === 'washing-machine'
+                              ? 'Kích thước máy giặt'
+                              : selectedPlacedItem.kind === 'water-tank'
+                              ? 'Dung tích / Kích thước bồn nước'
+                              : selectedPlacedItem.kind === 'drying-rack'
+                              ? 'Chiều dài giàn phơi inox'
                               : selectedPlacedItem.kind === 'fridge'
                               ? 'Cỡ tủ lạnh (Mini ↔ 2 cánh lớn)'
                               : selectedPlacedItem.kind === 'bathtub'

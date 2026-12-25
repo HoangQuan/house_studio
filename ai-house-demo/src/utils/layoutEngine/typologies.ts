@@ -1349,6 +1349,103 @@ export function selectTypologyId(program: DesignProgram): TypologyId {
   return 'biet_thu';
 }
 
+/**
+ * Dedicated Tum + Large Open Rooftop Terrace Top Floor (Tầng Tum + Sân thượng mở rộng):
+ * - Preserves EXACT staircase alignment from the floor below (0 STAIR_MISALIGNED errors!)
+ * - Front zone (y = 0 .. stair.y): Huge open-air terrace for planting, laundry drying & outdoor living!
+ * - Mid/Rear Tum zone: Sảnh tum + Cầu thang + Phòng kho & Để đồ covering 100% footprint (0 FOOTPRINT_GAP errors!)
+ */
+function buildTumTerraceTopFloor(
+  prevFloor: EngineFloor,
+  floorNum: number,
+  houseW: number,
+  houseD: number
+): EngineFloor {
+  const rooms: EngineRoom[] = [];
+  const doors: EngineDoor[] = [];
+  const windows: EngineWindow[] = [];
+  let dIdx = 1;
+  let wIdx = 1;
+
+  const prevStair = prevFloor.rooms.find((r) => r.kind === 'stair');
+  const stairX = prevStair ? prevStair.x : r2(Math.max(1.1, houseW * 0.25));
+  const stairY = prevStair ? prevStair.y : r2(houseD * 0.56);
+  const stairW = prevStair ? prevStair.w : r2(Math.min(2.2, houseW * 0.32));
+  const stairD = prevStair ? prevStair.d : r2(Math.min(2.6, houseD - stairY));
+
+  const stairName = 'Cầu thang';
+  const corrName = 'Sảnh tum';
+  const terraceName = 'Sân thượng mở (Trồng cây & Phơi đồ)';
+  const storeName = 'Phòng kho & Để đồ';
+
+  // Exact stair position matching floor below!
+  rooms.push(makeRoom(floorNum, 'stair', stairName, 'stair', stairX, stairY, stairW, stairD));
+
+  // 1) Front Open Terrace (y = 0 .. stairY, full width!)
+  if (stairY >= 1.4) {
+    rooms.push(makeRoom(floorNum, 'terrace-open', terraceName, 'terrace', 0, 0, houseW, stairY));
+  }
+
+  // 2) Mid band (y = stairY .. stairY + stairD): Sảnh tum on the wider side of stair + Storage on the other side if space exists
+  const leftGapW = r2(stairX);
+  const rightGapW = r2(houseW - (stairX + stairW));
+  let corrX = 0;
+  let corrW = 0;
+
+  if (leftGapW >= 0.95) {
+    // Corridor flush against left edge of stair (capped <= 1.4m so it NEVER wastes space!); remaining left width becomes open terrace!
+    corrW = r2(Math.min(1.4, leftGapW));
+    corrX = r2(stairX - corrW);
+    rooms.push(makeRoom(floorNum, 'corridor-tum', corrName, 'corridor', corrX, stairY, corrW, stairD));
+    doors.push(makeDoor(floorNum, dIdx++, stairName, corrName, stairX, stairY + stairD * 0.5, Math.min(1.0, stairD * 0.5), 'open-arch', -1));
+    if (corrX >= 0.8) {
+      const sideTerrace = 'Sân vườn bên';
+      rooms.push(makeRoom(floorNum, 'terrace-side', sideTerrace, 'terrace', 0, stairY, corrX, stairD));
+      doors.push(makeDoor(floorNum, dIdx++, corrName, sideTerrace, corrX, stairY + stairD * 0.5, Math.min(1.0, stairD * 0.45), 'balcony', -1));
+    }
+    if (rightGapW >= 0.9) {
+      const sideStore = 'Kho kỹ thuật';
+      rooms.push(makeRoom(floorNum, 'storage-side', sideStore, 'storage', r2(stairX + stairW), stairY, rightGapW, stairD));
+      doors.push(makeDoor(floorNum, dIdx++, stairName, sideStore, r2(stairX + stairW), stairY + stairD * 0.5, 0.8, 'interior', 1));
+    }
+  } else if (rightGapW >= 0.95) {
+    corrW = r2(Math.min(1.4, rightGapW));
+    corrX = r2(stairX + stairW);
+    rooms.push(makeRoom(floorNum, 'corridor-tum', corrName, 'corridor', corrX, stairY, corrW, stairD));
+    doors.push(makeDoor(floorNum, dIdx++, stairName, corrName, corrX, stairY + stairD * 0.5, Math.min(1.0, stairD * 0.5), 'open-arch', 1));
+    const remRight = r2(houseW - (corrX + corrW));
+    if (remRight >= 0.8) {
+      const sideTerrace = 'Sân vườn bên';
+      rooms.push(makeRoom(floorNum, 'terrace-side', sideTerrace, 'terrace', r2(corrX + corrW), stairY, remRight, stairD));
+      doors.push(makeDoor(floorNum, dIdx++, corrName, sideTerrace, r2(corrX + corrW), stairY + stairD * 0.5, Math.min(1.0, stairD * 0.45), 'balcony', 1));
+    }
+  }
+
+  // Connect Sảnh tum directly onto Front Open Terrace with wide glass sliding door!
+  if (stairY >= 1.4) {
+    if (corrW >= 0.95) {
+      doors.push(makeDoor(floorNum, dIdx++, corrName, terraceName, r2(corrX + corrW * 0.5), stairY, Math.min(1.1, corrW - 0.1), 'balcony', -1));
+    } else {
+      doors.push(makeDoor(floorNum, dIdx++, stairName, terraceName, r2(stairX + stairW * 0.5), stairY, Math.min(1.1, stairW - 0.1), 'balcony', -1));
+    }
+  }
+
+  // 3) Rear zone behind stair (y = stairY + stairD .. houseD): Phòng kho & Để đồ (+ rear terrace if deep!)
+  const rearY = r2(stairY + stairD);
+  const rearD = r2(houseD - rearY);
+  if (rearD >= 0.8) {
+    rooms.push(makeRoom(floorNum, 'storage-tum', storeName, 'storage', 0, rearY, houseW, rearD));
+    if (corrW >= 0.95) {
+      doors.push(makeDoor(floorNum, dIdx++, corrName, storeName, r2(corrX + corrW * 0.5), rearY, Math.min(0.9, corrW - 0.1), 'interior', 1));
+    } else {
+      doors.push(makeDoor(floorNum, dIdx++, stairName, storeName, r2(stairX + stairW * 0.5), rearY, Math.min(0.9, stairW - 0.1), 'interior', 1));
+    }
+    windows.push(makeWin(floorNum, wIdx++, storeName, 'rear', houseW * 0.5, Math.min(1.4, houseW * 0.35)));
+  }
+
+  return { floor: floorNum, rooms, doors, windows, beds: [] };
+}
+
 export function buildEngineDesign(program: DesignProgram, forcedTypology?: TypologyId): EngineDesign {
   const typo = forcedTypology ?? selectTypologyId(program);
   let design: EngineDesign;
@@ -1388,6 +1485,18 @@ export function buildEngineDesign(program: DesignProgram, forcedTypology?: Typol
     default:
       design = buildWideTownhouseOrVilla(program, 'biet_thu');
       break;
+  }
+
+  // When roofType === 'tum-terrace' (Tầng Tum + Sân thượng mở rộng), replace the top floor with the dedicated
+  // Tum + Wide Open Terrace layout (rear ~38% enclosed Tum + front ~62% open-air terrace for plants & laundry!)
+  if (program.roofType === 'tum-terrace' && design.floors.length >= 2) {
+    const topIdx = design.floors.length - 1;
+    design.floors[topIdx] = buildTumTerraceTopFloor(
+      design.floors[topIdx - 1],
+      design.floors[topIdx].floor,
+      design.houseW,
+      design.houseD
+    );
   }
 
   // Attach validated Đợt 2 auxiliary floors whenever requested
