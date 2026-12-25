@@ -595,6 +595,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       tier: 'login' | 'paid';
       label: string;
     } | null>(null);
+    const [placementNotice, setPlacementNotice] = useState<string | null>(null);
 
     const getAssetAccessTier = (asset?: PublicCatalogAssetRow): 'free' | 'login' | 'paid' => {
       const t = asset?.metadata_json?.access_tier;
@@ -602,10 +603,43 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       return 'free';
     };
 
-    const findDbAsset = (assetType: string, keys: string[]): PublicCatalogAssetRow | undefined =>
-      liveCatalogAssets.find(
-        (a) => a.asset_type === assetType && (keys.includes(a.kind) || keys.includes(a.slug))
+    const getSurfaceSemanticKey = (assetType: string, kind: string, name: string): string => {
+      const cleaned = normalizeVi(
+        `${name || ''} ${kind || ''}`
+          .replace(/\[.*?\]|\(.*?\)/g, ' ')
+          .replace(/\b(mau moi|ban moi|moi|new|v2)\b/gi, ' ')
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (assetType === 'wallpaper') {
+        if (cleaned.includes('lam go') || cleaned.includes('vertical wood') || cleaned.includes('wood slat')) return 'vertical-wood';
+        if (cleaned.includes('botanical') || cleaned.includes('dan la') || cleaned.includes('la sage') || cleaned.includes('la nhiet doi')) return 'botanical';
+        if (cleaned.includes('gach the trang') || cleaned.includes('brick white')) return 'brick-white';
+      } else if (assetType === 'floor_tile') {
+        if (cleaned.includes('marble trang') || cleaned.includes('marble white')) return 'marble-white';
+        if (cleaned.includes('marble xam') || cleaned.includes('marble grey')) return 'marble-grey';
+        if (cleaned.includes('ceramic kem') || cleaned.includes('men kem') || cleaned.includes('ceramic cream')) return 'ceramic-cream';
+        if (cleaned.includes('terrazzo')) return 'terrazzo';
+        if (cleaned.includes('go soi') || cleaned.includes('wood oak')) return 'wood-oak';
+      }
+      return cleaned;
+    };
+
+    const findDbAsset = (assetType: string, keys: string[]): PublicCatalogAssetRow | undefined => {
+      const direct = liveCatalogAssets.find(
+        (a) =>
+          a.asset_type === assetType &&
+          (keys.includes(a.kind) ||
+            keys.includes(a.slug) ||
+            (Array.isArray(a.metadata_json?.alias_kinds) &&
+              (a.metadata_json.alias_kinds as string[]).some((al) => keys.includes(al))))
       );
+      if (direct) return direct;
+      const targetBuckets = new Set(keys.map((k) => getSurfaceSemanticKey(assetType, k, '')).filter(Boolean));
+      return liveCatalogAssets.find(
+        (a) => a.asset_type === assetType && targetBuckets.has(getSurfaceSemanticKey(assetType, a.kind, a.name))
+      );
+    };
 
     const isAssetLocked = (tier: 'free' | 'login' | 'paid'): boolean => {
       if (tier === 'free') return false;
@@ -657,13 +691,28 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
      */
     const resolveSurfaceTexture = (keys: string[], defaultRepeatM = 1.2): { url: string; repeatM: number } | undefined => {
       let adminRepeatM: number | undefined;
+      const expandedKeys = [...keys];
+      // Support legacy / merged duplicate material kinds so old saved designs always render seamlessly!
       for (const k of keys) {
-        const asset = liveCatalogAssets.find((a) => a.slug === k || a.kind === k);
+        const low = k.toLowerCase();
+        if (low.includes('lam-go') || low.includes('lam_go') || low.includes('wood-slat')) {
+          expandedKeys.push('wp-vertical-wood', 'vertical-wood');
+        } else if (low.includes('la-sage') || low.includes('la_sage') || low.includes('botanical')) {
+          expandedKeys.push('wp-botanical', 'botanical');
+        }
+      }
+      for (const k of expandedKeys) {
+        const asset = liveCatalogAssets.find(
+          (a) =>
+            a.slug === k ||
+            a.kind === k ||
+            (Array.isArray(a.metadata_json?.alias_kinds) && (a.metadata_json.alias_kinds as string[]).includes(k))
+        );
         if (
           typeof asset?.metadata_json?.texture_repeat_m === 'number' &&
           asset.metadata_json.texture_repeat_m >= 0.2
         ) {
-          adminRepeatM = asset.metadata_json.texture_repeat_m;
+          adminRepeatM = Number(Number(asset.metadata_json.texture_repeat_m).toFixed(2));
         }
         const texUrl =
           typeof asset?.metadata_json?.texture_url === 'string' && asset.metadata_json.texture_url.trim()
@@ -673,7 +722,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           return { url: texUrl, repeatM: adminRepeatM ?? DEFAULT_UNIT_TEXTURES[k]?.repeatM ?? defaultRepeatM };
         }
       }
-      for (const k of keys) {
+      for (const k of expandedKeys) {
         if (DEFAULT_UNIT_TEXTURES[k]) {
           return {
             url: DEFAULT_UNIT_TEXTURES[k].url,
@@ -790,38 +839,66 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const buildingLayoutsRef = useRef(buildingLayouts);
     buildingLayoutsRef.current = buildingLayouts;
 
-    // Snap any door position (x, z) onto the nearest exterior or partition wall on that floor and align rotY flush!
-    // When avoidMainDoor is true (1-click Floor 1 door add), avoid overlapping the front main entrance door and prefer interior walls!
+    // Snap any door position (x, z) onto the nearest REAL exterior or interior partition wall on that floor and align rotY flush!
+    // When avoidMainDoor is true (1-click Catalog add), pick a FREE real wall segment (no open-plan air edges, no overlap with main door/other doors/items)!
     const snapDoorToNearestWall = (floor: number, rawX: number, rawZ: number, avoidMainDoor = false) => {
       const fl = buildingLayoutsRef.current[Math.max(0, floor - 1)];
-      if (!fl) return { x: rawX, z: rawZ, rotY: 0 };
+      if (!fl) return { x: rawX, z: rawZ, rotY: 0, found: false };
       const b = fl.bounds;
       const wallT = 0.18;
       const f1MainDoor = floor === 1 ? fl.doors?.find((d) => d.kind === 'main') : undefined;
       const mainDoorX = (f1MainDoor?.x ?? 0) + (configRef.current.interior?.mainDoorOffsetX ?? 0);
+      const removedWallSet = new Set(configRef.current.interior?.removedWalls || []);
 
       type Seg = { axis: 'x' | 'z'; fixed: number; min: number; max: number; rotY: number; isFrontExt?: boolean; isInterior?: boolean };
       const segs: Seg[] = [
-        { axis: 'x', fixed: b.maxZ - wallT / 2, min: b.minX + 0.7, max: b.maxX - 0.7, rotY: Math.PI, isFrontExt: true }, // Front wall (+Z local points inward -Z)
-        { axis: 'x', fixed: b.minZ + wallT / 2, min: b.minX + 0.7, max: b.maxX - 0.7, rotY: 0 }, // Back wall (+Z local points inward +Z)
-        { axis: 'z', fixed: b.minX + wallT / 2, min: b.minZ + 0.7, max: b.maxZ - 0.7, rotY: Math.PI / 2 }, // Left wall (+Z local points inward +X)
-        { axis: 'z', fixed: b.maxX - wallT / 2, min: b.minZ + 0.7, max: b.maxZ - 0.7, rotY: -Math.PI / 2 }, // Right wall (+Z local points inward -X)
+        { axis: 'x', fixed: b.maxZ - wallT / 2, min: b.minX + 0.75, max: b.maxX - 0.75, rotY: Math.PI, isFrontExt: true },
+        { axis: 'z', fixed: b.minX + wallT / 2, min: b.minZ + 0.75, max: b.maxZ - 0.75, rotY: Math.PI / 2 },
+        { axis: 'z', fixed: b.maxX - wallT / 2, min: b.minZ + 0.75, max: b.maxZ - 0.75, rotY: -Math.PI / 2 },
       ];
+      // Add back exterior wall only if not covered by an open rear balcony/laundry on upper floors
+      const hasOpenRearBalcony =
+        floor > 1 &&
+        fl.rooms.some(
+          (rm) => (rm.type === 'balcony' || rm.type === 'laundry') && Math.abs(rm.cz - rm.depth / 2 - (b.minZ + wallT)) < 0.55
+        );
+      if (!hasOpenRearBalcony) {
+        segs.push({ axis: 'x', fixed: b.minZ + wallT / 2, min: b.minX + 0.75, max: b.maxX - 0.75, rotY: 0 });
+      }
+
+      // ONLY include REAL enclosed-room partition walls (never open-plan living/kitchen/hallway air edges!)
       fl.rooms.forEach((rm) => {
-        if (rm.type === 'skylight' || rm.type === 'balcony' || rm.type === 'laundry') return;
+        const isPrivate =
+          rm.type === 'bedroom' ||
+          rm.type === 'study' ||
+          rm.type === 'gym' ||
+          rm.type === 'storage' ||
+          rm.type === 'bathroom' ||
+          rm.type === 'altar';
+        if (!isPrivate) return;
+        const wallId = `part-${rm.id}`;
+        if (removedWallSet.has(wallId)) return;
         const rMinX = rm.cx - rm.width / 2;
         const rMaxX = rm.cx + rm.width / 2;
         const rMinZ = rm.cz - rm.depth / 2;
         const rMaxZ = rm.cz + rm.depth / 2;
-        if (rMaxZ < b.maxZ - 0.45) segs.push({ axis: 'x', fixed: rMaxZ, min: rMinX + 0.55, max: rMaxX - 0.55, rotY: 0, isInterior: true });
-        if (rMinZ > b.minZ + 0.45) segs.push({ axis: 'x', fixed: rMinZ, min: rMinX + 0.55, max: rMaxX - 0.55, rotY: 0, isInterior: true });
-        if (rMaxX < b.maxX - 0.45) segs.push({ axis: 'z', fixed: rMaxX, min: rMinZ + 0.55, max: rMaxZ - 0.55, rotY: Math.PI / 2, isInterior: true });
-        if (rMinX > b.minX + 0.45) segs.push({ axis: 'z', fixed: rMinX, min: rMinZ + 0.55, max: rMaxZ - 0.55, rotY: Math.PI / 2, isInterior: true });
+        if (rMaxZ < b.maxZ - 0.45 && rMaxX - rMinX >= 1.25) {
+          segs.push({ axis: 'x', fixed: rMaxZ, min: rMinX + 0.58, max: rMaxX - 0.58, rotY: 0, isInterior: true });
+        }
+        if (rMinZ > b.minZ + 0.45 && rMaxX - rMinX >= 1.25) {
+          segs.push({ axis: 'x', fixed: rMinZ, min: rMinX + 0.58, max: rMaxX - 0.58, rotY: 0, isInterior: true });
+        }
+        if (rMaxX < b.maxX - 0.45 && rMaxZ - rMinZ >= 1.25) {
+          segs.push({ axis: 'z', fixed: rMaxX, min: rMinZ + 0.58, max: rMaxZ - 0.58, rotY: Math.PI / 2, isInterior: true });
+        }
+        if (rMinX > b.minX + 0.45 && rMaxZ - rMinZ >= 1.25) {
+          segs.push({ axis: 'z', fixed: rMinX, min: rMinZ + 0.58, max: rMaxZ - 0.58, rotY: Math.PI / 2, isInterior: true });
+        }
       });
       // Also allow snapping doors cleanly onto user-added custom interior walls (`wall-custom`)!
       (configRef.current.interior?.placedItems || []).forEach((it) => {
         if (it.floor !== floor || it.kind !== 'wall-custom') return;
-        const halfLen = Math.max(0.55, (2.0 * (it.scaleW || 1)) / 2 - 0.45);
+        const halfLen = Math.max(0.55, (2.0 * (it.scaleW || 1)) / 2 - 0.48);
         const isRotZ = Math.abs(Math.sin(it.rotY || 0)) > 0.7;
         if (isRotZ) {
           segs.push({ axis: 'z', fixed: it.x, min: it.z - halfLen, max: it.z + halfLen, rotY: Math.PI / 2, isInterior: true });
@@ -830,30 +907,54 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
       });
 
-      const hasInteriorSegs = segs.some((s) => s.isInterior && s.max > s.min);
-      let best = { x: rawX, z: rawZ, rotY: 0, dist: Infinity };
-      for (const s of segs) {
-        if (s.max <= s.min) continue;
-        // On 1-click add from Catalog, ALWAYS prefer interior partition walls (never bury on exterior front wall!)
-        if (avoidMainDoor && hasInteriorSegs && !s.isInterior) continue;
-        if (avoidMainDoor && floor === 1 && s.isFrontExt) continue;
-        if (s.axis === 'x') {
-          let cx = Math.max(s.min, Math.min(s.max, rawX));
-          if (avoidMainDoor && floor === 1 && s.isFrontExt && Math.abs(cx - mainDoorX) < 1.35) {
-            cx = mainDoorX + 1.45 <= s.max ? mainDoorX + 1.45 : Math.max(s.min, mainDoorX - 1.45);
-          }
-          const dist = Math.hypot(rawX - cx, rawZ - s.fixed);
-          if (dist < best.dist) best = { x: cx, z: s.fixed, rotY: s.rotY, dist };
-        } else {
-          const cz = Math.max(s.min, Math.min(s.max, rawZ));
-          const dist = Math.hypot(rawX - s.fixed, rawZ - cz);
-          if (dist < best.dist) best = { x: s.fixed, z: cz, rotY: s.rotY, dist };
+      const existingItemsOnFloor = (configRef.current.interior?.placedItems || []).filter((it) => it.floor === floor);
+      const isOccupied = (cx: number, cz: number): boolean => {
+        if (floor === 1 && Math.hypot(cx - mainDoorX, cz - (b.maxZ - wallT / 2)) < 1.65) return true;
+        if (fl.doors?.some((d) => Math.hypot(cx - d.x, cz - d.z) < 1.05)) return true;
+        for (const it of existingItemsOnFloor) {
+          if (it.kind === 'wall-custom') continue;
+          const minDist = it.kind.startsWith('door-') || it.kind.startsWith('window-') ? 1.15 : 0.7;
+          if (Math.hypot(cx - it.x, cz - it.z) < minDist) return true;
         }
+        return false;
+      };
+
+      const searchIn = (list: Seg[], checkFree: boolean) => {
+        let best = { x: rawX, z: rawZ, rotY: 0, dist: Infinity, found: false };
+        for (const s of list) {
+          if (s.max <= s.min) continue;
+          if (avoidMainDoor && floor === 1 && s.isFrontExt) continue;
+          const rawAlong = s.axis === 'x' ? rawX : rawZ;
+          const clamped = Math.max(s.min, Math.min(s.max, rawAlong));
+          const candidates = checkFree
+            ? [clamped, (s.min + s.max) / 2, s.min + (s.max - s.min) * 0.25, s.min + (s.max - s.min) * 0.75]
+            : [clamped];
+          for (const along of candidates) {
+            const cx = s.axis === 'x' ? along : s.fixed;
+            const cz = s.axis === 'x' ? s.fixed : along;
+            if (checkFree && isOccupied(cx, cz)) continue;
+            const dist = Math.hypot(rawX - cx, rawZ - cz);
+            if (dist < best.dist) best = { x: cx, z: cz, rotY: s.rotY, dist, found: true };
+          }
+        }
+        return best;
+      };
+
+      let chosen = avoidMainDoor
+        ? searchIn(segs.filter((s) => s.isInterior), true)
+        : searchIn(segs, false);
+      if (avoidMainDoor && !chosen.found) {
+        // Fallback to free exterior walls (left/right/back, never overlapping main front door)
+        chosen = searchIn(segs.filter((s) => !s.isInterior), true);
+      }
+      if (!chosen.found) {
+        return { x: rawX, z: rawZ, rotY: 0, found: false };
       }
       return {
-        x: Math.round(best.x * 20) / 20,
-        z: Math.round(best.z * 20) / 20,
-        rotY: best.rotY,
+        x: Math.round(chosen.x * 20) / 20,
+        z: Math.round(chosen.z * 20) / 20,
+        rotY: chosen.rotY,
+        found: true,
       };
     };
     const allRooms = useMemo(() => buildingLayouts.flatMap((fl) => fl.rooms), [buildingLayouts]);
@@ -6137,16 +6238,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     metalness: 0.08,
                   });
 
-            // Slim outer casing (left jamb, right jamb, top lintel)
+            // Slim outer casing (left jamb, right jamb, top lintel) — NO opaque backing panel so opening the door reveals the real 3D cutout!
             addCatBox(0.055, dH + 0.055, frameDepth, -dW / 2 - 0.028, 0.1 + dH / 2, 0, casingMat);
             addCatBox(0.055, dH + 0.055, frameDepth, dW / 2 + 0.028, 0.1 + dH / 2, 0, casingMat);
             addCatBox(dW + 0.11, 0.06, frameDepth, 0, 0.1 + dH + 0.028, 0, casingMat);
-            // Light airy doorway passage backing (soft warm neutral, NOT pitch black!)
-            const doorwayLightMat = new THREE.MeshStandardMaterial({
-              color: '#EAE6DF',
-              roughness: 0.85,
-            });
-            addCatBox(dW - 0.02, dH - 0.02, 0.02, 0, 0.1 + dH / 2, 0, doorwayLightMat);
 
             if (mech === 'sliding') {
               addCatBox(dW * 1.85, 0.045, 0.06, 0, 0.1 + dH + 0.075, leafZ + 0.02, frameMat);
@@ -7186,6 +7281,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           seedZ = meta.isCurtain ? activeRoomObj.cz : activeRoomObj.cz + activeRoomObj.depth / 2;
         }
         const snapped = snapDoorToNearestWall(targetFloor, seedX, seedZ, Boolean(meta.isDoor && clientX == null));
+        if (meta.isDoor && clientX == null && !snapped.found) {
+          setPlacementNotice(
+            'Không tìm thấy đoạn tường trống phù hợp trên tầng này — hãy kéo thả cửa trực tiếp lên bức tường muốn đục hoặc thêm 1 bức tường ngăn mới.'
+          );
+          setTimeout(() => setPlacementNotice(null), 5000);
+          return;
+        }
         posX = snapped.x;
         posZ = snapped.z;
         rotY = snapped.rotY;
@@ -9965,6 +10067,19 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               </div>
             </div>
             )}
+        {placementNotice && (
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 max-w-md bg-amber-950/95 border border-amber-400/70 text-amber-100 px-4 py-2.5 rounded-xl text-xs font-medium shadow-2xl flex items-center gap-2">
+            <span>⚠️ {placementNotice}</span>
+            <button
+              type="button"
+              onClick={() => setPlacementNotice(null)}
+              className="text-amber-300 hover:text-white font-bold cursor-pointer shrink-0"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {isDragging3D && (
           <div className="pointer-events-none absolute bottom-14 left-1/2 -translate-x-1/2 z-30 bg-amber-500 text-white px-4 py-1.5 rounded-full text-xs font-bold shadow-lg">
             📍 Đang di chuyển đồ — Thả chuột để đặt xuống vị trí này
@@ -10287,38 +10402,41 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       <div className="grid grid-cols-1 gap-1">
                         {(() => {
                           const baseWps = WALLPAPER_OPTIONS.map((wp) => {
-                            const dbWp = findDbAsset('wallpaper', [wp.id, `wp-${wp.id}`]);
+                            const matchingAssets = liveCatalogAssets.filter(
+                              (a) =>
+                                a.asset_type === 'wallpaper' &&
+                                (a.kind === wp.id ||
+                                  a.slug === `wp-${wp.id}` ||
+                                  getSurfaceSemanticKey('wallpaper', a.kind, a.name) === wp.id)
+                            );
+                            const bestDb =
+                              matchingAssets.find((a) => isRasterPhotoUrl(String(a.metadata_json?.texture_url || ''))) ||
+                              matchingAssets.find((a) => isRasterPhotoUrl(a.thumbnail_url)) ||
+                              matchingAssets[0];
+                            const anyFree = matchingAssets.some((a) => getAssetAccessTier(a) === 'free');
                             return {
                               id: wp.id as string,
-                              label: dbWp?.name || wp.label,
+                              label: (bestDb?.name || wp.label).replace(/^\[.*?\]\s*/, ''),
                               preview: wp.preview,
-                              thumb: dbWp?.thumbnail_url || resolveCatalogThumb([`wp-${wp.id}`, wp.id], `/static/previews/catalog/wp-${wp.id}.svg`),
-                              tier: getAssetAccessTier(dbWp),
+                              thumb: bestDb?.thumbnail_url || resolveCatalogThumb([`wp-${wp.id}`, wp.id], `/static/previews/catalog/wp-${wp.id}.svg`),
+                              tier: anyFree ? ('free' as const) : getAssetAccessTier(bestDb),
                             };
                           });
-                          const dedupeMatKey = (raw: string) =>
-                            normalizeVi(
-                              raw
-                                .replace(/\(.*?\)/g, ' ')
-                                .replace(/\b(mau moi|ban moi|moi|new|v2|tuong|op|giay dan)\b/gi, ' ')
-                            )
-                              .replace(/\s+/g, ' ')
-                              .trim();
                           const existingWpIds = new Set(baseWps.map((w) => w.id));
-                          const existingWpNames = new Set(baseWps.map((w) => dedupeMatKey(w.label)));
+                          const existingWpKeys = new Set(baseWps.map((w) => getSurfaceSemanticKey('wallpaper', w.id, w.label)));
                           for (const a of liveCatalogAssets) {
-                            const normName = dedupeMatKey(a.name || '');
+                            const semKey = getSurfaceSemanticKey('wallpaper', a.kind || '', a.name || '');
                             if (
                               a.asset_type === 'wallpaper' &&
                               a.kind &&
                               !existingWpIds.has(a.kind) &&
-                              (!normName || !existingWpNames.has(normName))
+                              (!semKey || !existingWpKeys.has(semKey))
                             ) {
                               existingWpIds.add(a.kind);
-                              if (normName) existingWpNames.add(normName);
+                              if (semKey) existingWpKeys.add(semKey);
                               baseWps.push({
                                 id: a.kind,
-                                label: a.name,
+                                label: a.name.replace(/^\[.*?\]\s*/, ''),
                                 preview: a.default_color || '#E5DDD0',
                                 thumb: a.thumbnail_url,
                                 tier: getAssetAccessTier(a),
@@ -10452,37 +10570,40 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                               ['wood-oak', 'Sàn gỗ sồi ấm áp'],
                             ] as Array<[string, string]>
                           ).map(([tile, label]) => {
-                            const dbTile = findDbAsset('floor_tile', [tile, `tile-${tile}`]);
+                            const matchingAssets = liveCatalogAssets.filter(
+                              (a) =>
+                                a.asset_type === 'floor_tile' &&
+                                (a.kind === tile ||
+                                  a.slug === `tile-${tile}` ||
+                                  getSurfaceSemanticKey('floor_tile', a.kind, a.name) === tile)
+                            );
+                            const bestDb =
+                              matchingAssets.find((a) => isRasterPhotoUrl(String(a.metadata_json?.texture_url || ''))) ||
+                              matchingAssets.find((a) => isRasterPhotoUrl(a.thumbnail_url)) ||
+                              matchingAssets[0];
+                            const anyFree = matchingAssets.some((a) => getAssetAccessTier(a) === 'free');
                             return {
                               id: tile,
-                              label: dbTile?.name || label,
-                              thumb: dbTile?.thumbnail_url || resolveCatalogThumb([`tile-${tile}`, tile], `/static/previews/catalog/tile-${tile}.svg`),
-                              tier: getAssetAccessTier(dbTile),
+                              label: (bestDb?.name || label).replace(/^\[.*?\]\s*/, ''),
+                              thumb: bestDb?.thumbnail_url || resolveCatalogThumb([`tile-${tile}`, tile], `/static/previews/catalog/tile-${tile}.svg`),
+                              tier: anyFree ? ('free' as const) : getAssetAccessTier(bestDb),
                             };
                           });
-                          const dedupeTileKey = (raw: string) =>
-                            normalizeVi(
-                              raw
-                                .replace(/\(.*?\)/g, ' ')
-                                .replace(/\b(mau moi|ban moi|moi|new|v2|gach|da|san)\b/gi, ' ')
-                            )
-                              .replace(/\s+/g, ' ')
-                              .trim();
                           const existingTileIds = new Set(baseTiles.map((t) => t.id));
-                          const existingTileNames = new Set(baseTiles.map((t) => dedupeTileKey(t.label)));
+                          const existingTileKeys = new Set(baseTiles.map((t) => getSurfaceSemanticKey('floor_tile', t.id, t.label)));
                           for (const a of liveCatalogAssets) {
-                            const normName = dedupeTileKey(a.name || '');
+                            const semKey = getSurfaceSemanticKey('floor_tile', a.kind || '', a.name || '');
                             if (
                               a.asset_type === 'floor_tile' &&
                               a.kind &&
                               !existingTileIds.has(a.kind) &&
-                              (!normName || !existingTileNames.has(normName))
+                              (!semKey || !existingTileKeys.has(semKey))
                             ) {
                               existingTileIds.add(a.kind);
-                              if (normName) existingTileNames.add(normName);
+                              if (semKey) existingTileKeys.add(semKey);
                               baseTiles.push({
                                 id: a.kind,
-                                label: a.name,
+                                label: a.name.replace(/^\[.*?\]\s*/, ''),
                                 thumb: a.thumbnail_url,
                                 tier: getAssetAccessTier(a),
                               });

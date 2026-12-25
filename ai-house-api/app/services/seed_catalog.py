@@ -160,7 +160,7 @@ def seed_default_catalog(db: "Session", overwrite: bool = False) -> int:
             if changed:
                 existing.metadata_json = meta
                 inserted_or_updated += 1
-    # Also ensure any custom surface materials (e.g. Admin-created "Mẫu mới" wallpapers/floor_tiles) have a default texture_repeat_m
+    # Also ensure any custom surface materials (e.g. Admin-created "Mẫu mới" wallpapers/floor_tiles) have a clean 2-decimal texture_repeat_m
     surface_rows = (
         db.query(CatalogAsset)
         .filter(CatalogAsset.asset_type.in_(["wallpaper", "floor_tile"]))
@@ -168,13 +168,111 @@ def seed_default_catalog(db: "Session", overwrite: bool = False) -> int:
     )
     for row in surface_rows:
         meta = dict(row.metadata_json or {})
-        if not meta.get("texture_repeat_m"):
+        raw_rep = meta.get("texture_repeat_m")
+        if not raw_rep:
             meta["texture_repeat_m"] = 1.2
             row.metadata_json = meta
             inserted_or_updated += 1
+        elif isinstance(raw_rep, (int, float)):
+            rounded_rep = round(float(raw_rep), 2)
+            if rounded_rep != raw_rep:
+                meta["texture_repeat_m"] = rounded_rep
+                row.metadata_json = meta
+                inserted_or_updated += 1
+
+    # Merge & deactivate duplicate surface materials (e.g. "[Mẫu mới] Ốp lam gỗ sồi đứng" vs "Ốp lam gỗ sọc đứng")
+    # keeping the best thumbnail/texture/repeat/tier on the canonical slug and recording alias_kinds for old designs!
+    inserted_or_updated += _deduplicate_surface_catalog_assets(db)
     if inserted_or_updated:
         db.commit()
     return inserted_or_updated
+
+
+def _normalize_vi_ascii(text: str) -> str:
+    import re
+    import unicodedata
+
+    s = (text or "").replace("đ", "d").replace("Đ", "D")
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn").lower()
+    s = re.sub(r"\[.*?\]|\(.*?\)", " ", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return s
+
+
+def _canonical_surface_slug(asset_type: str, slug: str, kind: str, name: str) -> str | None:
+    norm = _normalize_vi_ascii(f"{name} {kind} {slug}")
+    if asset_type == "wallpaper":
+        if "lam go" in norm or "vertical wood" in norm or "wood slat" in norm:
+            return "wp-vertical-wood"
+        if "botanical" in norm or ("dan la" in norm) or ("la sage" in norm) or ("la nhiet doi" in norm):
+            return "wp-botanical"
+        if "gach the trang" in norm or "brick white" in norm:
+            return "wp-brick-white"
+    elif asset_type == "floor_tile":
+        if "marble trang" in norm or "marble white" in norm:
+            return "tile-marble-white"
+        if "marble xam" in norm or "marble grey" in norm:
+            return "tile-marble-grey"
+        if "ceramic kem" in norm or "men kem" in norm or "ceramic cream" in norm:
+            return "tile-ceramic-cream"
+        if "terrazzo" in norm:
+            return "tile-terrazzo"
+        if "go soi" in norm or "wood oak" in norm:
+            return "tile-wood-oak"
+    return None
+
+
+def _is_raster_url(url: str | None) -> bool:
+    if not url:
+        return False
+    low = url.lower().split("?")[0]
+    return low.endswith((".jpg", ".jpeg", ".png", ".webp"))
+
+
+def _deduplicate_surface_catalog_assets(db: "Session") -> int:
+    from app.models.catalog_asset import CatalogAsset
+
+    changes = 0
+    rows = (
+        db.query(CatalogAsset)
+        .filter(CatalogAsset.asset_type.in_(["wallpaper", "floor_tile"]), CatalogAsset.is_active == True)
+        .all()
+    )
+    by_slug = {r.slug: r for r in rows}
+    for row in rows:
+        target_slug = _canonical_surface_slug(row.asset_type, row.slug, row.kind, row.name)
+        if not target_slug or target_slug == row.slug:
+            continue
+        canonical = by_slug.get(target_slug)
+        if not canonical:
+            continue
+        c_meta = dict(canonical.metadata_json or {})
+        d_meta = dict(row.metadata_json or {})
+
+        # Merge best real photo thumbnail
+        if _is_raster_url(row.thumbnail_url) and not _is_raster_url(canonical.thumbnail_url):
+            canonical.thumbnail_url = row.thumbnail_url
+        # Merge best seamless unit texture & repeat meters
+        if _is_raster_url(d_meta.get("texture_url")) and not _is_raster_url(c_meta.get("texture_url")):
+            c_meta["texture_url"] = d_meta["texture_url"]
+        if d_meta.get("texture_repeat_m") and not c_meta.get("texture_repeat_m"):
+            c_meta["texture_repeat_m"] = round(float(d_meta["texture_repeat_m"]), 2)
+        # Prefer free tier if either variant is free
+        if d_meta.get("access_tier") == "free" or not c_meta.get("access_tier"):
+            c_meta["access_tier"] = "free"
+        # Record aliases so old saved designs referencing the deactivated duplicate still resolve seamlessly
+        aliases = set(c_meta.get("alias_kinds") or [])
+        if row.kind:
+            aliases.add(row.kind)
+        if row.slug:
+            aliases.add(row.slug)
+        c_meta["alias_kinds"] = sorted(aliases)
+
+        canonical.metadata_json = c_meta
+        row.is_active = False
+        changes += 1
+    return changes
 
 
 def seed_default_users(db: "Session") -> int:

@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
 import { computePolygonArea, edgeLength, getPolygonBounds } from '../utils/landPolygon';
-import { computeBuildingLayout, getFloorOverride } from '../utils/roomLayout';
+import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
 interface Floorplan2DViewerProps {
@@ -13,6 +13,7 @@ interface Floorplan2DViewerProps {
   onUpdateFloorOverride?: (floorNum: number, patch: Partial<FloorWallOverride>) => void;
   onApplyRoomAction?: (action: RoomAction) => void;
   onToggleRemoveWall?: (wallId: string) => void;
+  onUndo?: () => void;
 }
 
 const ROOM_FILLS: Record<RoomRect['type'], string> = {
@@ -43,10 +44,21 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   onUpdateFloorOverride,
   onApplyRoomAction,
   onToggleRemoveWall,
+  onUndo,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoveredRoomId, setHoveredRoomId] = useState<string | null>(null);
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const [pendingAddTradeoff, setPendingAddTradeoff] = useState<{
+    action: RoomAction;
+    floorNum: number;
+    addedLabel: string;
+    addedAreaM2?: number;
+    lostRooms: Array<{ label: string; areaM2: number }>;
+    shrunkRooms: Array<{ label: string; beforeM2: number; afterM2: number }>;
+    validatorWarnings: string[];
+  } | null>(null);
+  const [recentRoomActionNote, setRecentRoomActionNote] = useState<string | null>(null);
   const [auxFloorMode, setAuxFloorMode] = useState<'none' | 'basement' | 'mezzanine'>('none');
   const [draggingWall, setDraggingWall] = useState<{
     side: 'frontDelta' | 'backDelta' | 'leftDelta' | 'rightDelta' | 'splitShift';
@@ -352,8 +364,46 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                       key={rt}
                       type="button"
                       onClick={() => {
-                        onApplyRoomAction({ action: 'add', floor: activeFloorNum, type: rt, label: lbl });
+                        const action: RoomAction = { action: 'add', floor: activeFloorNum, type: rt, label: lbl };
                         setShowAddMenu(false);
+                        // Dry-run the addition to calculate exact trade-offs (lost balcony, shrunk WC/bedrooms) before mutating layout!
+                        const beforeFloor = layouts.find((fl) => fl.floor === activeFloorNum);
+                        const { nextConfig } = applyRoomActionsWithValidation(config, [action]);
+                        const afterLayouts = computeBuildingLayout(nextConfig);
+                        const afterFloor = afterLayouts.find((fl) => fl.floor === activeFloorNum);
+
+                        const beforeRooms = (beforeFloor?.rooms || []).filter((r) => r.type !== 'skylight');
+                        const afterRooms = (afterFloor?.rooms || []).filter((r) => r.type !== 'skylight');
+
+                        const lostRooms: Array<{ label: string; areaM2: number }> = [];
+                        const shrunkRooms: Array<{ label: string; beforeM2: number; afterM2: number }> = [];
+                        for (const br of beforeRooms) {
+                          const match = afterRooms.find((ar) => ar.id === br.id || ar.label === br.label);
+                          if (!match) {
+                            lostRooms.push({ label: br.label, areaM2: br.areaM2 });
+                          } else if (br.areaM2 - match.areaM2 >= 0.45) {
+                            shrunkRooms.push({ label: br.label, beforeM2: br.areaM2, afterM2: match.areaM2 });
+                          }
+                        }
+                        const newlyAdded = afterRooms.find(
+                          (ar) => !beforeRooms.some((br) => br.id === ar.id || br.label === ar.label)
+                        );
+                        const validatorWarnings = afterFloor?.graphValidation?.errors || [];
+
+                        if (lostRooms.length > 0 || shrunkRooms.length > 0 || validatorWarnings.length > 0) {
+                          setPendingAddTradeoff({
+                            action,
+                            floorNum: activeFloorNum,
+                            addedLabel: newlyAdded?.label || lbl,
+                            addedAreaM2: newlyAdded?.areaM2,
+                            lostRooms,
+                            shrunkRooms,
+                            validatorWarnings,
+                          });
+                        } else {
+                          onApplyRoomAction(action);
+                          setRecentRoomActionNote(`Đã thêm "${lbl}" vào Tầng ${activeFloorNum}`);
+                        }
                       }}
                       className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-amber-50 hover:text-amber-900 cursor-pointer"
                     >
@@ -1217,6 +1267,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                   const realW = (item.kind === 'door-double' ? 1.55 : 0.95) * sc;
                   const pxW = toS(realW);
                   const half = pxW / 2;
+                  const isOpen = Boolean(item.powerOn);
                   return (
                     <g key={item.id} transform={`translate(${cx}, ${cy}) rotate(${deg})`} pointerEvents="none">
                       {/* Clear wall break */}
@@ -1226,37 +1277,50 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                       <rect x={half - 1} y={-4} width={3} height={8} fill="#78350F" />
                       {item.kind === 'door-double' ? (
                         <>
-                          <line x1={-half} y1={0} x2={-half} y2={-half} stroke="#B45309" strokeWidth={2} />
+                          {isOpen ? (
+                            <>
+                              <line x1={-half} y1={0} x2={-half} y2={-half} stroke="#B45309" strokeWidth={2} />
+                              <line x1={half} y1={0} x2={half} y2={-half} stroke="#B45309" strokeWidth={2} />
+                            </>
+                          ) : (
+                            <line x1={-half} y1={0} x2={half} y2={0} stroke="#78350F" strokeWidth={2.4} />
+                          )}
                           <path
                             d={`M ${-half} ${-half} A ${half} ${half} 0 0 1 0 0`}
                             fill="none"
                             stroke="#D97706"
-                            strokeWidth={1.1}
+                            strokeWidth={1.0}
+                            strokeOpacity={isOpen ? 0.9 : 0.45}
                             strokeDasharray="3 2"
                           />
-                          <line x1={half} y1={0} x2={half} y2={-half} stroke="#B45309" strokeWidth={2} />
                           <path
                             d={`M ${half} ${-half} A ${half} ${half} 0 0 0 0 0`}
                             fill="none"
                             stroke="#D97706"
-                            strokeWidth={1.1}
+                            strokeWidth={1.0}
+                            strokeOpacity={isOpen ? 0.9 : 0.45}
                             strokeDasharray="3 2"
                           />
                         </>
                       ) : (
                         <>
-                          <line x1={-half} y1={0} x2={-half} y2={-pxW} stroke="#B45309" strokeWidth={2.1} />
+                          {isOpen ? (
+                            <line x1={-half} y1={0} x2={-half} y2={-pxW} stroke="#B45309" strokeWidth={2.1} />
+                          ) : (
+                            <line x1={-half} y1={0} x2={half} y2={0} stroke="#78350F" strokeWidth={2.4} />
+                          )}
                           <path
                             d={`M ${-half} ${-pxW} A ${pxW} ${pxW} 0 0 1 ${half} 0`}
                             fill="none"
                             stroke="#D97706"
-                            strokeWidth={1.2}
+                            strokeWidth={1.1}
+                            strokeOpacity={isOpen ? 0.9 : 0.45}
                             strokeDasharray="3 2"
                           />
                         </>
                       )}
                       <text x={0} y={13} textAnchor="middle" fontSize="8" fontWeight="700" fill="#92400E">
-                        Cửa {realW.toFixed(1)}m
+                        Cửa {realW.toFixed(1)}m {isOpen ? '(Mở)' : '(Đóng)'}
                       </text>
                     </g>
                   );
@@ -1363,6 +1427,35 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
         </svg>
       </div>
 
+      {/* 1-Click Undo Toast Banner right after applying a room addition */}
+      {recentRoomActionNote && (
+        <div className="px-4 py-2 bg-emerald-50 border-b border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-3">
+          <span className="font-medium">✓ {recentRoomActionNote}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {onUndo && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUndo();
+                  setRecentRoomActionNote(null);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 text-amber-900 border border-amber-300 font-bold text-[11px] cursor-pointer shadow-2xs"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Hoàn tác ngay
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setRecentRoomActionNote(null)}
+              className="text-emerald-700 hover:text-emerald-950 font-bold cursor-pointer px-1"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Non-blocking Hybrid Architectural Validator Footer */}
       {layoutValidation.warnings.length > 0 ? (
         <div className="px-3 py-2 bg-amber-50 border-t border-amber-200 text-xs text-amber-800 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1376,6 +1469,91 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
         <div className="px-3 py-1.5 bg-emerald-50/70 border-t border-emerald-100 text-[11px] text-emerald-700 flex items-center justify-between">
           <span>✓ Mặt bằng đạt chuẩn giao thông, cửa mở & thông gió (Layout Engine v2)</span>
           <span className="text-emerald-600/80 hidden sm:inline">Kéo trực tiếp tường ngoài / vách ngăn để tùy chỉnh</span>
+        </div>
+      )}
+      {/* Trade-off Confirmation Dialog before adding a room that drops balcony or shrinks existing rooms */}
+      {pendingAddTradeoff && (
+        <div className="fixed inset-0 z-[80] bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-stone-200 shadow-2xl max-w-md w-full p-5 space-y-3.5 text-stone-800">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-stone-900">
+                  ⚠️ Xác nhận thay đổi mặt bằng Tầng {pendingAddTradeoff.floorNum}
+                </h3>
+                <p className="text-xs text-stone-500 mt-0.5">
+                  Thêm <strong className="text-emerald-700">{pendingAddTradeoff.addedLabel}</strong>
+                  {pendingAddTradeoff.addedAreaM2 ? ` (~${pendingAddTradeoff.addedAreaM2} m²)` : ''} sẽ điều chỉnh các khu vực sau:
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingAddTradeoff(null)}
+                className="text-stone-400 hover:text-stone-700 font-bold text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              {pendingAddTradeoff.lostRooms.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-900 space-y-1">
+                  <div className="font-bold text-[11px] uppercase tracking-wide text-red-700">Khu vực bị loại bỏ để lấy diện tích:</div>
+                  {pendingAddTradeoff.lostRooms.map((lr, idx) => (
+                    <div key={idx}>• Mất <strong>{lr.label}</strong> ({lr.areaM2} m²)</div>
+                  ))}
+                </div>
+              )}
+
+              {pendingAddTradeoff.shrunkRooms.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 space-y-1">
+                  <div className="font-bold text-[11px] uppercase tracking-wide text-amber-800">Phòng bị thu gọn diện tích:</div>
+                  {pendingAddTradeoff.shrunkRooms.map((sr, idx) => (
+                    <div key={idx}>
+                      • <strong>{sr.label}</strong>: {sr.beforeM2} m² → <strong>{sr.afterM2} m²</strong>{' '}
+                      <span className="text-amber-700">(-{(sr.beforeM2 - sr.afterM2).toFixed(1)} m²)</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {pendingAddTradeoff.validatorWarnings.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-orange-50 border border-orange-200 text-orange-900 space-y-1">
+                  <div className="font-bold text-[11px] uppercase tracking-wide text-orange-800">Lưu ý kiến trúc:</div>
+                  {pendingAddTradeoff.validatorWarnings.map((w, idx) => (
+                    <div key={idx}>• {w}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <p className="text-[11px] text-stone-500">
+              Sau khi áp dụng, bạn vẫn có thể bấm <strong>Hoàn tác ngay</strong> (1 chạm) để quay lại mặt bằng cũ.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingAddTradeoff(null)}
+                className="px-3.5 py-2 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 text-xs font-semibold cursor-pointer"
+              >
+                Hủy (Giữ nguyên)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const act = pendingAddTradeoff.action;
+                  const lbl = pendingAddTradeoff.addedLabel;
+                  const fl = pendingAddTradeoff.floorNum;
+                  setPendingAddTradeoff(null);
+                  onApplyRoomAction?.(act);
+                  setRecentRoomActionNote(`Đã thêm "${lbl}" vào Tầng ${fl}`);
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+              >
+                Xác nhận thêm phòng
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

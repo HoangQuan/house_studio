@@ -2652,6 +2652,7 @@ export default function App() {
                           };
                         });
                       }}
+                      onUndo={canUndo ? handleUndo : undefined}
                     />
                   </div>
                 )}
