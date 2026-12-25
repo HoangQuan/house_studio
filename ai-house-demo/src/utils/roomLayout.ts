@@ -312,8 +312,10 @@ export function applyRoomActionsWithValidation(
     nextConfig: {
       ...config,
       floors: nextFloors,
-      bedrooms: Math.max(1, totalBeds),
-      bathrooms: Math.max(1, totalBaths),
+      // Keep base bedrooms/bathrooms program intact when using per-floor customRoomsByFloor
+      // so untouched Parametric Engine v2 floors (e.g. Floor 3) NEVER spontaneously spawn extra rooms!
+      bedrooms: Object.keys(finalCustom).length > 0 ? config.bedrooms : Math.max(1, totalBeds),
+      bathrooms: Object.keys(finalCustom).length > 0 ? config.bathrooms : Math.max(1, totalBaths),
       customRoomsByFloor: Object.keys(finalCustom).length > 0 ? finalCustom : undefined,
     },
     appliedNotes,
@@ -713,6 +715,8 @@ function buildFloorDoorsWindowsAndValidate(
   }
 
   rooms.forEach((r) => {
+    // Non-walkable vertical technical lightwell shafts (Giếng trời kỹ thuật) do NOT require a doorway!
+    if (r.type === 'skylight') return;
     if (!visited.has(r.id)) {
       errors.push(`Tầng ${floorNum}: "${r.label}" chưa có lối vào độc lập từ không gian chung/hành lang`);
     }
@@ -1098,17 +1102,40 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         const habitableRooms = mainRooms.filter((s) => s.type !== 'balcony' && s.type !== 'hallway');
         const listToPack = habitableRooms.length > 0 ? habitableRooms : mainRooms;
 
-        const corrW = Math.max(1.0, Math.min(1.4, config.interior?.hallwayWidth ?? Math.max(1.0, Math.min(1.18, innerW * 0.23))));
+        const corrW = Math.max(
+          1.0,
+          Math.min(
+            1.4,
+            config.interior?.hallwayWidth ??
+              (listToPack.length >= 3
+                ? Math.max(1.0, Math.min(1.08, innerW * 0.22))
+                : Math.max(1.0, Math.min(1.18, innerW * 0.23)))
+          )
+        );
         const rightW = Math.max(2.2, innerW - corrW);
 
-        const stairD = Math.min(1.95, Math.max(1.6, innerD * 0.165 * stairScale));
-        const wcD = hasWc ? Math.min(1.65, Math.max(1.35, config.interior?.wcWidth ?? innerD * 0.135)) : 0;
+        const stairD =
+          listToPack.length >= 3
+            ? Math.min(1.72, Math.max(1.52, innerD * 0.145 * stairScale))
+            : Math.min(1.95, Math.max(1.6, innerD * 0.165 * stairScale));
+        const wcD = hasWc
+          ? listToPack.length >= 3
+            ? Math.min(1.42, Math.max(1.28, config.interior?.wcWidth ?? innerD * 0.12))
+            : Math.min(1.65, Math.max(1.35, config.interior?.wcWidth ?? innerD * 0.135))
+          : 0;
         const bandD = stairD + wcD;
 
-        const balconyD = rearBalconies.length > 0 && innerD - bandD >= 5.5 ? 1.2 : 0;
+        // When 3+ habitable rooms are packed on a narrow townhouse floor, only keep rear balcony if there is plenty of depth;
+        // otherwise give that ~0.9m back to rear bedrooms so every bedroom stays >= 9.2m² (no cramped 7m² strips!).
+        const balconyD =
+          rearBalconies.length > 0 && innerD - bandD >= (listToPack.length >= 3 ? 9.8 : 5.5)
+            ? 1.1
+            : 0;
         const usableHabD = Math.max(4.4, innerD - bandD - balconyD);
-        // Reserve 1 primary front room (~42-48% of usable habitable depth) and rear rooms behind core
-        const frontD = Math.max(2.6, Math.min(usableHabD - 2.3, usableHabD * (listToPack.length <= 2 ? 0.46 : 0.38) + shift * 0.25));
+        // Reserve 1 primary front room (~40-48% of usable habitable depth) and rear rooms behind core
+        const frontRatio = listToPack.length <= 2 ? 0.48 : 0.40;
+        const minRearNeeded = listToPack.length >= 3 ? Math.min(usableHabD * 0.60, 5.2) : 2.3;
+        const frontD = Math.max(2.9, Math.min(usableHabD - minRearNeeded, usableHabD * frontRatio + shift * 0.25));
         centerBandFrontZ = innerFrontZ - frontD;
         centerBandBackZ = centerBandFrontZ - bandD;
 
@@ -1190,14 +1217,16 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         if (rearSpecs.length > 0) {
           const rearW = extendCorrToRear ? rightW : innerW;
           const rearCx = extendCorrToRear ? innerLeft + corrW + rightW / 2 : floorCenterX;
-          const totalWt = rearSpecs.reduce((s, r) => s + Math.max(0.65, r.weight ?? 1), 0) || 1;
+          const allRearBedrooms = rearSpecs.length >= 2 && rearSpecs.every((r) => r.type === 'bedroom');
+          const effWeight = (r: ExplicitRoomSpec) => (allRearBedrooms ? 1.0 : Math.max(0.75, r.weight ?? 1));
+          const totalWt = rearSpecs.reduce((s, r) => s + effWeight(r), 0) || 1;
           let curZ = centerBandBackZ;
           const rearLimitZ = innerBackZ + balconyD;
           rearSpecs.forEach((spec, idx) => {
             const d =
               idx === rearSpecs.length - 1
-                ? Math.max(1.5, curZ - rearLimitZ)
-                : Math.max(1.5, rearZoneD * (Math.max(0.65, spec.weight ?? 1) / totalWt));
+                ? Math.max(1.8, curZ - rearLimitZ)
+                : Math.max(1.8, rearZoneD * (effWeight(spec) / totalWt));
             rooms.push({
               id: spec.id,
               floor: floorNum,

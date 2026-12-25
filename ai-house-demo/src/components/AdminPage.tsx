@@ -760,7 +760,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       <img
                         src={c.thumbnail_url}
                         alt={c.name}
-                        className="w-12 h-10 rounded-lg object-cover bg-stone-100 border border-stone-200 shrink-0"
+                        className="h-11 w-14 rounded-lg object-contain bg-stone-100 border border-stone-200 shrink-0"
                       />
                       <div>
                         <div className="font-bold text-stone-900 flex items-center gap-1.5 flex-wrap">
@@ -1623,7 +1623,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <img
                       src={editingCat.thumbnail_url}
                       alt="Preview"
-                      className="w-12 h-12 rounded-lg object-cover border border-stone-200 bg-stone-50 shrink-0"
+                      className="h-14 w-auto max-w-[140px] rounded-lg object-contain border border-stone-200 bg-stone-50 shrink-0"
                     />
                   ) : (
                     <div className="w-12 h-12 rounded-lg border border-dashed border-stone-300 bg-stone-50 flex items-center justify-center text-[10px] text-stone-400 shrink-0">
@@ -1882,7 +1882,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <img
                       src={String(editingCat.metadata_json.texture_url)}
                       alt="Texture preview"
-                      className="w-16 h-16 rounded-lg object-contain border border-sky-300 bg-stone-100 shrink-0"
+                      className="h-16 w-auto max-w-[160px] rounded-lg object-contain border border-sky-300 bg-stone-100 shrink-0"
                     />
                   ) : (
                     <div className="w-16 h-16 rounded-lg border border-dashed border-sky-300 bg-white flex items-center justify-center text-[9px] text-sky-500 text-center px-1 shrink-0">

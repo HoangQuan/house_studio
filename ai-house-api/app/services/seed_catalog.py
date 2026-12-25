@@ -160,6 +160,18 @@ def seed_default_catalog(db: "Session", overwrite: bool = False) -> int:
             if changed:
                 existing.metadata_json = meta
                 inserted_or_updated += 1
+    # Also ensure any custom surface materials (e.g. Admin-created "Mẫu mới" wallpapers/floor_tiles) have a default texture_repeat_m
+    surface_rows = (
+        db.query(CatalogAsset)
+        .filter(CatalogAsset.asset_type.in_(["wallpaper", "floor_tile"]))
+        .all()
+    )
+    for row in surface_rows:
+        meta = dict(row.metadata_json or {})
+        if not meta.get("texture_repeat_m"):
+            meta["texture_repeat_m"] = 1.2
+            row.metadata_json = meta
+            inserted_or_updated += 1
     if inserted_or_updated:
         db.commit()
     return inserted_or_updated

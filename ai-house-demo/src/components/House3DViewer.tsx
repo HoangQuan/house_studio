@@ -607,22 +607,26 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         (a) => a.asset_type === assetType && (keys.includes(a.kind) || keys.includes(a.slug))
       );
 
-    const checkAssetAccess = (tier: 'free' | 'login' | 'paid', label: string): boolean => {
-      if (tier === 'free') return true;
+    const isAssetLocked = (tier: 'free' | 'login' | 'paid'): boolean => {
+      if (tier === 'free') return false;
       const user = getStoredUser();
+      const roleLower = String(user?.role || '').toLowerCase();
       // Admin / Company Admin ALWAYS have full access to preview and test every material/3D model
-      if (user && (user.role === 'ADMIN' || user.role === 'COMPANY_ADMIN')) {
-        return true;
-      }
-      if (tier === 'login') {
-        if (user) return true;
-        setAccessGateModal({ tier: 'login', label });
+      if (user && (roleLower === 'admin' || roleLower === 'company_admin' || roleLower === 'superadmin')) {
         return false;
       }
-      if (user && user.plan && user.plan.toLowerCase() !== 'free') {
-        return true;
+      if (tier === 'login') {
+        return !user;
       }
-      setAccessGateModal({ tier: 'paid', label });
+      if (user && user.plan && user.plan.toLowerCase() !== 'free') {
+        return false;
+      }
+      return true;
+    };
+
+    const checkAssetAccess = (tier: 'free' | 'login' | 'paid', label: string): boolean => {
+      if (!isAssetLocked(tier)) return true;
+      setAccessGateModal({ tier: tier === 'paid' ? 'paid' : 'login', label });
       return false;
     };
 
@@ -777,6 +781,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       minZ: -5,
       maxZ: 5,
     });
+    const walkObstaclesRef = useRef<Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>>([]);
+    const insideEyeYRef = useRef<number>(1.95);
     const configRef = useRef(config);
     configRef.current = config;
 
@@ -802,8 +808,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         { axis: 'z', fixed: b.maxX - wallT / 2, min: b.minZ + 0.7, max: b.maxZ - 0.7, rotY: -Math.PI / 2 }, // Right wall (+Z local points inward -X)
       ];
       fl.rooms.forEach((rm) => {
-        const isPrivate = rm.type === 'bedroom' || rm.type === 'study' || rm.type === 'gym' || rm.type === 'storage' || rm.type === 'bathroom';
-        if (!isPrivate) return;
+        if (rm.type === 'skylight' || rm.type === 'balcony' || rm.type === 'laundry') return;
         const rMinX = rm.cx - rm.width / 2;
         const rMaxX = rm.cx + rm.width / 2;
         const rMinZ = rm.cz - rm.depth / 2;
@@ -813,22 +818,35 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         if (rMaxX < b.maxX - 0.45) segs.push({ axis: 'z', fixed: rMaxX, min: rMinZ + 0.55, max: rMaxZ - 0.55, rotY: Math.PI / 2, isInterior: true });
         if (rMinX > b.minX + 0.45) segs.push({ axis: 'z', fixed: rMinX, min: rMinZ + 0.55, max: rMaxZ - 0.55, rotY: Math.PI / 2, isInterior: true });
       });
+      // Also allow snapping doors cleanly onto user-added custom interior walls (`wall-custom`)!
+      (configRef.current.interior?.placedItems || []).forEach((it) => {
+        if (it.floor !== floor || it.kind !== 'wall-custom') return;
+        const halfLen = Math.max(0.55, (2.0 * (it.scaleW || 1)) / 2 - 0.45);
+        const isRotZ = Math.abs(Math.sin(it.rotY || 0)) > 0.7;
+        if (isRotZ) {
+          segs.push({ axis: 'z', fixed: it.x, min: it.z - halfLen, max: it.z + halfLen, rotY: Math.PI / 2, isInterior: true });
+        } else {
+          segs.push({ axis: 'x', fixed: it.z, min: it.x - halfLen, max: it.x + halfLen, rotY: 0, isInterior: true });
+        }
+      });
 
       const hasInteriorSegs = segs.some((s) => s.isInterior && s.max > s.min);
       let best = { x: rawX, z: rawZ, rotY: 0, dist: Infinity };
       for (const s of segs) {
         if (s.max <= s.min) continue;
-        if (avoidMainDoor && floor === 1 && s.isFrontExt && hasInteriorSegs) continue;
+        // On 1-click add from Catalog, ALWAYS prefer interior partition walls (never bury on exterior front wall!)
+        if (avoidMainDoor && hasInteriorSegs && !s.isInterior) continue;
+        if (avoidMainDoor && floor === 1 && s.isFrontExt) continue;
         if (s.axis === 'x') {
           let cx = Math.max(s.min, Math.min(s.max, rawX));
           if (avoidMainDoor && floor === 1 && s.isFrontExt && Math.abs(cx - mainDoorX) < 1.35) {
             cx = mainDoorX + 1.45 <= s.max ? mainDoorX + 1.45 : Math.max(s.min, mainDoorX - 1.45);
           }
-          const dist = Math.hypot(rawX - cx, rawZ - s.fixed) - (avoidMainDoor && s.isInterior ? 0.5 : 0);
+          const dist = Math.hypot(rawX - cx, rawZ - s.fixed);
           if (dist < best.dist) best = { x: cx, z: s.fixed, rotY: s.rotY, dist };
         } else {
           const cz = Math.max(s.min, Math.min(s.max, rawZ));
-          const dist = Math.hypot(rawX - s.fixed, rawZ - cz) - (avoidMainDoor && s.isInterior ? 0.5 : 0);
+          const dist = Math.hypot(rawX - s.fixed, rawZ - cz);
           if (dist < best.dist) best = { x: s.fixed, z: cz, rotY: s.rotY, dist };
         }
       }
@@ -891,19 +909,56 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         controls.target.set(0, yFocus, houseCenterZ);
         controls.update();
       } else if (roomObj) {
-        // 'inside' first-person room tour: lock upright horizon (no tilt/roll), disable pan, clamp inside walls
+        // 'inside' first-person room tour: lock upright horizon (no tilt/roll), disable pan, clamp strictly inside active room walls & obstacles!
         camera.up.set(0, 1, 0);
         controls.enablePan = false;
         controls.minPolarAngle = Math.PI * 0.28;
         controls.maxPolarAngle = Math.PI * 0.72;
         controls.minDistance = 0.05;
-        controls.maxDistance = 1.6;
+        controls.maxDistance = 1.25;
         camera.fov = 68;
         camera.updateProjectionMatrix();
 
+        // Tighten walkable bounds strictly to the active room's inner walls (padded 0.36m inward) so camera NEVER clips through walls or stairs!
+        const padX = Math.min(0.38, Math.max(0.18, roomObj.width * 0.14));
+        const padZ = Math.min(0.38, Math.max(0.18, roomObj.depth * 0.14));
+        walkBoundsRef.current = {
+          minX: roomObj.cx - roomObj.width / 2 + padX,
+          maxX: roomObj.cx + roomObj.width / 2 - padX,
+          minZ: roomObj.cz - roomObj.depth / 2 + padZ,
+          maxZ: roomObj.cz + roomObj.depth / 2 - padZ,
+        };
+
+        // Collect solid obstacle AABBs on this floor (stairwell + placed furniture) so camera NEVER clips into stairs or furniture!
+        const obs: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+        const fl = buildingLayoutsRef.current[Math.max(0, roomObj.floor - 1)];
+        if (fl?.stairwell) {
+          const sw = fl.stairwell;
+          obs.push({
+            minX: sw.cx - sw.width / 2 - 0.35,
+            maxX: sw.cx + sw.width / 2 + 0.35,
+            minZ: sw.cz - sw.depth / 2 - 0.35,
+            maxZ: sw.cz + sw.depth / 2 + 0.35,
+          });
+        }
+        (cfg.interior?.placedItems || []).forEach((it) => {
+          if (it.floor !== roomObj.floor) return;
+          if (it.kind.startsWith('door-') || it.kind.startsWith('window-') || it.kind.startsWith('curtain-') || it.kind === 'ac-unit' || it.kind === 'tv-wall') return;
+          const halfW = Math.min(1.1, Math.max(0.32, 0.45 * (it.scaleW || 1))) + 0.22;
+          const halfD = Math.min(0.95, Math.max(0.32, 0.42 * (it.scaleW || 1))) + 0.22;
+          obs.push({
+            minX: it.x - halfW,
+            maxX: it.x + halfW,
+            minZ: it.z - halfD,
+            maxZ: it.z + halfD,
+          });
+        });
+        walkObstaclesRef.current = obs;
+
         const eyeY = 0.4 + (roomObj.floor - 1) * fH + 1.55;
-        const marginX = Math.max(0.32, Math.min(roomObj.width * 0.32, 1.1));
-        const marginZ = Math.max(0.32, Math.min(roomObj.depth * 0.32, 1.1));
+        insideEyeYRef.current = eyeY;
+        const marginX = Math.max(0.28, Math.min(roomObj.width * 0.28, 0.95));
+        const marginZ = Math.max(0.28, Math.min(roomObj.depth * 0.28, 0.95));
         const b = walkBoundsRef.current;
         const startX = Math.max(b.minX, Math.min(b.maxX, roomObj.cx - marginX));
         const startZ = Math.max(b.minZ, Math.min(b.maxZ, roomObj.cz + marginZ));
@@ -1615,11 +1670,26 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
 
         controls.update();
-        // Hard-clamp camera inside interior bounds in 'inside' mode so user NEVER clips through exterior walls
+        // Hard-clamp camera strictly inside active room bounds & push out of stairwell/furniture obstacles in 'inside' mode!
         if (cameraModeRef.current === 'inside') {
           const b = walkBoundsRef.current;
-          const clampedX = Math.max(b.minX, Math.min(b.maxX, camera.position.x));
-          const clampedZ = Math.max(b.minZ, Math.min(b.maxZ, camera.position.z));
+          let clampedX = Math.max(b.minX, Math.min(b.maxX, camera.position.x));
+          let clampedZ = Math.max(b.minZ, Math.min(b.maxZ, camera.position.z));
+          for (const ob of walkObstaclesRef.current) {
+            if (clampedX > ob.minX && clampedX < ob.maxX && clampedZ > ob.minZ && clampedZ < ob.maxZ) {
+              const dLeft = clampedX - ob.minX;
+              const dRight = ob.maxX - clampedX;
+              const dBack = clampedZ - ob.minZ;
+              const dFront = ob.maxZ - clampedZ;
+              const minD = Math.min(dLeft, dRight, dBack, dFront);
+              if (minD === dLeft) clampedX = ob.minX;
+              else if (minD === dRight) clampedX = ob.maxX;
+              else if (minD === dBack) clampedZ = ob.minZ;
+              else clampedZ = ob.maxZ;
+              clampedX = Math.max(b.minX, Math.min(b.maxX, clampedX));
+              clampedZ = Math.max(b.minZ, Math.min(b.maxZ, clampedZ));
+            }
+          }
           if (clampedX !== camera.position.x || clampedZ !== camera.position.z) {
             const dx = clampedX - camera.position.x;
             const dz = clampedZ - camera.position.z;
@@ -1755,13 +1825,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       const frontZ = houseCenterZ + houseD / 2;
       const backZ = houseCenterZ - houseD / 2;
 
-      // Update walkable interior bounds so user can roam freely inside walls without clipping out
-      walkBoundsRef.current = {
-        minX: -houseW / 2 + wallT + 0.32,
-        maxX: houseW / 2 - wallT - 0.32,
-        minZ: backZ + wallT + 0.32,
-        maxZ: frontZ - wallT - 0.32,
-      };
+      // Update walkable interior bounds (keep active room tight bounds when already in 'inside' mode!)
+      if (cameraViewMode !== 'inside') {
+        walkBoundsRef.current = {
+          minX: -houseW / 2 + wallT + 0.32,
+          maxX: houseW / 2 - wallT - 0.32,
+          minZ: backZ + wallT + 0.32,
+          maxZ: frontZ - wallT - 0.32,
+        };
+      }
 
       const visibleFloors =
         cameraViewMode === 'cutaway' ? Math.min(floors, Math.max(1, cutawayFloor)) : floors;
@@ -2325,20 +2397,37 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           });
 
           if (railType === 'glass') {
+            const brightGlassRailMat = new THREE.MeshStandardMaterial({
+              color: '#93C5FD',
+              transparent: true,
+              opacity: 0.54,
+              roughness: 0.08,
+              metalness: 0.24,
+            });
             tag(
               addBox(
                 houseGroup,
-                axis === 'x' ? length - 0.04 : 0.03,
+                axis === 'x' ? length - 0.04 : 0.036,
                 railH - 0.06,
-                axis === 'x' ? 0.03 : length - 0.04,
+                axis === 'x' ? 0.036 : length - 0.04,
                 cx,
                 baseY + railH / 2,
                 cz,
-                glassRailMat,
+                brightGlassRailMat,
                 undefined,
                 intObj
               )
             );
+            // Bottom frame + mid safety bar + intermediate posts every ~1.2m so glass railing reads clearly from exterior
+            tag(addBox(houseGroup, axis === 'x' ? length : 0.055, 0.04, axis === 'x' ? 0.055 : length, cx, baseY + 0.03, cz, postMat, undefined, intObj));
+            tag(addBox(houseGroup, axis === 'x' ? length : 0.045, 0.03, axis === 'x' ? 0.045 : length, cx, baseY + railH * 0.52, cz, postMat, undefined, intObj));
+            const midPosts = Math.max(0, Math.floor(length / 1.2) - 1);
+            for (let mp = 1; mp <= midPosts; mp++) {
+              const frac = mp / (midPosts + 1) - 0.5;
+              const px = axis === 'x' ? cx + frac * length : cx;
+              const pz = axis === 'x' ? cz : cz + frac * length;
+              tag(addBox(houseGroup, 0.045, railH, 0.045, px, baseY + railH / 2, pz, postMat, undefined, intObj));
+            }
           } else if (railType === 'inox') {
             // 3 sleek horizontal stainless steel bars
             [0.25, 0.5, 0.75].forEach((frac) => {
@@ -2372,6 +2461,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           }
         };
 
+        const extManualDoorsOnFloor = (interiorCfg.placedItems || []).filter(
+          (it) => it.floor === f + 1 && (it.kind === 'door-single' || it.kind === 'door-double')
+        );
+        const rearOpenBalconyRooms =
+          f > 0
+            ? curFloorRooms.filter(
+                (rm) =>
+                  (rm.type === 'balcony' || rm.type === 'laundry') &&
+                  Math.abs((rm.cz - rm.depth / 2) - (fBackZ + wallT)) < 0.55
+              )
+            : [];
+
         const buildSegmentedExteriorWall = (
           sideKey: 'left' | 'right' | 'back' | 'front',
           axis: 'x' | 'z',
@@ -2397,6 +2498,31 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const ec2 = ec1 + effLen;
             const effSegMid = (ec1 + ec2) / 2;
 
+            // Open Rear Balcony / Laundry Terrace on upper floors: render curb + prominent 1.1m safety railing
+            // instead of a solid flat exterior back wall so the rear balcony glass railing is clearly visible from outside!
+            if (
+              sideKey === 'back' &&
+              f > 0 &&
+              rearOpenBalconyRooms.some((rm) => {
+                const rMin = rm.cx - rm.width / 2 - 0.25;
+                const rMax = rm.cx + rm.width / 2 + 0.25;
+                return effSegMid >= rMin && effSegMid <= rMax;
+              })
+            ) {
+              const prefStyle = interiorCfg.balconyRailingStyle || 'glass';
+              const mappedRail: WallRailingMaterial =
+                wCust?.railing && wCust.railing !== 'none'
+                  ? wCust.railing
+                  : prefStyle === 'iron'
+                  ? 'iron-black'
+                  : prefStyle === 'wood'
+                  ? 'wood-slat'
+                  : 'glass';
+              addBox(houseGroup, effLen, 0.14, wallT, effSegMid, yBase + 0.07, fixedCoord, trimMat, 'trim');
+              renderWallRailing(segId, 'x', effSegMid, fixedCoord, effLen, yBase + 0.14, 1.06, mappedRail);
+              continue;
+            }
+
             if (floorRemovedWalls.has(segId)) {
               // On upper floors, removing an exterior wall turns that zone into an open-air terrace with customizable railing!
               if (f > 0) {
@@ -2415,16 +2541,52 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const effMidY = yBase + effH / 2;
 
             const isPunched = floorPunchedWalls.has(segId) && effLen >= 1.5;
-            const subSpans: Array<[number, number]> = isPunched
-              ? (() => {
-                  const gap = Math.min(1.25, effLen * 0.42);
-                  const pier = Math.max(0.18, (effLen - gap) / 2);
-                  return [
-                    [ec1, ec1 + pier],
-                    [ec2 - pier, ec2],
-                  ];
-                })()
-              : [[ec1, ec2]];
+            const extDoorOpenings: Array<[number, number]> = [];
+            if (isPunched) {
+              const gap = Math.min(1.25, effLen * 0.42);
+              const pier = Math.max(0.18, (effLen - gap) / 2);
+              extDoorOpenings.push([ec1 + pier, ec2 - pier]);
+            }
+            for (const md of extManualDoorsOnFloor) {
+              const mdFixed = axis === 'x' ? md.z : md.x;
+              const mdAlong = axis === 'x' ? md.x : md.z;
+              if (Math.abs(mdFixed - fixedCoord) > 0.42) continue;
+              const baseDoorW = md.kind === 'door-double' ? 1.55 : 0.95;
+              const openW = Math.min(effLen - 0.12, baseDoorW * (md.scaleW || 1));
+              const oStart = Math.max(ec1, mdAlong - openW / 2);
+              const oEnd = Math.min(ec2, mdAlong + openW / 2);
+              if (oEnd - oStart >= 0.35) {
+                extDoorOpenings.push([oStart, oEnd]);
+              }
+            }
+            extDoorOpenings.sort((a, b) => a[0] - b[0]);
+            const subSpans: Array<[number, number]> = [];
+            let curPos = ec1;
+            for (const [o1, o2] of extDoorOpenings) {
+              if (o1 > curPos + 0.08) subSpans.push([curPos, o1]);
+              // Render top lintel header above the real doorway opening so the opening reads as a true architectural cutout!
+              const lintelBottom = Math.min(effH, 2.18);
+              if (effH - lintelBottom > 0.12) {
+                const lLen = o2 - o1;
+                const lMid = (o1 + o2) / 2;
+                const lH = effH - lintelBottom;
+                const lMesh = addBox(
+                  houseGroup,
+                  axis === 'x' ? lLen : wallT,
+                  lH,
+                  axis === 'x' ? wallT : lLen,
+                  axis === 'x' ? lMid : fixedCoord,
+                  yBase + lintelBottom + lH / 2,
+                  axis === 'x' ? fixedCoord : lMid,
+                  mainWallMat,
+                  'mainWall',
+                  cameraViewMode !== 'exterior' ? 'interiorWall' : undefined
+                );
+                lMesh.userData.wallId = segId;
+              }
+              curPos = Math.max(curPos, o2);
+            }
+            if (ec2 > curPos + 0.08) subSpans.push([curPos, ec2]);
 
             subSpans.forEach(([s1, s2]) => {
               const sLen = s2 - s1;
@@ -2768,6 +2930,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
           if (backRooms.length > 0) {
             backRooms.forEach((rm, bwi) => {
+              // Skip placing a flat exterior window on upper-floor open rear balconies / laundry terraces (they have glass railings!)
+              if (f > 0 && (rm.type === 'balcony' || rm.type === 'laundry')) return;
               const isSmallUtility = rm.type === 'bathroom' || rm.type === 'laundry' || rm.type === 'storage';
               const backWinW = Math.min(isSmallUtility ? 0.75 : 1.6 * winScale, Math.max(0.5, rm.width - 0.65));
               const backWinH = isSmallUtility ? Math.min(0.75, sideWinH) : sideWinH;
@@ -6126,19 +6290,34 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             // Bottom weighted aluminum rail
             addCatBox(bW + 0.02, 0.04, 0.045, 0, bTopY - 0.05 - dropH, zOffset, frameMat);
           } else if (item.kind === 'wall-custom') {
-            // Custom Added Interior Partition Wall (adjustable width, paintable, rotatable 90°, punchable doorway via powerOn!)
+            // Custom Added Interior Partition Wall (adjustable width, paintable, rotatable 90°, punchable doorway via powerOn OR snapped catalog door!)
             const wLen = 2.0 * (item.scaleW || 1);
             const wH = partH;
             const customWallMat = new THREE.MeshStandardMaterial({
               color: item.color || config.interiorWallColor || '#F7F4EC',
               roughness: 0.86,
             });
-            const isPunched = Boolean(item.powerOn) && wLen >= 1.4;
+            const snappedDoorOnCustom = manualDoorsOnFloor.find((md) => {
+              const cosR = Math.cos(-(item.rotY || 0));
+              const sinR = Math.sin(-(item.rotY || 0));
+              const dx = md.x - item.x;
+              const dz = md.z - item.z;
+              const localX = dx * cosR - dz * sinR;
+              const localZ = dx * sinR + dz * cosR;
+              return Math.abs(localZ) < 0.42 && Math.abs(localX) <= wLen / 2 - 0.15;
+            });
+            const isPunched = (Boolean(item.powerOn) || Boolean(snappedDoorOnCustom)) && wLen >= 1.25;
             if (isPunched) {
-              const gap = Math.min(1.15, wLen * 0.45);
-              const pierW = Math.max(0.18, (wLen - gap) / 2);
+              const gap = snappedDoorOnCustom
+                ? Math.min(wLen - 0.24, (snappedDoorOnCustom.kind === 'door-double' ? 1.55 : 0.95) * (snappedDoorOnCustom.scaleW || 1))
+                : Math.min(1.15, wLen * 0.45);
+              const pierW = Math.max(0.14, (wLen - gap) / 2);
               addCatBox(pierW, wH, 0.12, -wLen / 2 + pierW / 2, 0.1 + wH / 2, 0, customWallMat);
               addCatBox(pierW, wH, 0.12, wLen / 2 - pierW / 2, 0.1 + wH / 2, 0, customWallMat);
+              if (wH > 2.2) {
+                const lintelH = wH - 2.15;
+                addCatBox(gap, lintelH, 0.12, 0, 0.1 + 2.15 + lintelH / 2, 0, customWallMat);
+              }
             } else {
               addCatBox(wLen, wH, 0.12, 0, 0.1 + wH / 2, 0, customWallMat);
             }
@@ -10004,7 +10183,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                                 onClick={() => addCatalogItem(item.kind)}
                                 className="relative flex flex-col items-start p-1.5 rounded-xl bg-white/8 hover:bg-amber-500/25 border border-white/10 hover:border-amber-400/60 text-left transition-all cursor-grab active:cursor-grabbing"
                               >
-                                {item.accessTier !== 'free' && (
+                                {isAssetLocked(item.accessTier) && (
                                   <span
                                     className={`absolute top-1.5 right-1.5 z-10 px-1.5 py-0.2 rounded-md text-[8px] font-extrabold shadow-xs ${
                                       item.accessTier === 'paid'
@@ -10117,18 +10296,26 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                               tier: getAssetAccessTier(dbWp),
                             };
                           });
+                          const dedupeMatKey = (raw: string) =>
+                            normalizeVi(
+                              raw
+                                .replace(/\(.*?\)/g, ' ')
+                                .replace(/\b(mau moi|ban moi|moi|new|v2|tuong|op|giay dan)\b/gi, ' ')
+                            )
+                              .replace(/\s+/g, ' ')
+                              .trim();
                           const existingWpIds = new Set(baseWps.map((w) => w.id));
-                          const existingWpNames = new Set(baseWps.map((w) => normalizeVi(w.label)));
+                          const existingWpNames = new Set(baseWps.map((w) => dedupeMatKey(w.label)));
                           for (const a of liveCatalogAssets) {
-                            const normName = normalizeVi(a.name || '');
+                            const normName = dedupeMatKey(a.name || '');
                             if (
                               a.asset_type === 'wallpaper' &&
                               a.kind &&
                               !existingWpIds.has(a.kind) &&
-                              !existingWpNames.has(normName)
+                              (!normName || !existingWpNames.has(normName))
                             ) {
                               existingWpIds.add(a.kind);
-                              existingWpNames.add(normName);
+                              if (normName) existingWpNames.add(normName);
                               baseWps.push({
                                 id: a.kind,
                                 label: a.name,
@@ -10166,7 +10353,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                                 )}
                                 <span className="truncate">{wp.label}</span>
                               </span>
-                              {wp.tier !== 'free' && (
+                              {isAssetLocked(wp.tier) && (
                                 <span
                                   className={`px-1.5 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
                                     wp.tier === 'paid' ? 'bg-amber-400 text-stone-950' : 'bg-sky-500 text-white'
@@ -10273,10 +10460,26 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                               tier: getAssetAccessTier(dbTile),
                             };
                           });
+                          const dedupeTileKey = (raw: string) =>
+                            normalizeVi(
+                              raw
+                                .replace(/\(.*?\)/g, ' ')
+                                .replace(/\b(mau moi|ban moi|moi|new|v2|gach|da|san)\b/gi, ' ')
+                            )
+                              .replace(/\s+/g, ' ')
+                              .trim();
                           const existingTileIds = new Set(baseTiles.map((t) => t.id));
+                          const existingTileNames = new Set(baseTiles.map((t) => dedupeTileKey(t.label)));
                           for (const a of liveCatalogAssets) {
-                            if (a.asset_type === 'floor_tile' && a.kind && !existingTileIds.has(a.kind)) {
+                            const normName = dedupeTileKey(a.name || '');
+                            if (
+                              a.asset_type === 'floor_tile' &&
+                              a.kind &&
+                              !existingTileIds.has(a.kind) &&
+                              (!normName || !existingTileNames.has(normName))
+                            ) {
                               existingTileIds.add(a.kind);
+                              if (normName) existingTileNames.add(normName);
                               baseTiles.push({
                                 id: a.kind,
                                 label: a.name,
@@ -10306,7 +10509,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                                 />
                                 <span className="truncate">{tile.label}</span>
                               </span>
-                              {tile.tier !== 'free' && (
+                              {isAssetLocked(tile.tier) && (
                                 <span
                                   className={`px-1.5 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
                                     tile.tier === 'paid' ? 'bg-amber-400 text-stone-950' : 'bg-sky-500 text-white'
@@ -10331,7 +10534,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                         {hoveredCatalogItem.emoji ? `${hoveredCatalogItem.emoji} ` : ''}
                         {hoveredCatalogItem.label}
                       </span>
-                      {hoveredCatalogItem.tier && hoveredCatalogItem.tier !== 'free' && (
+                      {hoveredCatalogItem.tier && isAssetLocked(hoveredCatalogItem.tier) && (
                         <span
                           className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold shrink-0 ${
                             hoveredCatalogItem.tier === 'paid'
