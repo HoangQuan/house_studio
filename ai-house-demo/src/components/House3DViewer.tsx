@@ -406,6 +406,7 @@ const CATALOG_ITEMS: CatalogMeta[] = [
   { kind: 'washing-machine', category: 'bathroom', label: 'Máy giặt cửa trước', emoji: '🫧', defaultColor: '#E2E8F0', desc: 'Đặt phòng giặt hoặc sân thượng Tum', hasPower: true, colorable: true },
   { kind: 'water-tank', category: 'bathroom', label: 'Bồn nước / Bể nước', emoji: '🛢️', defaultColor: '#CBD5E1', desc: 'Bồn inox hoặc bể nước đặt sân thượng', colorable: true },
   { kind: 'drying-rack', category: 'bathroom', label: 'Giàn phơi inox', emoji: '👕', defaultColor: '#94A3B8', desc: 'Giàn phơi 2 thanh đặt sân thượng / ban công', colorable: true },
+  { kind: 'terrace-table-set', category: 'living', label: 'Bộ bàn ghế sân thượng', emoji: '🪑', defaultColor: '#92400E', desc: 'Bàn tròn gỗ ngoài trời + 2 ghế thư giãn sân thượng', colorable: true },
   { kind: 'stair-compact', category: 'living', label: 'Cầu thang ướm', emoji: '🪜', defaultColor: '#C99B6B', desc: 'Ướm thử vị trí thang', colorable: true },
   { kind: 'elevator', category: 'living', label: 'Thang máy gia đình', emoji: '🛗', defaultColor: '#334155', desc: 'Lồng kính + cửa inox, đóng/mở', hasPower: true, colorable: true },
 ];
@@ -1807,7 +1808,29 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           return { x, z, hit };
         };
 
-        // Smooth click-to-walk glide animation in 'inside' mode (stops cleanly at walls & TV/furniture!)
+        // Axis-separated sliding movement helper: lets the user glide smoothly along a wall and RIGHT THROUGH open 0.70m+ WC/room doorways!
+        const slideInsideMove = (curX: number, curZ: number, dx: number, dz: number): { x: number; z: number; hit: boolean } => {
+          const direct = clampInsidePos(curX + dx, curZ + dz);
+          if (!direct.hit) return direct;
+          // Try X-only then Z-only sliding so diagonal movement into a doorframe slides into the opening instead of bouncing back!
+          const tryX = clampInsidePos(curX + dx, curZ);
+          const tryZ = clampInsidePos(tryX.x, curZ + dz);
+          const distSlide = Math.hypot(tryZ.x - curX, tryZ.z - curZ);
+          const distDirect = Math.hypot(direct.x - curX, direct.z - curZ);
+          if (distSlide > distDirect + 0.002) {
+            return { x: tryZ.x, z: tryZ.z, hit: tryX.hit && tryZ.hit };
+          }
+          // Also try Z-only then X-only
+          const tryZFirst = clampInsidePos(curX, curZ + dz);
+          const tryXSecond = clampInsidePos(curX + dx, tryZFirst.z);
+          const distSlide2 = Math.hypot(tryXSecond.x - curX, tryXSecond.z - curZ);
+          if (distSlide2 > distDirect + 0.002) {
+            return { x: tryXSecond.x, z: tryXSecond.z, hit: tryZFirst.hit && tryXSecond.hit };
+          }
+          return direct;
+        };
+
+        // Smooth click-to-walk glide animation in 'inside' mode (slides smoothly through open doorways, stops at solid walls & TV/furniture!)
         if (cameraModeRef.current === 'inside' && walkTargetRef.current) {
           const delta = walkTargetRef.current.clone().sub(camera.position);
           delta.y = 0;
@@ -1815,18 +1838,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             walkTargetRef.current = null;
           } else {
             const step = delta.multiplyScalar(0.14);
-            const res = clampInsidePos(camera.position.x + step.x, camera.position.z + step.z);
+            const res = slideInsideMove(camera.position.x, camera.position.z, step.x, step.z);
             const dx = res.x - camera.position.x;
             const dz = res.z - camera.position.z;
             camera.position.x = res.x;
             camera.position.z = res.z;
             controls.target.x += dx;
             controls.target.z += dz;
-            if (res.hit) walkTargetRef.current = null;
+            if (Math.hypot(dx, dz) < 0.002) walkTargetRef.current = null;
           }
         }
 
-        // Smooth keyboard & on-screen D-pad walking in 'inside' mode (stops cleanly at walls, TV & furniture!)
+        // Smooth keyboard & on-screen D-pad walking in 'inside' mode (slides smoothly through open doorways, stops at walls, TV & furniture!)
         if (cameraModeRef.current === 'inside' && keysPressedRef.current.size > 0) {
           walkTargetRef.current = null;
           const speed = 0.095;
@@ -1843,7 +1866,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
           if (move.lengthSq() > 0) {
             move.normalize().multiplyScalar(speed);
-            const res = clampInsidePos(camera.position.x + move.x, camera.position.z + move.z);
+            const res = slideInsideMove(camera.position.x, camera.position.z, move.x, move.z);
             const appliedX = res.x - camera.position.x;
             const appliedZ = res.z - camera.position.z;
             camera.position.x = res.x;
@@ -2907,6 +2930,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const outdoorTileMat = new THREE.MeshStandardMaterial({ color: '#C7C2B8', roughness: 0.88 });
           const customTerracePad = addBox(houseGroup, fW - 0.36, 0.04, fD - 0.36, fCx, yBase + 0.11, fCz, outdoorTileMat, undefined, undefined);
           customTerracePad.userData.walkableFloor = true;
+          // Rooftop floor drain grate (Phễu thoát nước sàn sân thượng)
+          const drainSteelMat = new THREE.MeshStandardMaterial({ color: '#94A3B8', roughness: 0.25, metalness: 0.85 });
+          const drainSlotMat = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.8 });
+          const drainX = fRightX - 0.55;
+          const drainZ = fFrontZ - 0.55;
+          addBox(houseGroup, 0.2, 0.012, 0.2, drainX, yBase + 0.136, drainZ, drainSteelMat);
+          for (let ds = -0.06; ds <= 0.061; ds += 0.04) {
+            addBox(houseGroup, 0.14, 0.015, 0.014, drainX, yBase + 0.137, drainZ + ds, drainSlotMat);
+          }
+          if (cameraViewMode === 'cutaway' && isCutawayTop) {
+            const drainLbl = createRoomLabelSprite('Thoát nước sàn', 'Phễu thu D90', 0.42);
+            drainLbl.position.set(drainX - 0.2, yBase + 0.58, drainZ);
+            houseGroup.add(drainLbl);
+          }
 
           // Render every Admin-defined Parametric Block scaled cleanly to (fLeftX..fRightX, fBackZ..fFrontZ)
           const planterMat = new THREE.MeshStandardMaterial({ color: '#E7E5E4', roughness: 0.85 });
@@ -3210,6 +3247,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const outdoorTileMat = new THREE.MeshStandardMaterial({ color: '#C7C2B8', roughness: 0.88 });
           const legacyTerracePad = addBox(houseGroup, fW - 0.36, 0.04, terraceD - 0.24, fCx, yBase + 0.11, terraceCz, outdoorTileMat, undefined, undefined);
           legacyTerracePad.userData.walkableFloor = true;
+          // Rooftop floor drain grate (Phễu thoát nước sàn sân thượng)
+          const lDrainSteel = new THREE.MeshStandardMaterial({ color: '#94A3B8', roughness: 0.25, metalness: 0.85 });
+          const lDrainSlot = new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.8 });
+          const lDrainX = fRightX - 0.55;
+          const lDrainZ = terraceCz + terraceD / 2 - 0.48;
+          addBox(houseGroup, 0.2, 0.012, 0.2, lDrainX, yBase + 0.136, lDrainZ, lDrainSteel);
+          for (let ds = -0.06; ds <= 0.061; ds += 0.04) {
+            addBox(houseGroup, 0.14, 0.015, 0.014, lDrainX, yBase + 0.137, lDrainZ + ds, lDrainSlot);
+          }
+          if (cameraViewMode === 'cutaway' && isCutawayTop) {
+            const drainLbl = createRoomLabelSprite('Thoát nước sàn', 'Phễu thu D90', 0.42);
+            drainLbl.position.set(lDrainX - 0.2, yBase + 0.58, lDrainZ);
+            houseGroup.add(drainLbl);
+          }
           // Lush planter boxes along the front terrace railing
           const planterMat = new THREE.MeshStandardMaterial({ color: '#E7E5E4', roughness: 0.85 });
           const foliageMat = new THREE.MeshStandardMaterial({ color: '#3F7D44', roughness: 0.85 });
@@ -4544,10 +4595,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const drawSolid = (scx: number, scz: number, sLen: number) => {
             const w = axis === 'x' ? sLen : 0.1;
             const d = axis === 'x' ? 0.1 : sLen;
-            // Record solid interior partition obstacle with tight along-wall padding (0.04m) so open doorways (0.75m+) remain freely walkable!
+            // Record solid interior partition obstacle with exact segment length (0.0m parallel pad) & crisp 0.14m perpendicular stop so open 0.70m+ WC/room doorways are effortlessly walkable!
             if (effH >= 0.7) {
-              const halfX = axis === 'x' ? sLen / 2 + 0.04 : 0.23;
-              const halfZ = axis === 'x' ? 0.23 : sLen / 2 + 0.04;
+              const halfX = axis === 'x' ? Math.max(0.04, sLen / 2 - 0.02) : 0.14;
+              const halfZ = axis === 'x' ? 0.14 : Math.max(0.04, sLen / 2 - 0.02);
               builtInObstaclesRef.current.push({
                 floor: f + 1,
                 minX: scx - halfX,
@@ -5159,10 +5210,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 bathLeftWall.userData.wallRoomId = room.id;
                 builtInObstaclesRef.current.push({
                   floor: f + 1,
-                  minX: wcLeftX - 0.23,
-                  maxX: wcLeftX + 0.23,
-                  minZ: room.cz - rd / 2 - 0.04,
-                  maxZ: room.cz + rd / 2 + 0.04,
+                  minX: wcLeftX - 0.14,
+                  maxX: wcLeftX + 0.14,
+                  minZ: room.cz - rd / 2 + 0.02,
+                  maxZ: room.cz + rd / 2 - 0.02,
                 });
               }
 
@@ -6841,21 +6892,76 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             });
             addCatBox(rW, 0.03, 0.03, 0, 0.1 + rH, -rD / 2 + 0.05, inoxMat);
             addCatBox(rW, 0.03, 0.03, 0, 0.1 + rH - 0.18, rD / 2 - 0.05, inoxMat);
+          } else if (item.kind === 'terrace-table-set') {
+            // Outdoor Rooftop Patio Table + 2 Teak & Black Steel Café Chairs
+            const sc = Math.max(0.65, Math.min(1.8, item.scaleW || 1));
+            const woodMatPatio = new THREE.MeshStandardMaterial({
+              color: item.color || '#92400E',
+              roughness: 0.62,
+              metalness: 0.05,
+            });
+            const steelMatPatio = new THREE.MeshStandardMaterial({
+              color: '#1E293B',
+              roughness: 0.4,
+              metalness: 0.65,
+            });
+            // Round tabletop + pedestal
+            const tblTop = new THREE.Mesh(new THREE.CylinderGeometry(0.42 * sc, 0.42 * sc, 0.045, 22), woodMatPatio);
+            tblTop.position.set(0, 0.1 + 0.72, 0);
+            tblTop.castShadow = true;
+            tblTop.userData.interiorObject = 'catalogItem';
+            tblTop.userData.catalogItemId = item.id;
+            catGroup.add(tblTop);
+            const tblLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.7, 12), steelMatPatio);
+            tblLeg.position.set(0, 0.1 + 0.35, 0);
+            tblLeg.userData.interiorObject = 'catalogItem';
+            tblLeg.userData.catalogItemId = item.id;
+            catGroup.add(tblLeg);
+            const tblBase = new THREE.Mesh(new THREE.CylinderGeometry(0.24 * sc, 0.26 * sc, 0.03, 16), steelMatPatio);
+            tblBase.position.set(0, 0.115, 0);
+            tblBase.userData.interiorObject = 'catalogItem';
+            tblBase.userData.catalogItemId = item.id;
+            catGroup.add(tblBase);
+            // 2 Outdoor chairs (left & right)
+            [-0.64 * sc, 0.64 * sc].forEach((cxOff) => {
+              const dir = cxOff < 0 ? -1 : 1;
+              addCatBox(0.42 * sc, 0.04, 0.42 * sc, cxOff, 0.1 + 0.44, 0, woodMatPatio);
+              addCatBox(0.04, 0.38, 0.42 * sc, cxOff + dir * 0.19 * sc, 0.1 + 0.64, 0, woodMatPatio);
+              [-0.17 * sc, 0.17 * sc].forEach((lx) => {
+                [-0.17 * sc, 0.17 * sc].forEach((lz) => {
+                  addCatBox(0.03, 0.44, 0.03, cxOff + lx, 0.1 + 0.22, lz, steelMatPatio);
+                });
+              });
+            });
           } else if (item.kind === 'plant-pot') {
-            const pSc = Math.max(0.5, Math.min(1.5, item.scaleW || 1));
+            // Refined proportional indoor/terrace potted plant (compact ceramic pot + natural layered canopy)
+            const pSc = Math.max(0.45, Math.min(1.5, item.scaleW || 1));
             const pot = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.18 * pSc, 0.13 * pSc, 0.34 * pSc, 14),
+              new THREE.CylinderGeometry(0.14 * pSc, 0.1 * pSc, 0.28 * pSc, 14),
               whiteCeramicMat
             );
-            pot.position.set(0, 0.1 + 0.17 * pSc, 0);
+            pot.position.set(0, 0.1 + 0.14 * pSc, 0);
             pot.userData.interiorObject = 'catalogItem';
             pot.userData.catalogItemId = item.id;
             catGroup.add(pot);
-            const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32 * pSc, 1), itemColorMat);
-            foliage.position.set(0, 0.1 + 0.34 * pSc + 0.28 * pSc, 0);
+            const stem = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.02 * pSc, 0.028 * pSc, 0.24 * pSc, 8),
+              new THREE.MeshStandardMaterial({ color: '#5C4033', roughness: 0.9 })
+            );
+            stem.position.set(0, 0.1 + 0.28 * pSc + 0.1 * pSc, 0);
+            stem.userData.interiorObject = 'catalogItem';
+            stem.userData.catalogItemId = item.id;
+            catGroup.add(stem);
+            const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.21 * pSc, 1), itemColorMat);
+            foliage.position.set(0, 0.1 + 0.28 * pSc + 0.26 * pSc, 0);
             foliage.userData.interiorObject = 'catalogItem';
             foliage.userData.catalogItemId = item.id;
             catGroup.add(foliage);
+            const foliageTop = new THREE.Mesh(new THREE.DodecahedronGeometry(0.14 * pSc, 1), itemColorMat);
+            foliageTop.position.set(0.05 * pSc, 0.1 + 0.28 * pSc + 0.42 * pSc, -0.03 * pSc);
+            foliageTop.userData.interiorObject = 'catalogItem';
+            foliageTop.userData.catalogItemId = item.id;
+            catGroup.add(foliageTop);
           } else if (item.kind === 'door-single' || item.kind === 'door-double') {
             const isDouble = item.kind === 'door-double';
             const dW = (isDouble ? 1.85 : 0.95) * (item.scaleW || 1);
@@ -8330,6 +8436,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     'washing-machine': [0.62, 0.6, 0.86],
                     'water-tank': [1.35, 0.84, 1.16],
                     'drying-rack': [1.6, 0.56, 1.48],
+                    'terrace-table-set': [1.65, 0.9, 0.78],
                   };
                   const bd = baseDims[k] || [1.0, 0.6, 0.85];
                   dimText = fmtDim(bd[0], bd[1], bd[2]);
@@ -10663,7 +10770,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       selectedPlacedItem.kind === 'plant-pot' ||
                       selectedPlacedItem.kind === 'washing-machine' ||
                       selectedPlacedItem.kind === 'water-tank' ||
-                      selectedPlacedItem.kind === 'drying-rack') && (
+                      selectedPlacedItem.kind === 'drying-rack' ||
+                      selectedPlacedItem.kind === 'terrace-table-set') && (
                       <label className="block">
                         <div className="flex justify-between text-[10px] text-stone-300 mb-0.5">
                           <span>

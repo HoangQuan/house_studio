@@ -88,6 +88,7 @@ export type CatalogItemKind =
   | 'washing-machine'
   | 'water-tank'
   | 'drying-rack'
+  | 'terrace-table-set'
   | 'plant-pot'
   | 'dining-set'
   | 'stair-compact'

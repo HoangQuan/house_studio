@@ -455,6 +455,25 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
       );
     }
 
+    if (room.type === 'balcony' || room.type === 'laundry') {
+      const dx = rx + rw - 16;
+      const dy = ry + rd - 16;
+      return (
+        <g opacity={0.9} pointerEvents="none">
+          {/* Floor drain grate symbol (Phễu thoát nước sàn D90) */}
+          <rect x={dx - 6} y={dy - 6} width={12} height={12} rx={1.5} fill="#E2E8F0" stroke="#0284C7" strokeWidth={1.1} />
+          <circle cx={dx} cy={dy} r={3} fill="#38BDF8" stroke="#0369A1" strokeWidth={0.8} />
+          <line x1={dx - 4} y1={dy - 4} x2={dx + 4} y2={dy + 4} stroke="#0369A1" strokeWidth={0.7} />
+          <line x1={dx + 4} y1={dy - 4} x2={dx - 4} y2={dy + 4} stroke="#0369A1" strokeWidth={0.7} />
+          {rw >= 62 && rd >= 34 && (
+            <text x={dx - 10} y={dy + 3} textAnchor="end" fontSize={7.5} fontWeight={600} fill="#0369A1">
+              Thoát nước
+            </text>
+          )}
+        </g>
+      );
+    }
+
     return null;
   };
 

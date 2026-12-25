@@ -99,6 +99,7 @@ DEFAULT_CATALOG_ASSETS: List[Dict[str, Any]] = [
     _asset("item-washing-machine", "furniture", "bathroom", "washing-machine", "Máy giặt cửa trước", "Đặt trong phòng giặt hoặc sân thượng Tum, bật/tắt được", "🫧", "#E2E8F0", 57, {"hasPower": True}),
     _asset("item-water-tank", "furniture", "bathroom", "water-tank", "Bồn nước / Bể nước dự trữ", "Bồn inox hoặc bể nước đặt sân thượng / mái Tum", "🛢️", "#CBD5E1", 58),
     _asset("item-drying-rack", "furniture", "bathroom", "drying-rack", "Giàn phơi quần áo inox", "Giàn phơi 2 thanh đặt sân phơi / sân thượng mở", "👕", "#94A3B8", 59),
+    _asset("item-terrace-table-set", "furniture", "living", "terrace-table-set", "Bộ bàn ghế sân thượng", "Bàn tròn gỗ ngoài trời kèm 2 ghế thư giãn đặt sân thượng / ban công", "🪑", "#92400E", 60),
 
     # ==================== 7. KIỂU MÁI NHÀ & TẦNG TUM TƯƠNG TÁC (THAM SỐ CẤU TRÚC — KHÔNG DÙNG .GLB) ====================
     _asset(

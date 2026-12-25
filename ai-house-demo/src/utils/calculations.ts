@@ -37,17 +37,41 @@ export function calculatePaintEstimate(
 ): PaintEstimate {
   const buildWidth = Math.max(3.5, config.landWidth);
   const buildDepth = Math.max(6, config.landDepth - config.frontSetback - 1);
-  const totalHeight = config.floors * config.floorHeight;
+  const isTumTop = config.roofType === 'tum-terrace' && config.floors >= 2;
+  const tumStyle = config.tumStyle || 'rear-tum';
+
+  // Effective enclosed floor & wall ratios by Roof / Tum structure so estimates react accurately to every style
+  const tumTopWallFactor = !isTumTop
+    ? 1.0
+    : tumStyle === 'open-stairbox'
+    ? 0.25
+    : tumStyle === 'rear-tum'
+    ? 0.48
+    : tumStyle === 'front-tum'
+    ? 0.52
+    : tumStyle === 'tum-glass'
+    ? 0.45
+    : tumStyle === 'tum-pergola'
+    ? 0.55
+    : tumStyle === 'tum-japanese'
+    ? 0.6
+    : 0.55;
+
+  const roofGablePaintMultiplier =
+    config.roofType === 'thai' ? 1.14 : config.roofType === 'japanese' ? 1.08 : 1.0;
+
+  const effectiveWallFloors = isTumTop ? config.floors - 1 + tumTopWallFactor : config.floors;
+  const totalHeight = effectiveWallFloors * config.floorHeight;
 
   // Perimeter exterior walls (front + back + 2 sides, assuming townhouse sides partially exposed)
-  const rawExteriorM2 = (buildWidth * 2 + buildDepth * 2) * totalHeight;
+  const rawExteriorM2 = (buildWidth * 2 + buildDepth * 2) * totalHeight * roofGablePaintMultiplier;
   // Deduct ~18% for windows, glass doors, balconies
   const deductedOpeningsM2 = Math.round(rawExteriorM2 * 0.18);
   const exteriorWallAreaM2 = Math.round(rawExteriorM2 - deductedOpeningsM2);
 
-  // Rough interior wall + ceiling estimate (~2.6x floor area per floor)
+  // Rough interior wall + ceiling estimate (~2.6x floor area per enclosed floor)
   const floorArea = buildWidth * buildDepth;
-  const interiorWallAreaM2 = Math.round(floorArea * config.floors * 2.6);
+  const interiorWallAreaM2 = Math.round(floorArea * effectiveWallFloors * 2.6);
 
   // Coverage rates (admin-configurable via pricing_materials table)
   const primerCoverage = Math.max(1, getPriceByCode(pricingList, 'paint_primer_coverage', 10));
@@ -104,8 +128,15 @@ export function calculatePaintEstimate(
     }
   }
   // Rooftop / half-terrace / tum-terrace perimeter safety railings
-  if (config.roofType === 'flat' || config.roofType === 'tum-terrace' || config.roofType === 'half-terrace') {
+  if (config.roofType === 'tum-terrace') {
+    autoRailingM +=
+      tumStyle === 'open-stairbox'
+        ? buildWidth * 2 + buildDepth * 1.8
+        : buildWidth * 1.6 + buildDepth * 1.2;
+  } else if (config.roofType === 'flat') {
     autoRailingM += buildWidth * 2 + buildDepth * 0.8;
+  } else if (config.roofType === 'half-terrace') {
+    autoRailingM += buildWidth + buildDepth * 0.9;
   }
   // Manual catalog railings placed by user
   const manualRailingM = (config.interior?.placedItems || []).reduce((acc, it) => {
@@ -120,9 +151,40 @@ export function calculatePaintEstimate(
   const railPricePerMd = getPriceByCode(pricingList, 'finishing_railing_md', defaultRailUnit);
   const estimatedRailingCostVND = Math.round(railingLengthM * railPricePerMd);
 
-  const totalFloorM2 = floorArea * config.floors * roofFoundationFactor;
-  const estimatedBuildCostMinVND = Math.round(totalFloorM2 * buildMinM2 + addonsVND);
-  const estimatedBuildCostMaxVND = Math.round(totalFloorM2 * buildMaxM2 + addonsVND);
+  // Roof & Tum structural area conversion (standard Vietnamese turnkey coefficients)
+  const foundationExtra = Math.max(0.25, roofFoundationFactor - 1.0 + 0.25); // ~0.40 foundation
+  let roofExtra = 0.4; // Mái bằng BTCT chống thấm
+  let effectiveStructuralFloors = config.floors;
+  if (config.roofType === 'japanese') {
+    roofExtra = 0.65; // Mái Nhật 4 dốc vì kèo ngói
+  } else if (config.roofType === 'thai') {
+    roofExtra = 0.8; // Mái Thái chữ A dốc cao ngói
+  } else if (config.roofType === 'half-terrace') {
+    roofExtra = 0.5; // Nửa mái + sân thượng phơi đồ
+  } else if (config.roofType === 'tum-terrace') {
+    const tumFloorFactor =
+      tumStyle === 'open-stairbox'
+        ? 0.35
+        : tumStyle === 'rear-tum'
+        ? 0.62
+        : tumStyle === 'front-tum'
+        ? 0.64
+        : tumStyle === 'tum-pergola'
+        ? 0.7
+        : tumStyle === 'tum-glass'
+        ? 0.78
+        : tumStyle === 'tum-japanese'
+        ? 0.82
+        : 0.74;
+    effectiveStructuralFloors = Math.max(1, config.floors - 1) + tumFloorFactor;
+    roofExtra = tumStyle === 'tum-japanese' ? 0.32 : tumStyle === 'open-stairbox' ? 0.12 : 0.22;
+    if (tumStyle === 'tum-pergola') addonsVND += 35_000_000;
+    if (tumStyle === 'tum-glass') addonsVND += 45_000_000;
+  }
+
+  const totalFloorM2 = floorArea * (effectiveStructuralFloors + foundationExtra + roofExtra);
+  const estimatedBuildCostMinVND = Math.round(totalFloorM2 * buildMinM2 + addonsVND + estimatedRailingCostVND);
+  const estimatedBuildCostMaxVND = Math.round(totalFloorM2 * buildMaxM2 + addonsVND + estimatedRailingCostVND);
 
   return {
     exteriorWallAreaM2,

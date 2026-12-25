@@ -805,6 +805,48 @@ export default function App() {
   };
 
   const [pricingMaterials, setPricingMaterials] = useState<PublicPricingMaterial[]>([]);
+  const [pendingRoofTradeoff, setPendingRoofTradeoff] = useState<{
+    patch: Partial<HouseConfig>;
+    beforeBeds: number;
+    afterBeds: number;
+    beforeWcs: number;
+    afterWcs: number;
+    removedLabels: string[];
+    summary: string;
+  } | null>(null);
+
+  const requestRoofTumChange = (patch: Partial<HouseConfig>) => {
+    const nextCfg: HouseConfig = { ...config, ...patch };
+    const beforeLayouts = computeBuildingLayout(config);
+    const afterLayouts = computeBuildingLayout(nextCfg);
+    const countType = (layouts: ReturnType<typeof computeBuildingLayout>, fn: (t: string) => boolean) =>
+      layouts.reduce((acc, fl) => acc + fl.rooms.filter((r) => fn(r.type)).length, 0);
+    const beforeBeds = countType(beforeLayouts, (t) => t === 'bedroom' || t === 'kids');
+    const afterBeds = countType(afterLayouts, (t) => t === 'bedroom' || t === 'kids');
+    const beforeWcs = countType(beforeLayouts, (t) => t === 'bathroom');
+    const afterWcs = countType(afterLayouts, (t) => t === 'bathroom');
+    if (afterBeds < beforeBeds || afterWcs < beforeWcs) {
+      const topBefore = beforeLayouts[beforeLayouts.length - 1]?.rooms || [];
+      const topAfterNames = new Set((afterLayouts[afterLayouts.length - 1]?.rooms || []).map((r) => r.label));
+      const removedLabels = topBefore
+        .filter((r) => !topAfterNames.has(r.label) && (r.type === 'bedroom' || r.type === 'kids' || r.type === 'bathroom' || r.type === 'altar' || r.type === 'study'))
+        .map((r) => `${r.label} (${r.areaM2}m²)`);
+      const parts: string[] = [];
+      if (afterBeds < beforeBeds) parts.push(`Phòng ngủ: ${beforeBeds} → ${afterBeds} PN`);
+      if (afterWcs < beforeWcs) parts.push(`WC: ${beforeWcs} → ${afterWcs} WC`);
+      setPendingRoofTradeoff({
+        patch,
+        beforeBeds,
+        afterBeds,
+        beforeWcs,
+        afterWcs,
+        removedLabels,
+        summary: parts.join(' • '),
+      });
+      return;
+    }
+    setConfig((prev) => ({ ...prev, ...patch }));
+  };
   useEffect(() => {
     fetchPublicPricingMaterials().then((rows) => {
       if (rows.length > 0) setPricingMaterials(rows);
@@ -1836,7 +1878,7 @@ export default function App() {
                           <button
                             key={val}
                             type="button"
-                            onClick={() => setConfig({ ...config, roofType: val })}
+                            onClick={() => requestRoofTumChange({ roofType: val })}
                             className={`py-2 px-2.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
                               config.roofType === val
                                 ? 'bg-amber-50 text-amber-900 border-amber-400 font-semibold shadow-2xs'
@@ -2511,10 +2553,9 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() =>
-                        setConfig((prev) => ({
-                          ...prev,
-                          roofType: prev.roofType === 'tum-terrace' ? 'flat' : 'tum-terrace',
-                        }))
+                        requestRoofTumChange({
+                          roofType: config.roofType === 'tum-terrace' ? 'flat' : 'tum-terrace',
+                        })
                       }
                       className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
                         config.roofType === 'tum-terrace'
@@ -2617,9 +2658,7 @@ export default function App() {
                     onUpdateStairConfig={(patch) =>
                       setConfig((prev) => ({ ...prev, ...patch }))
                     }
-                    onUpdateRoofConfig={(patch) =>
-                      setConfig((prev) => ({ ...prev, ...patch }))
-                    }
+                    onUpdateRoofConfig={(patch) => requestRoofTumChange(patch)}
                     onUpdateFloorOverride={(floorNum, patch) =>
                       setConfig((prev) => ({
                         ...prev,
@@ -3775,6 +3814,67 @@ export default function App() {
                   </button>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingRoofTradeoff && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-amber-200 overflow-hidden">
+            <div className="bg-amber-50 border-b border-amber-200 px-5 py-3.5 flex items-center gap-2.5">
+              <span className="text-xl">⚠️</span>
+              <div>
+                <h3 className="text-sm font-bold text-stone-900">Xác nhận đánh đổi khi đổi kiểu Mái / Tum</h3>
+                <p className="text-[11px] text-amber-800 font-medium">{pendingRoofTradeoff.summary}</p>
+              </div>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-stone-700 leading-relaxed">
+              <p>
+                Chuyển tầng trên cùng sang cấu trúc mới sẽ thay đổi công năng từ{' '}
+                <strong className="text-stone-900">
+                  {pendingRoofTradeoff.beforeBeds} PN • {pendingRoofTradeoff.beforeWcs} WC
+                </strong>{' '}
+                thành{' '}
+                <strong className="text-amber-700">
+                  {pendingRoofTradeoff.afterBeds} PN • {pendingRoofTradeoff.afterWcs} WC
+                </strong>
+                .
+              </p>
+              {pendingRoofTradeoff.removedLabels.length > 0 && (
+                <div className="bg-stone-50 border border-stone-200 rounded-xl p-3">
+                  <div className="text-[11px] font-semibold text-stone-600 mb-1">Các phòng tầng trên sẽ bị thay thế:</div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-stone-700">
+                    {pendingRoofTradeoff.removedLabels.map((lbl, idx) => (
+                      <li key={idx}>{lbl}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <p className="text-[11px] text-stone-500">
+                Các tầng dưới vẫn giữ nguyên. Sau khi áp dụng anh/chị vẫn có thể bấm nút <strong>Hoàn tác (↩)</strong> bất cứ lúc nào.
+              </p>
+            </div>
+            <div className="px-5 py-3.5 bg-stone-50 border-t border-stone-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingRoofTradeoff(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-stone-700 bg-white border border-stone-300 hover:bg-stone-100 cursor-pointer"
+              >
+                Hủy, giữ nguyên
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = pendingRoofTradeoff.patch;
+                  setPendingRoofTradeoff(null);
+                  setConfig((prev) => ({ ...prev, ...p }));
+                  showToast('✓ Đã đổi kiểu Mái / Tum (có thể bấm Hoàn tác ↩ để quay lại)');
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 shadow-xs cursor-pointer"
+              >
+                Xác nhận đổi
+              </button>
             </div>
           </div>
         </div>

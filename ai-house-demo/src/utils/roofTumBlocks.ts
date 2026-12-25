@@ -97,20 +97,24 @@ export function validateRoofTumBlocks(raw: unknown): {
     }
 
     let height_m: number | undefined;
-    if (obj.height_m != null) {
-      const h = Number(obj.height_m);
-      if (Number.isNaN(h) || h < 2.2 || h > 4.2) {
-        errors.push(`${tag}: "height_m" phải từ 2.2 đến 4.2 mét.`);
+    const rawHeight = obj.height_m !== undefined ? obj.height_m : obj.height;
+    if (rawHeight != null) {
+      const h = Number(rawHeight);
+      const minH = kind === 'planter' || kind === 'water_tank' ? 0.25 : 2.2;
+      const maxH = kind === 'planter' || kind === 'water_tank' ? 1.8 : 4.2;
+      if (Number.isNaN(h) || h < minH || h > maxH) {
+        errors.push(`${tag}: Chiều cao ("height_m" / "height") phải từ ${minH} đến ${maxH} mét (hiện: ${String(rawHeight)}).`);
         return;
       }
       height_m = Math.round(h * 100) / 100;
     }
 
     let overhang_m: number | undefined;
-    if (obj.overhang_m != null) {
-      const ov = Number(obj.overhang_m);
+    const rawOverhang = obj.overhang_m !== undefined ? obj.overhang_m : obj.overhang;
+    if (rawOverhang != null) {
+      const ov = Number(rawOverhang);
       if (Number.isNaN(ov) || ov < 0 || ov > 1.2) {
-        errors.push(`${tag}: "overhang_m" phải từ 0 đến 1.2 mét.`);
+        errors.push(`${tag}: Độ đua mái ("overhang_m" / "overhang") phải từ 0 đến 1.2 mét (hiện: ${String(rawOverhang)}).`);
         return;
       }
       overhang_m = Math.round(ov * 100) / 100;
