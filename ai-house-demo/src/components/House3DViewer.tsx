@@ -358,6 +358,9 @@ const CATALOG_ITEMS: CatalogMeta[] = [
   { kind: 'ac-unit', category: 'bedroom', label: 'Điều hòa', emoji: '❄️', defaultColor: '#F8FAFC', desc: 'Treo tường, bật/tắt', hasPower: true },
   // Tường, Cửa & Rèm
   { kind: 'wall-custom', category: 'door', label: 'Bức tường ngăn mới', emoji: '🧱', defaultColor: '#F7F4EC', desc: 'Tự vẽ thêm tường, đục cửa được', hasPower: true, colorable: true },
+  { kind: 'railing-glass', category: 'door', label: 'Lan can kính 1.1m', emoji: '🛡️', defaultColor: '#26292E', desc: 'Kính cường lực + tay vịn, kéo dài', colorable: true },
+  { kind: 'railing-iron', category: 'door', label: 'Lan can sắt 1.1m', emoji: '⛓️', defaultColor: '#26292E', desc: 'Nan sắt sơn tĩnh điện, đổi màu', colorable: true },
+  { kind: 'railing-wood', category: 'door', label: 'Lan can gỗ 1.1m', emoji: '🪵', defaultColor: '#8B5A2B', desc: 'Lan can gỗ ngoài trời 1.1m', colorable: true },
   { kind: 'door-single', category: 'door', label: 'Cửa 1 cánh', emoji: '🚪', defaultColor: '#9C663B', desc: 'Mở/đóng, kéo đặt mọi nơi', isDoor: true, isWallMounted: true, colorable: true },
   { kind: 'door-double', category: 'door', label: 'Cửa đôi / Trượt', emoji: '🪟', defaultColor: '#5A3A28', desc: 'Cửa 2 cánh rộng, mở trượt', isDoor: true, isWallMounted: true, colorable: true },
   { kind: 'window-custom', category: 'door', label: 'Cửa sổ 3D', emoji: '🪟', defaultColor: '#26292E', desc: 'Kéo thả dọc tường, mở/đóng', isWindow: true, isWallMounted: true, colorable: true },
@@ -705,14 +708,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     buildingLayoutsRef.current = buildingLayouts;
 
     // Snap any door position (x, z) onto the nearest exterior or partition wall on that floor and align rotY flush!
-    const snapDoorToNearestWall = (floor: number, rawX: number, rawZ: number) => {
+    // When avoidMainDoor is true (1-click Floor 1 door add), avoid overlapping the front main entrance door and prefer interior walls!
+    const snapDoorToNearestWall = (floor: number, rawX: number, rawZ: number, avoidMainDoor = false) => {
       const fl = buildingLayoutsRef.current[Math.max(0, floor - 1)];
       if (!fl) return { x: rawX, z: rawZ, rotY: 0 };
       const b = fl.bounds;
       const wallT = 0.18;
-      type Seg = { axis: 'x' | 'z'; fixed: number; min: number; max: number; rotY: number };
+      const f1MainDoor = floor === 1 ? fl.doors?.find((d) => d.kind === 'main') : undefined;
+      const mainDoorX = (f1MainDoor?.x ?? 0) + (configRef.current.interior?.mainDoorOffsetX ?? 0);
+
+      type Seg = { axis: 'x' | 'z'; fixed: number; min: number; max: number; rotY: number; isFrontExt?: boolean; isInterior?: boolean };
       const segs: Seg[] = [
-        { axis: 'x', fixed: b.maxZ - wallT / 2, min: b.minX + 0.7, max: b.maxX - 0.7, rotY: Math.PI }, // Front wall (+Z local points inward -Z)
+        { axis: 'x', fixed: b.maxZ - wallT / 2, min: b.minX + 0.7, max: b.maxX - 0.7, rotY: Math.PI, isFrontExt: true }, // Front wall (+Z local points inward -Z)
         { axis: 'x', fixed: b.minZ + wallT / 2, min: b.minX + 0.7, max: b.maxX - 0.7, rotY: 0 }, // Back wall (+Z local points inward +Z)
         { axis: 'z', fixed: b.minX + wallT / 2, min: b.minZ + 0.7, max: b.maxZ - 0.7, rotY: Math.PI / 2 }, // Left wall (+Z local points inward +X)
         { axis: 'z', fixed: b.maxX - wallT / 2, min: b.minZ + 0.7, max: b.maxZ - 0.7, rotY: -Math.PI / 2 }, // Right wall (+Z local points inward -X)
@@ -724,22 +731,27 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const rMaxX = rm.cx + rm.width / 2;
         const rMinZ = rm.cz - rm.depth / 2;
         const rMaxZ = rm.cz + rm.depth / 2;
-        if (rMaxZ < b.maxZ - 0.45) segs.push({ axis: 'x', fixed: rMaxZ, min: rMinX + 0.55, max: rMaxX - 0.55, rotY: 0 });
-        if (rMinZ > b.minZ + 0.45) segs.push({ axis: 'x', fixed: rMinZ, min: rMinX + 0.55, max: rMaxX - 0.55, rotY: 0 });
-        if (rMaxX < b.maxX - 0.45) segs.push({ axis: 'z', fixed: rMaxX, min: rMinZ + 0.55, max: rMaxZ - 0.55, rotY: Math.PI / 2 });
-        if (rMinX > b.minX + 0.45) segs.push({ axis: 'z', fixed: rMinX, min: rMinZ + 0.55, max: rMaxZ - 0.55, rotY: Math.PI / 2 });
+        if (rMaxZ < b.maxZ - 0.45) segs.push({ axis: 'x', fixed: rMaxZ, min: rMinX + 0.55, max: rMaxX - 0.55, rotY: 0, isInterior: true });
+        if (rMinZ > b.minZ + 0.45) segs.push({ axis: 'x', fixed: rMinZ, min: rMinX + 0.55, max: rMaxX - 0.55, rotY: 0, isInterior: true });
+        if (rMaxX < b.maxX - 0.45) segs.push({ axis: 'z', fixed: rMaxX, min: rMinZ + 0.55, max: rMaxZ - 0.55, rotY: Math.PI / 2, isInterior: true });
+        if (rMinX > b.minX + 0.45) segs.push({ axis: 'z', fixed: rMinX, min: rMinZ + 0.55, max: rMaxZ - 0.55, rotY: Math.PI / 2, isInterior: true });
       });
 
+      const hasInteriorSegs = segs.some((s) => s.isInterior && s.max > s.min);
       let best = { x: rawX, z: rawZ, rotY: 0, dist: Infinity };
       for (const s of segs) {
         if (s.max <= s.min) continue;
+        if (avoidMainDoor && floor === 1 && s.isFrontExt && hasInteriorSegs) continue;
         if (s.axis === 'x') {
-          const cx = Math.max(s.min, Math.min(s.max, rawX));
-          const dist = Math.hypot(rawX - cx, rawZ - s.fixed);
+          let cx = Math.max(s.min, Math.min(s.max, rawX));
+          if (avoidMainDoor && floor === 1 && s.isFrontExt && Math.abs(cx - mainDoorX) < 1.35) {
+            cx = mainDoorX + 1.45 <= s.max ? mainDoorX + 1.45 : Math.max(s.min, mainDoorX - 1.45);
+          }
+          const dist = Math.hypot(rawX - cx, rawZ - s.fixed) - (avoidMainDoor && s.isInterior ? 0.5 : 0);
           if (dist < best.dist) best = { x: cx, z: s.fixed, rotY: s.rotY, dist };
         } else {
           const cz = Math.max(s.min, Math.min(s.max, rawZ));
-          const dist = Math.hypot(rawX - s.fixed, rawZ - cz);
+          const dist = Math.hypot(rawX - s.fixed, rawZ - cz) - (avoidMainDoor && s.isInterior ? 0.5 : 0);
           if (dist < best.dist) best = { x: s.fixed, z: cz, rotY: s.rotY, dist };
         }
       }
@@ -3788,6 +3800,44 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const curRoomSpec = floorRoomSpecs.find((sp) => sp.id === room.id);
             const curRoomWeight = curRoomSpec?.weight ?? 1.0;
 
+              // Auto 1.1m safety railing along open exterior edges of Ban công sau / Sân phơi!
+              if (isOpenAirRoom && room.type === 'balcony' && room.cz - rd / 2 <= fBackZ + 0.45) {
+                const railStyle = interiorCfg.balconyRailingStyle || 'glass';
+                const railColor = interiorCfg.balconyRailingColor || (railStyle === 'wood' ? '#8B5A2B' : '#26292E');
+                const rH = 1.1;
+                const railZ = room.cz - rd / 2 + 0.08;
+                const railLen = Math.max(0.8, rw - 0.16);
+                const postMat = new THREE.MeshStandardMaterial({
+                  color: railColor,
+                  roughness: railStyle === 'wood' ? 0.6 : 0.35,
+                  metalness: railStyle === 'wood' ? 0.05 : 0.65,
+                });
+                // Top handrail & bottom curb
+                addBox(houseGroup, railLen, 0.055, 0.065, room.cx, yBase + 0.1 + rH, railZ, postMat);
+                addBox(houseGroup, railLen, 0.06, 0.07, room.cx, yBase + 0.13, railZ, postMat);
+                const posts = Math.max(2, Math.round(railLen / 1.1));
+                for (let p = 0; p <= posts; p++) {
+                  const px = room.cx - railLen / 2 + (p * railLen) / posts;
+                  addBox(houseGroup, 0.045, rH, 0.045, px, yBase + 0.1 + rH / 2, railZ, postMat);
+                }
+                if (railStyle === 'glass') {
+                  const rGlassMat = new THREE.MeshPhysicalMaterial({
+                    color: '#D8EEF8',
+                    transparent: true,
+                    opacity: 0.38,
+                    roughness: 0.06,
+                    metalness: 0.08,
+                  });
+                  addBox(houseGroup, railLen - 0.08, rH - 0.12, 0.025, room.cx, yBase + 0.1 + rH / 2, railZ, rGlassMat);
+                } else {
+                  const pickets = Math.max(6, Math.round(railLen / 0.14));
+                  for (let k = 1; k < pickets; k++) {
+                    const kx = room.cx - railLen / 2 + (k * railLen) / pickets;
+                    addBox(houseGroup, railStyle === 'wood' ? 0.04 : 0.022, rH - 0.1, 0.025, kx, yBase + 0.1 + rH / 2, railZ, postMat);
+                  }
+                }
+              }
+
             if (!isWallRemoved && isPrivateRoom) {
               const doorGapW = Math.min(1.25, Math.max(0.9, (interiorCfg.doorWidth || 2.6) * 0.4));
               const isMidBandWc =
@@ -6015,6 +6065,40 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               }
             }
             addCatBox(pW + 0.03, 0.05, 0.16, 0, 0.1 + pH + 0.025, 0, mortarMat);
+          } else if (item.kind === 'railing-glass' || item.kind === 'railing-iron' || item.kind === 'railing-wood') {
+            // Standalone 1.1m Safety Railing (Glass / Iron / Wood) — placeable, rotatable, resizable & colorable!
+            const rW = Math.max(0.8, 1.8 * (item.scaleW || 1));
+            const rH = 1.1;
+            const isWoodRail = item.kind === 'railing-wood';
+            const isGlassRail = item.kind === 'railing-glass';
+            const postMat = new THREE.MeshStandardMaterial({
+              color: item.color || (isWoodRail ? '#8B5A2B' : '#26292E'),
+              roughness: isWoodRail ? 0.58 : 0.35,
+              metalness: isWoodRail ? 0.05 : 0.65,
+            });
+            addCatBox(rW, 0.055, 0.07, 0, 0.1 + rH, 0, postMat);
+            addCatBox(rW, 0.06, 0.075, 0, 0.13, 0, postMat);
+            const posts = Math.max(2, Math.round(rW / 1.0));
+            for (let p = 0; p <= posts; p++) {
+              const px = -rW / 2 + (p * rW) / posts;
+              addCatBox(0.048, rH, 0.048, px, 0.1 + rH / 2, 0, postMat);
+            }
+            if (isGlassRail) {
+              const gRailMat = new THREE.MeshPhysicalMaterial({
+                color: '#D8EEF8',
+                transparent: true,
+                opacity: 0.4,
+                roughness: 0.06,
+                metalness: 0.08,
+              });
+              addCatBox(rW - 0.08, rH - 0.12, 0.024, 0, 0.1 + rH / 2, 0, gRailMat);
+            } else {
+              const pickets = Math.max(6, Math.round(rW / 0.14));
+              for (let k = 1; k < pickets; k++) {
+                const kx = -rW / 2 + (k * rW) / pickets;
+                addCatBox(isWoodRail ? 0.042 : 0.022, rH - 0.1, 0.026, kx, 0.1 + rH / 2, 0, postMat);
+              }
+            }
           } else if (item.kind === 'elevator') {
             // Standalone Draggable Home Elevator Cabin (Lồng kính + Cửa inox đóng/mở được!)
             const sc = item.scaleW || 1;
@@ -6088,14 +6172,54 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
         const roofBaseY = 0.4 + totalH;
         if (config.roofType === 'flat') {
-          const parapetH = 0.85;
-          addBox(houseGroup, topW + 0.3, parapetH, 0.25, topCx, roofBaseY + parapetH / 2, topFrontZ + 0.05, roofMat, 'roof');
-          addBox(houseGroup, topW + 0.3, parapetH, 0.25, topCx, roofBaseY + parapetH / 2, topBackZ, roofMat, 'roof');
-          addBox(houseGroup, 0.25, parapetH, topD + 0.2, topCx - topW / 2 - 0.02, roofBaseY + parapetH / 2, topCz, roofMat, 'roof');
-          addBox(houseGroup, 0.25, parapetH, topD + 0.2, topCx + topW / 2 + 0.02, roofBaseY + parapetH / 2, topCz, roofMat, 'roof');
+          const parapetH = 0.35;
+          const totalRailH = 1.1;
+          const railStyle = interiorCfg.balconyRailingStyle || 'glass';
+          const railCol = interiorCfg.balconyRailingColor || (railStyle === 'wood' ? '#8B5A2B' : '#26292E');
+          const rPostMat = new THREE.MeshStandardMaterial({
+            color: railCol,
+            roughness: railStyle === 'wood' ? 0.6 : 0.35,
+            metalness: railStyle === 'wood' ? 0.05 : 0.65,
+          });
+          const rGlassMat = new THREE.MeshPhysicalMaterial({
+            color: '#D8EEF8',
+            transparent: true,
+            opacity: 0.38,
+            roughness: 0.06,
+            metalness: 0.08,
+          });
+          // Low solid perimeter curb (0.35m) + 0.75m safety railing -> 1.1m total rooftop safety rail
+          addBox(houseGroup, topW + 0.3, parapetH, 0.22, topCx, roofBaseY + parapetH / 2, topFrontZ + 0.04, roofMat, 'roof');
+          addBox(houseGroup, topW + 0.3, parapetH, 0.22, topCx, roofBaseY + parapetH / 2, topBackZ, roofMat, 'roof');
+          addBox(houseGroup, 0.22, parapetH, topD + 0.2, topCx - topW / 2 - 0.02, roofBaseY + parapetH / 2, topCz, roofMat, 'roof');
+          addBox(houseGroup, 0.22, parapetH, topD + 0.2, topCx + topW / 2 + 0.02, roofBaseY + parapetH / 2, topCz, roofMat, 'roof');
+
+          const upperRailH = totalRailH - parapetH;
+          const upperMidY = roofBaseY + parapetH + upperRailH / 2;
+          const topBarY = roofBaseY + totalRailH;
+          // Front & Back 1.1m safety railings
+          [topFrontZ + 0.04, topBackZ].forEach((rz) => {
+            addBox(houseGroup, topW, 0.05, 0.06, topCx, topBarY, rz, rPostMat);
+            if (railStyle === 'glass') {
+              addBox(houseGroup, topW - 0.1, upperRailH - 0.05, 0.025, topCx, upperMidY, rz, rGlassMat);
+            } else {
+              const pickets = Math.max(6, Math.round(topW / 0.18));
+              for (let k = 1; k < pickets; k++) {
+                const kx = topCx - topW / 2 + (k * topW) / pickets;
+                addBox(houseGroup, railStyle === 'wood' ? 0.04 : 0.022, upperRailH, 0.025, kx, upperMidY, rz, rPostMat);
+              }
+            }
+          });
+          // Left & Right 1.1m safety railings
+          [topCx - topW / 2 - 0.02, topCx + topW / 2 + 0.02].forEach((rx) => {
+            addBox(houseGroup, 0.06, 0.05, topD, rx, topBarY, topCz, rPostMat);
+            if (railStyle === 'glass') {
+              addBox(houseGroup, 0.025, upperRailH - 0.05, topD - 0.1, rx, upperMidY, topCz, rGlassMat);
+            }
+          });
 
           for (let b = 0; b < 5; b++) {
-            addBox(houseGroup, topW * 0.88, 0.14, 0.18, topCx, roofBaseY + parapetH + 0.12, topFrontZ - 0.6 - b * 0.65, woodMat);
+            addBox(houseGroup, topW * 0.88, 0.14, 0.18, topCx, roofBaseY + totalRailH + 0.12, topFrontZ - 0.6 - b * 0.65, woodMat);
           }
 
           if (config.hasRooftopGarden) {
@@ -6710,7 +6834,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           seedX = meta.isCurtain ? activeRoomObj.cx - activeRoomObj.width / 2 : activeRoomObj.cx;
           seedZ = meta.isCurtain ? activeRoomObj.cz : activeRoomObj.cz + activeRoomObj.depth / 2;
         }
-        const snapped = snapDoorToNearestWall(targetFloor, seedX, seedZ);
+        const snapped = snapDoorToNearestWall(targetFloor, seedX, seedZ, Boolean(meta.isDoor && clientX == null));
         posX = snapped.x;
         posZ = snapped.z;
         rotY = snapped.rotY;
@@ -8656,6 +8780,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       selectedPlacedItem.kind === 'partition-glass' ||
                       selectedPlacedItem.kind === 'partition-gypsum' ||
                       selectedPlacedItem.kind === 'partition-brick' ||
+                      selectedPlacedItem.kind === 'railing-glass' ||
+                      selectedPlacedItem.kind === 'railing-iron' ||
+                      selectedPlacedItem.kind === 'railing-wood' ||
                       selectedPlacedItem.kind === 'wall-custom' ||
                       selectedPlacedItem.kind === 'bookshelf' ||
                       selectedPlacedItem.kind === 'bathtub' ||

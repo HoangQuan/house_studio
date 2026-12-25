@@ -1012,6 +1012,8 @@ QUAN TRỌNG:
 - Nếu người dùng muốn mái lửng / nửa mái nửa sân phơi / mái có chỗ phơi quần áo -> PHẢI đặt roofType: "half-terrace" trong patch!
 - Nếu người dùng muốn tầng tum + sân thượng -> PHẢI đặt roofType: "tum-terrace"!
 - Nếu người dùng muốn tầng lửng thông tầng -> đặt hasMezzanine: true; muốn tầng hầm / bán hầm để xe -> đặt hasBasement: true!
+- Nếu người dùng muốn nới rộng / thu hẹp hành lang hoặc kích thước WC (VD: "nới hành lang từ 1,1 lên 1,2m", "hành lang 1,2m", "WC rộng 1,3m") -> PHẢI ghi vào interior: { hallwayWidth: 1.2, wcWidth: 1.3 } (hallwayWidth từ 1.0 đến 1.4m; wcWidth từ 1.0 đến 2.2m)!
+- Nếu người dùng muốn đổi kiểu lan can ban công / sân thượng / sân phơi (lan can kính, lan can sắt, lan can gỗ) -> PHẢI ghi vào interior: { balconyRailingStyle: "glass" | "iron" | "wood", balconyRailingColor?: "#HEX" }!
 - QUY TẮC TRUNG THỰC TUYỆT ĐỐI: CHỈ nói đã cập nhật trên 3D những gì bạn thực sự ghi vào "patch" JSON và KHÁC với cấu hình hiện tại. Nếu người dùng yêu cầu kết cấu đặc biệt chưa có trong schema (VD: "thang máy kính", "cầu thang xoắn ốc", "nhà hình tròn"), PHẢI trả về patch: {} và trả lời trung thực rằng hệ thống 3D hiện chưa hỗ trợ tính năng đó (kèm gợi ý giải pháp gần nhất).
 
 Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không giải thích ngoài JSON) theo định dạng:
@@ -1036,6 +1038,35 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
   }
 }`;
 
+  // Deterministic parser for explicit hallwayWidth / wcWidth / railing requests so AI never misses numeric dimension updates
+  const extractExplicitInteriorPatch = (msg: string): Partial<HouseConfig['interior']> => {
+    const lower = msg.toLowerCase();
+    const out: Partial<HouseConfig['interior']> = {};
+    const hallMatch = lower.match(/hành lang[^0-9]{0,28}(?:lên|thành|rộng|=|:)?\s*(\d+(?:[.,]\d+)?)\s*m?/i);
+    if (hallMatch) {
+      const val = parseFloat(hallMatch[1].replace(',', '.'));
+      if (!Number.isNaN(val) && val >= 0.9 && val <= 1.8) {
+        out.hallwayWidth = Math.max(1.0, Math.min(1.4, Math.round(val * 100) / 100));
+      }
+    }
+    const wcMatch = lower.match(/(?:wc|nhà vệ sinh|vệ sinh)[^0-9]{0,28}(?:lên|thành|rộng|sâu|=|:)?\s*(\d+(?:[.,]\d+)?)\s*m?/i);
+    if (wcMatch) {
+      const val = parseFloat(wcMatch[1].replace(',', '.'));
+      if (!Number.isNaN(val) && val >= 0.9 && val <= 2.5) {
+        out.wcWidth = Math.max(1.0, Math.min(2.2, Math.round(val * 100) / 100));
+      }
+    }
+    if (/lan can\s*(?:ban công|sân thượng|sân phơi)?\s*kính|lan can kính/i.test(lower)) {
+      out.balconyRailingStyle = 'glass';
+    } else if (/lan can\s*(?:ban công|sân thượng|sân phơi)?\s*(?:sắt|thép|kim loại)|lan can sắt/i.test(lower)) {
+      out.balconyRailingStyle = 'iron';
+    } else if (/lan can\s*(?:ban công|sân thượng|sân phơi)?\s*gỗ|lan can gỗ/i.test(lower)) {
+      out.balconyRailingStyle = 'wood';
+    }
+    return out;
+  };
+  const deterministicInterior = extractExplicitInteriorPatch(userMessage);
+
   // 1. Ưu tiên gọi Backend Python (Muse AI + Gemini server-side + lưu ai_call_logs vào PostgreSQL)
   const fullPrompt = `${systemPrompt}\n\nYêu cầu của chủ nhà: "${userMessage}"`;
   const backendRes = await callBackendAIChat({
@@ -1051,9 +1082,13 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
         patch?: HouseConfigPatch;
         appliedChanges?: string[];
       };
+      const mergedPatch: HouseConfigPatch = { ...(parsed.patch || {}) };
+      if (Object.keys(deterministicInterior).length > 0) {
+        mergedPatch.interior = { ...deterministicInterior, ...(mergedPatch.interior || {}) };
+      }
       return {
         reply: parsed.reply || 'Mình đã cập nhật thiết kế theo yêu cầu của bạn.',
-        patch: parsed.patch || {},
+        patch: mergedPatch,
         appliedChanges: Array.isArray(parsed.appliedChanges) ? parsed.appliedChanges : [],
         usedRealAI: true,
       };

@@ -245,7 +245,32 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
   }
 
   if (interiorPatch) {
-    realAppliedNotes.push(`Cập nhật nội thất (TV / Cửa / Sàn)`);
+    const prevInt = prev.interior || INITIAL_CONFIG.interior;
+    if (interiorPatch.hallwayWidth != null && interiorPatch.hallwayWidth !== prevInt.hallwayWidth) {
+      realAppliedNotes.push(`Đổi chiều rộng hành lang thành ${interiorPatch.hallwayWidth}m`);
+    }
+    if (interiorPatch.wcWidth != null && interiorPatch.wcWidth !== prevInt.wcWidth) {
+      realAppliedNotes.push(`Đổi kích thước WC thành ${interiorPatch.wcWidth}m`);
+    }
+    if (interiorPatch.balconyRailingStyle && interiorPatch.balconyRailingStyle !== prevInt.balconyRailingStyle) {
+      const lbl =
+        interiorPatch.balconyRailingStyle === 'glass'
+          ? 'Lan can kính cường lực'
+          : interiorPatch.balconyRailingStyle === 'iron'
+          ? 'Lan can sắt sơn tĩnh điện'
+          : 'Lan can gỗ';
+      realAppliedNotes.push(`Đổi kiểu lan can ban công/sân thượng: ${lbl}`);
+    }
+    const hasOtherInteriorDiff = Object.entries(interiorPatch).some(
+      ([k, v]) =>
+        k !== 'hallwayWidth' &&
+        k !== 'wcWidth' &&
+        k !== 'balconyRailingStyle' &&
+        JSON.stringify((prevInt as unknown as Record<string, unknown>)[k]) !== JSON.stringify(v)
+    );
+    if (hasOtherInteriorDiff) {
+      realAppliedNotes.push(`Cập nhật nội thất (TV / Cửa / Sàn / Vật liệu)`);
+    }
   }
 
   if (roomActions && roomActions.length > 0) {
@@ -946,7 +971,7 @@ export default function App() {
           content:
             verifiedChanges.length > 0
               ? res.reply
-              : `${res.reply}\n\n⚠️ Lưu ý hệ thống: Chưa có trường JSON 3D nào thay đổi (có thể trùng cấu hình hiện tại hoặc yêu cầu cần chỉnh thủ công trên mô hình 3D).`,
+              : `⚠️ Hiện chưa có thông số 2D/3D nào thay đổi từ yêu cầu này (hoặc đã trùng với cấu hình hiện tại). Bạn có thể thử yêu cầu cụ thể như "nới hành lang lên 1,2m", "WC rộng 1,3m", "đổi lan can kính", "thêm phòng làm việc tầng 2", hoặc chỉnh trực tiếp trên mặt bằng 2D/3D.`,
           appliedChanges: verifiedChanges.length > 0 ? verifiedChanges : undefined,
           timestamp: Date.now(),
         },
@@ -3241,6 +3266,19 @@ export default function App() {
                         {formatVND(paintEstimate.estimatedPaintCostVND)}
                       </span>
                       <span className="text-[10px] text-emerald-700 block">Gồm vật tư + nhân công ước tính</span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 sm:col-span-2">
+                      <span className="text-[11px] text-sky-900 block">
+                        Lan can an toàn (ban công, sân phơi, sân thượng, cầu thang — cao 1,1m)
+                      </span>
+                      <div className="flex items-baseline justify-between gap-2 mt-0.5">
+                        <span className="text-base font-bold text-sky-950">
+                          {paintEstimate.railingLengthM} mét dài (md)
+                        </span>
+                        <span className="text-sm font-extrabold text-sky-900">
+                          ≈ {formatVND(paintEstimate.estimatedRailingCostVND)}
+                        </span>
+                      </div>
                     </div>
                   </div>
 

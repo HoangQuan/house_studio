@@ -65,6 +65,8 @@ export function houseConfigToProgram(config: HouseConfig): DesignProgram {
     houseShape: config.houseShape || (featSet.has('chu_l') ? 'l-shape' : 'rectangle'),
     landPolygon: config.landPolygon,
     sideWindowCount: config.sideWindowCount,
+    hallwayWidth: config.interior?.hallwayWidth,
+    wcWidth: config.interior?.wcWidth,
   };
 }
 

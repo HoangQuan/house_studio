@@ -112,13 +112,21 @@ export function buildNarrowTownhouse(
   const targetBeds = clamp(Math.round(program.bedrooms || Math.max(2, totalFloors)), 1, 8);
   const hasSideWin = (program.sideWindowCount ?? 0) > 0;
 
-  // 1. Lock mandatory common corridor >= 1.0m (1.0 - 1.18m)
-  const corrW = r2(clamp(houseW * 0.23, 1.0, 1.18));
+  // 1. Lock mandatory common corridor >= 1.0m (respect user/AI hallwayWidth 1.0 - 1.4m when requested)
+  const corrW = r2(
+    program.hallwayWidth != null
+      ? clamp(program.hallwayWidth, 1.0, Math.min(1.4, houseW - 2.35))
+      : clamp(houseW * 0.23, 1.0, 1.18)
+  );
   const rightW = r2(houseW - corrW);
 
   // 2. Lock core depth: Stair (front-right) + WC (rear-right, >= 1.0x1.8m, area 2.2-4.2m2)
   const stairD = r2(clamp(houseD * 0.17, 1.65, 2.05));
-  const wcD = r2(clamp(houseD * 0.135, 1.35, 1.65));
+  const wcD = r2(
+    program.wcWidth != null
+      ? clamp(program.wcWidth, 1.15, 1.85)
+      : clamp(houseD * 0.135, 1.35, 1.65)
+  );
   const coreD = r2(stairD + wcD);
   const coreY = r2(clamp((houseD - coreD) * 0.45, 2.45, houseD - coreD - 2.45));
   const frontD = coreY;
@@ -327,23 +335,30 @@ export function buildTownhouseElevator(program: DesignProgram): EngineDesign {
   const targetBeds = clamp(Math.round(program.bedrooms || 4), 2, 8);
   const hasSideWin = (program.sideWindowCount ?? 0) > 0;
 
-  const corrW = r2(clamp(houseW * 0.22, 1.0, 1.18));
+  const corrW = r2(
+    program.hallwayWidth != null
+      ? clamp(program.hallwayWidth, 1.0, Math.min(1.4, houseW - 2.4))
+      : clamp(houseW * 0.22, 1.0, 1.18)
+  );
   const rightW = r2(houseW - corrW);
 
   const stairD = r2(clamp(houseD * 0.15, 1.6, 1.95));
   const elevD = 1.4;
-  const wcD = r2(clamp(houseD * 0.12, 1.35, 1.6));
+  const wcD = r2(
+    program.wcWidth != null
+      ? clamp(program.wcWidth, 1.15, 1.75)
+      : clamp(houseD * 0.12, 1.35, 1.6)
+  );
   const coreD = r2(stairD + elevD + wcD);
   const coreY = r2(clamp((houseD - coreD) * 0.46, 2.4, houseD - coreD - 2.4));
   const frontD = coreY;
   const rearD = r2(houseD - coreY - coreD);
 
-  const rawElevW = r2(Math.min(rightW, clamp(rightW * 0.42, 1.4, 1.65)));
-  const elevW = r2(rightW - rawElevW) > 0.25 ? rawElevW : rightW;
-  const elevSideW = r2(rightW - elevW);
-  const rawWcW = r2(Math.min(rightW, Math.max(1.85, wcD * 2.15)));
-  const wcW = r2(rightW - rawWcW) > 0.25 ? rawWcW : rightW;
-  const wcExtraW = r2(rightW - wcW);
+  // Unify right technical lightwell into ONE clean vertical shaft beside Elevator + WC (zero duplicate shafts!)
+  const rawElevW = r2(Math.min(rightW, clamp(rightW * 0.48, 1.45, 2.15)));
+  const unifiedShaftW = r2(rightW - rawElevW) > 0.3 ? r2(rightW - rawElevW) : 0;
+  const elevW = unifiedShaftW > 0 ? rawElevW : rightW;
+  const wcW = elevW;
   const corrOpenW = r2(Math.min(0.95, corrW - 0.08));
 
   const floors: EngineFloor[] = [];
@@ -363,19 +378,19 @@ export function buildTownhouseElevator(program: DesignProgram): EngineDesign {
     rooms.push(makeRoom(fi, 'corridor', corrName, 'corridor', 0, coreY, corrW, coreD));
     rooms.push(makeRoom(fi, 'stair', stairName, 'stair', corrW, coreY, rightW, stairD));
     rooms.push(makeRoom(fi, 'elevator', 'Thang máy', 'elevator', corrW, coreY + stairD, elevW, elevD));
-    if (elevSideW > 0.01) {
-      rooms.push(makeRoom(fi, 'lightwell', 'Giếng trời thang', 'lightwell', corrW + elevW, coreY + stairD, elevSideW, elevD));
-    }
     rooms.push(makeRoom(fi, 'wc', wcName, 'wc', corrW, coreY + stairD + elevD, wcW, wcD));
-    if (wcExtraW > 0.01) {
-      rooms.push(makeRoom(fi, 'lightwell', 'Giếng trời kỹ thuật', 'lightwell', corrW + wcW, coreY + stairD + elevD, wcExtraW, wcD));
+    if (unifiedShaftW > 0.01) {
+      // ONE unified ventilation & elevator lightwell shaft spanning Elevator + WC (no duplicate lightwells!)
+      rooms.push(
+        makeRoom(fi, 'lightwell', 'Giếng trời thang', 'lightwell', corrW + elevW, coreY + stairD, unifiedShaftW, r2(elevD + wcD))
+      );
     }
 
     // Stair, Elevator & WC all open DIRECTLY onto Hành lang
     doors.push(makeDoor(fi, dIdx++, corrName, stairName, corrW, coreY + stairD * 0.5, r2(Math.min(1.05, stairD - 0.3)), 'open-arch', 1));
     doors.push(makeDoor(fi, dIdx++, corrName, 'Thang máy', corrW, coreY + stairD + elevD * 0.5, 0.85, 'interior', 1));
     doors.push(makeDoor(fi, dIdx++, corrName, wcName, corrW, coreY + stairD + elevD + wcD * 0.5, 0.75, 'interior', 1));
-    windows.push(makeWin(fi, wIdx++, wcName, hasSideWin && wcExtraW <= 0.35 ? 'right' : 'mechanical', wcD * 0.5, 0.6, !hasSideWin || wcExtraW > 0.35));
+    windows.push(makeWin(fi, wIdx++, wcName, hasSideWin && unifiedShaftW <= 0.01 ? 'right' : 'mechanical', wcD * 0.5, 0.6, !hasSideWin || unifiedShaftW > 0.01));
 
     if (fi === 1) {
       rooms.push(makeRoom(fi, 'living', 'Phòng khách', 'living', 0, 0, houseW, frontD));
@@ -510,8 +525,14 @@ export function buildWideTownhouseOrVilla(
   const targetBeds = clamp(Math.round(program.bedrooms || (typology === 'nha_pho' ? 3 : 4)), 2, 8);
   const hasSideWin = (program.sideWindowCount ?? (typology === 'nha_pho' ? 1 : 2)) > 0;
 
-  // Lock central corridor width (1.15m - 1.2m) first (Fix #4), guaranteeing exact sum === houseW
-  const corrW = typology === 'nha_pho' ? 1.15 : 1.2;
+  // Lock central corridor width (1.0 - 1.4m, respecting user hallwayWidth if set)
+  const corrW = r2(
+    program.hallwayWidth != null
+      ? clamp(program.hallwayWidth, 1.0, 1.45)
+      : typology === 'nha_pho'
+      ? 1.15
+      : 1.2
+  );
   const usableSideW = r2(houseW - corrW);
   const leftW = r2(usableSideW * 0.53);
   const rightW = r2(usableSideW - leftW);

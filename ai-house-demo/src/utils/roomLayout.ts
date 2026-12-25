@@ -162,7 +162,11 @@ export function applyRoomActionsWithValidation(
     } else {
       const pFloor = liveParametric?.find((fl) => fl.floor === f);
       if (pFloor && pFloor.rooms.length > 0) {
-        byFloor[f] = pFloor.rooms.map((rm) => ({
+        // Filter out tiny technical lightwell shafts (< 2.5m²) so they never get promoted into 8m² rooms when adding a room!
+        const meaningfulRooms = pFloor.rooms.filter(
+          (rm) => !(rm.type === 'skylight' && rm.areaM2 < 2.5)
+        );
+        byFloor[f] = meaningfulRooms.map((rm) => ({
           id: rm.id,
           type: rm.type,
           label: rm.label,
@@ -1107,17 +1111,20 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         }
         const bandZ = (centerBandBackZ + centerBandFrontZ) / 2;
 
-        const targetCorrW = 1.15; // Strict 1.0 - 1.2m hallway width!
-        const canPlaceWcInMidBand = hasWc && innerW - targetCorrW >= 3.1;
+        const targetCorrW = Math.max(1.0, Math.min(1.4, config.interior?.hallwayWidth ?? 1.1));
+        const canPlaceWcInMidBand = hasWc && innerW - targetCorrW >= 3.0;
         midBandHasWc = canPlaceWcInMidBand;
         const midWcW = canPlaceWcInMidBand
-          ? Math.min(1.85, Math.max(1.3, (innerW - targetCorrW) * 0.44))
+          ? Math.min(
+              2.0,
+              Math.max(1.05, config.interior?.wcWidth ?? (innerW - targetCorrW) * 0.42)
+            )
           : 0;
         const stairCoreW = Math.min(
           2.6,
-          Math.max(1.75, canPlaceWcInMidBand ? innerW - targetCorrW - midWcW : Math.min(2.4, innerW - targetCorrW))
+          Math.max(1.7, canPlaceWcInMidBand ? innerW - targetCorrW - midWcW : Math.min(2.4, innerW - targetCorrW))
         );
-        const actualCorrW = Math.min(1.2, Math.max(1.0, innerW - stairCoreW - midWcW));
+        const actualCorrW = Math.min(1.4, Math.max(1.0, innerW - stairCoreW - midWcW));
 
         if (stairPos === 'right') {
           stairwell = {
@@ -1217,50 +1224,163 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
     const wcW = Math.min(1.85, Math.max(1.3, availW * 0.28));
     const mainStripW = remainingWc ? Math.max(1.8, availW - wcW) : availW;
 
-    // Pack main rooms cleanly WITHOUT overlapping the stairwell core!
+    // Pack main rooms cleanly WITHOUT overlapping the stairwell core, preserving ergonomic room ratios & hallway!
     if (mainRooms.length > 0) {
       if (useCenterBand) {
         const isRearBand = Math.abs(centerBandBackZ - innerBackZ) < 0.2;
-        const frontCount = isRearBand ? mainRooms.length : Math.ceil(mainRooms.length / 2);
-        const frontRooms = mainRooms.slice(0, frontCount);
-        const backRooms = mainRooms.slice(frontCount);
+        // Separate rear balconies/terraces (compact 1.25m depth) & explicit hallway specs from habitable rooms
+        const rearBalconies = mainRooms.filter((s) => s.type === 'balcony');
+        const habitableRooms = mainRooms.filter((s) => s.type !== 'balcony' && s.type !== 'hallway');
+        const listToPack = habitableRooms.length > 0 ? habitableRooms : mainRooms;
 
-        const frontZoneD = Math.max(1.8, innerFrontZ - centerBandFrontZ);
-        const backZoneD = isRearBand ? 0 : Math.max(1.8, centerBandBackZ - innerBackZ);
+        const frontCount = isRearBand
+          ? listToPack.length
+          : listToPack.length <= 2
+          ? 1
+          : Math.min(2, Math.ceil(listToPack.length / 2));
+        const frontRooms = listToPack.slice(0, frontCount);
+        const backRooms = listToPack.slice(frontCount);
 
-        const fSlotD = frontZoneD / frontRooms.length;
-        frontRooms.forEach((spec, i) => {
-          const rCz = innerFrontZ - fSlotD / 2 - i * fSlotD;
+        const frontZoneD = Math.max(2.2, innerFrontZ - centerBandFrontZ);
+        const rawBackZoneD = isRearBand ? 0 : Math.max(2.0, centerBandBackZ - innerBackZ);
+        const balconyD = !isRearBand && rearBalconies.length > 0 && rawBackZoneD >= 3.4 ? 1.25 : 0;
+        const backZoneD = Math.max(1.8, rawBackZoneD - balconyD);
+
+        // Pack FRONT zone: 1 room gets full width; 2 rooms pack side-by-side if wide enough (>=4.6m) else weighted depth (>=2.0m each)
+        if (frontRooms.length === 1) {
+          const spec = frontRooms[0];
           rooms.push({
             id: spec.id,
             floor: floorNum,
             type: spec.type,
             label: spec.label,
             cx: availCenterX,
-            cz: rCz,
+            cz: innerFrontZ - frontZoneD / 2,
             width: round1(availW),
-            depth: round1(fSlotD),
-            areaM2: round1(availW * fSlotD),
+            depth: round1(frontZoneD),
+            areaM2: round1(availW * frontZoneD),
           });
-        });
-
-        const bSlotD = backZoneD / Math.max(1, backRooms.length);
-        backRooms.forEach((spec, i) => {
-          const rW = remainingWc ? mainStripW : availW;
-          const rCx = remainingWc ? availLeft + mainStripW / 2 : availCenterX;
-          const rCz = centerBandBackZ - bSlotD / 2 - i * bSlotD;
+        } else if (frontRooms.length === 2 && availW >= 4.4 && frontZoneD < 4.5) {
+          // Side-by-side in front zone so neither room becomes a narrow 1.7m horizontal strip!
+          const w0 = Math.max(0.7, frontRooms[0].weight ?? 1);
+          const w1 = Math.max(0.7, frontRooms[1].weight ?? 1);
+          const rw0 = availW * (w0 / (w0 + w1));
+          const rw1 = availW - rw0;
           rooms.push({
-            id: spec.id,
+            id: frontRooms[0].id,
             floor: floorNum,
-            type: spec.type,
-            label: spec.label,
-            cx: rCx,
-            cz: rCz,
-            width: round1(rW),
-            depth: round1(bSlotD),
-            areaM2: round1(rW * bSlotD),
+            type: frontRooms[0].type,
+            label: frontRooms[0].label,
+            cx: availLeft + rw0 / 2,
+            cz: innerFrontZ - frontZoneD / 2,
+            width: round1(rw0),
+            depth: round1(frontZoneD),
+            areaM2: round1(rw0 * frontZoneD),
           });
-        });
+          rooms.push({
+            id: frontRooms[1].id,
+            floor: floorNum,
+            type: frontRooms[1].type,
+            label: frontRooms[1].label,
+            cx: availLeft + rw0 + rw1 / 2,
+            cz: innerFrontZ - frontZoneD / 2,
+            width: round1(rw1),
+            depth: round1(frontZoneD),
+            areaM2: round1(rw1 * frontZoneD),
+          });
+        } else {
+          const fTotalW = frontRooms.reduce((s, r) => s + Math.max(0.6, r.weight ?? 1), 0) || 1;
+          let curZ = innerFrontZ;
+          frontRooms.forEach((spec, i) => {
+            const slotD =
+              i === frontRooms.length - 1
+                ? Math.max(1.8, curZ - centerBandFrontZ)
+                : Math.max(1.9, frontZoneD * (Math.max(0.6, spec.weight ?? 1) / fTotalW));
+            rooms.push({
+              id: spec.id,
+              floor: floorNum,
+              type: spec.type,
+              label: spec.label,
+              cx: availCenterX,
+              cz: curZ - slotD / 2,
+              width: round1(availW),
+              depth: round1(slotD),
+              areaM2: round1(availW * slotD),
+            });
+            curZ -= slotD;
+          });
+        }
+
+        // Pack REAR zone with proportional weights + compact rear balcony strip
+        if (backRooms.length > 0 && !isRearBand) {
+          const rTotalW = remainingWc ? mainStripW : availW;
+          const rLeft = availLeft;
+          if (backRooms.length === 2 && rTotalW >= 4.4 && backZoneD < 4.5) {
+            const w0 = Math.max(0.7, backRooms[0].weight ?? 1);
+            const w1 = Math.max(0.7, backRooms[1].weight ?? 1);
+            const rw0 = rTotalW * (w0 / (w0 + w1));
+            const rw1 = rTotalW - rw0;
+            rooms.push({
+              id: backRooms[0].id,
+              floor: floorNum,
+              type: backRooms[0].type,
+              label: backRooms[0].label,
+              cx: rLeft + rw0 / 2,
+              cz: centerBandBackZ - backZoneD / 2,
+              width: round1(rw0),
+              depth: round1(backZoneD),
+              areaM2: round1(rw0 * backZoneD),
+            });
+            rooms.push({
+              id: backRooms[1].id,
+              floor: floorNum,
+              type: backRooms[1].type,
+              label: backRooms[1].label,
+              cx: rLeft + rw0 + rw1 / 2,
+              cz: centerBandBackZ - backZoneD / 2,
+              width: round1(rw1),
+              depth: round1(backZoneD),
+              areaM2: round1(rw1 * backZoneD),
+            });
+          } else {
+            const bTotalWt = backRooms.reduce((s, r) => s + Math.max(0.6, r.weight ?? 1), 0) || 1;
+            let curZ = centerBandBackZ;
+            const rearLimitZ = innerBackZ + balconyD;
+            backRooms.forEach((spec, i) => {
+              const slotD =
+                i === backRooms.length - 1
+                  ? Math.max(1.8, curZ - rearLimitZ)
+                  : Math.max(1.9, backZoneD * (Math.max(0.6, spec.weight ?? 1) / bTotalWt));
+              rooms.push({
+                id: spec.id,
+                floor: floorNum,
+                type: spec.type,
+                label: spec.label,
+                cx: rLeft + rTotalW / 2,
+                cz: curZ - slotD / 2,
+                width: round1(rTotalW),
+                depth: round1(slotD),
+                areaM2: round1(rTotalW * slotD),
+              });
+              curZ -= slotD;
+            });
+          }
+        }
+
+        if (balconyD > 0 && rearBalconies.length > 0) {
+          const bSpec = rearBalconies[0];
+          rooms.push({
+            id: bSpec.id,
+            floor: floorNum,
+            type: 'balcony',
+            label: bSpec.label,
+            cx: availCenterX,
+            cz: innerBackZ + balconyD / 2,
+            width: round1(availW),
+            depth: round1(balconyD),
+            areaM2: round1(availW * balconyD),
+          });
+        }
       } else {
         const weights = mainRooms.map((r, idx) => {
           const baseW = Math.max(0.55, Math.min(2.2, r.weight ?? 1.0));

@@ -1181,6 +1181,9 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                     it.kind === 'partition-glass' ||
                     it.kind === 'partition-gypsum' ||
                     it.kind === 'partition-brick' ||
+                    it.kind === 'railing-glass' ||
+                    it.kind === 'railing-iron' ||
+                    it.kind === 'railing-wood' ||
                     it.kind === 'door-single' ||
                     it.kind === 'door-double' ||
                     it.kind === 'window-custom')
@@ -1190,6 +1193,25 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 const cy = toY(item.z);
                 const deg = -((item.rotY || 0) * 180) / Math.PI;
                 const sc = item.scaleW || 1;
+
+                if (item.kind === 'railing-glass' || item.kind === 'railing-iron' || item.kind === 'railing-wood') {
+                  const realW = Math.max(0.8, 1.8 * sc);
+                  const pxW = toS(realW);
+                  const half = pxW / 2;
+                  const strokeCol =
+                    item.kind === 'railing-glass' ? '#0284C7' : item.kind === 'railing-wood' ? '#92400E' : '#334155';
+                  return (
+                    <g key={item.id} transform={`translate(${cx}, ${cy}) rotate(${deg})`} pointerEvents="none">
+                      <line x1={-half} y1={-2.5} x2={half} y2={-2.5} stroke={strokeCol} strokeWidth={1.6} />
+                      <line x1={-half} y1={2.5} x2={half} y2={2.5} stroke={strokeCol} strokeWidth={1.6} strokeDasharray={item.kind === 'railing-glass' ? undefined : '3 2'} />
+                      <circle cx={-half} cy={0} r={2.4} fill={strokeCol} />
+                      <circle cx={half} cy={0} r={2.4} fill={strokeCol} />
+                      <text x={0} y={-6} textAnchor="middle" fontSize="8" fontWeight="700" fill={strokeCol}>
+                        {item.kind === 'railing-glass' ? 'Lan can kính' : item.kind === 'railing-wood' ? 'Lan can gỗ' : 'Lan can sắt'} {realW.toFixed(1)}m
+                      </text>
+                    </g>
+                  );
+                }
 
                 if (item.kind === 'door-single' || item.kind === 'door-double') {
                   const realW = (item.kind === 'door-double' ? 1.55 : 0.95) * sc;

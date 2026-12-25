@@ -98,6 +98,9 @@ export type CatalogItemKind =
   | 'partition-gypsum'
   | 'partition-brick'
   | 'wall-custom'
+  | 'railing-glass'
+  | 'railing-iron'
+  | 'railing-wood'
   | 'bookshelf'
   | 'altar-cabinet'
   | 'wine-cabinet';
@@ -194,6 +197,10 @@ export interface InteriorDesignConfig {
   stairWidthScale?: number;   // 0.75 - 1.35 (điều chỉnh độ rộng cầu thang)
   stairTreadColor?: string;   // màu sắc bậc cầu thang
   stairRailingColor?: string; // màu tay vịn / khung lan can cầu thang
+  hallwayWidth?: number;      // 1.0 - 1.4m (chiều rộng hành lang giao thông chung)
+  wcWidth?: number;           // 1.0 - 2.2m (chiều rộng phòng WC)
+  balconyRailingStyle?: 'glass' | 'iron' | 'wood'; // kiểu lan can tự động cho ban công / sân thượng / sân phơi / lỗ cầu thang
+  balconyRailingColor?: string; // màu khung / tay vịn lan can ban công & sân thượng
   lightsOn?: boolean;         // bật/tắt hệ thống đèn trong nhà
   lightFixtureStyle?: LightFixtureStyle; // kiểu đèn trang trí
   bulbType?: BulbType;        // loại bóng đèn (3000K / 4000K / 6500K / RGB)
@@ -386,6 +393,8 @@ export interface PaintEstimate {
   buckets18L: number;
   buckets5L: number;
   estimatedPaintCostVND: number;
+  railingLengthM: number;
+  estimatedRailingCostVND: number;
   estimatedBuildCostMinVND: number;
   estimatedBuildCostMaxVND: number;
 }

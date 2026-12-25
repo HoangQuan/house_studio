@@ -170,6 +170,8 @@ export interface DesignProgram {
   houseShape?: 'rectangle' | 'l-shape';
   landPolygon?: Point2D[];
   sideWindowCount?: number;
+  hallwayWidth?: number;
+  wcWidth?: number;
 }
 
 export interface RouteDecision {

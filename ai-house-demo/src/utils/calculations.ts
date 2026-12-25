@@ -4,11 +4,24 @@ import { computeBuildingLayout } from './roomLayout';
 
 export function generateFloorSummaries(config: HouseConfig): FloorSummary[] {
   const layouts = computeBuildingLayout(config);
-  return layouts.map((fl) => ({
-    floorName: fl.floorName,
-    areaM2: fl.totalAreaM2,
-    rooms: fl.rooms.map((r) => `${r.label}: ${r.width}m × ${r.depth}m (${r.areaM2} m²)`),
-  }));
+  return layouts.map((fl) => {
+    const items: string[] = [];
+    if (fl.corridor) {
+      const corrW = Math.min(fl.corridor.width, fl.corridor.depth);
+      items.push(`Hành lang chung: rộng ${corrW.toFixed(1)}m (${fl.corridor.width}m × ${fl.corridor.depth}m)`);
+    }
+    fl.rooms.forEach((r) => {
+      items.push(`${r.label}: ${r.width}m × ${r.depth}m (${r.areaM2} m²)`);
+    });
+    if (fl.floor > 1 && config.hasBalcony) {
+      items.push(`Ban công trước (mặt tiền): rộng ${fl.bounds.width}m × đua 1.1m`);
+    }
+    return {
+      floorName: fl.floorName,
+      areaM2: fl.totalAreaM2,
+      rooms: items,
+    };
+  });
 }
 
 function getPriceByCode(pricingList: PublicPricingMaterial[] | undefined, code: string, fallback: number): number {
@@ -71,6 +84,42 @@ export function calculatePaintEstimate(
     addonsVND += getPriceByCode(pricingList, 'addon_pool', 220_000_000);
   }
 
+  // Safety Railings linear-meter (md) estimate: front balconies + rear balconies/sân phơi + rooftop terrace + upper stairwell guardrails + manual catalog railings
+  const layoutsForRail = computeBuildingLayout(config);
+  let autoRailingM = 0;
+  for (const fl of layoutsForRail) {
+    // Front balcony on upper floors (width + 2 side returns of 1.1m)
+    if (fl.floor > 1 && config.hasBalcony) {
+      autoRailingM += fl.bounds.width + 2.2;
+    }
+    // Rear open balconies / sân phơi outer edge
+    for (const rm of fl.rooms) {
+      if (rm.type === 'balcony' || /sân phơi|ban công/i.test(rm.label)) {
+        autoRailingM += rm.width;
+      }
+    }
+    // Upper-floor stairwell opening safety railing (2 open sides)
+    if (fl.floor > 1 && fl.stairwell) {
+      autoRailingM += Math.min(4.2, fl.stairwell.width + fl.stairwell.depth * 0.5);
+    }
+  }
+  // Rooftop / half-terrace / tum-terrace perimeter safety railings
+  if (config.roofType === 'flat' || config.roofType === 'tum-terrace' || config.roofType === 'half-terrace') {
+    autoRailingM += buildWidth * 2 + buildDepth * 0.8;
+  }
+  // Manual catalog railings placed by user
+  const manualRailingM = (config.interior?.placedItems || []).reduce((acc, it) => {
+    if (it.kind === 'railing-glass' || it.kind === 'railing-iron' || it.kind === 'railing-wood') {
+      return acc + Math.max(0.8, 1.8 * (it.scaleW || 1));
+    }
+    return acc;
+  }, 0);
+  const railingLengthM = Math.round((autoRailingM + manualRailingM) * 10) / 10;
+  const railStyle = config.interior?.balconyRailingStyle || 'glass';
+  const defaultRailUnit = railStyle === 'iron' ? 850_000 : railStyle === 'wood' ? 1_050_000 : 1_250_000;
+  const railPricePerMd = getPriceByCode(pricingList, 'finishing_railing_md', defaultRailUnit);
+  const estimatedRailingCostVND = Math.round(railingLengthM * railPricePerMd);
+
   const totalFloorM2 = floorArea * config.floors * roofFoundationFactor;
   const estimatedBuildCostMinVND = Math.round(totalFloorM2 * buildMinM2 + addonsVND);
   const estimatedBuildCostMaxVND = Math.round(totalFloorM2 * buildMaxM2 + addonsVND);
@@ -84,6 +133,8 @@ export function calculatePaintEstimate(
     buckets18L,
     buckets5L,
     estimatedPaintCostVND,
+    railingLengthM,
+    estimatedRailingCostVND,
     estimatedBuildCostMinVND,
     estimatedBuildCostMaxVND,
   };

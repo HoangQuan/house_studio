@@ -1161,6 +1161,10 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
                   <span className="text-sm font-extrabold text-amber-900">{formatVND(paintEstimate.estimatedPaintCostVND)}</span>
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-amber-900/90 pt-1 border-t border-amber-200/70">
+                  <span>Lan can an toàn ({paintEstimate.railingLengthM} md)</span>
+                  <span className="font-bold">{formatVND(paintEstimate.estimatedRailingCostVND)}</span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-amber-900/90 pt-1 border-t border-amber-200/70">
                   <span>Ước tính xây dựng trọn gói</span>
                   <span className="font-bold">
                     {formatVND(paintEstimate.estimatedBuildCostMinVND)} – {formatVND(paintEstimate.estimatedBuildCostMaxVND)}
