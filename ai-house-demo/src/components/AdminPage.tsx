@@ -772,7 +772,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           )}
                           {hasTextureUrl && (
                             <span className="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] font-bold">
-                              Texture PBR{c.metadata_json?.texture_repeat_m ? ` · ${c.metadata_json.texture_repeat_m}m` : ''}
+                              Texture PBR
+                              {c.metadata_json?.texture_repeat_m != null
+                                ? ` · ${Number(Number(c.metadata_json.texture_repeat_m).toFixed(2))}m`
+                                : ''}
                             </span>
                           )}
                           {!hasGlb && !hasTextureUrl && hasRasterPhoto && (
@@ -1879,10 +1882,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <img
                       src={String(editingCat.metadata_json.texture_url)}
                       alt="Texture preview"
-                      className="w-12 h-12 rounded-lg object-cover border border-sky-300 bg-white shrink-0"
+                      className="w-16 h-16 rounded-lg object-contain border border-sky-300 bg-stone-100 shrink-0"
                     />
                   ) : (
-                    <div className="w-12 h-12 rounded-lg border border-dashed border-sky-300 bg-white flex items-center justify-center text-[9px] text-sky-500 text-center px-1 shrink-0">
+                    <div className="w-16 h-16 rounded-lg border border-dashed border-sky-300 bg-white flex items-center justify-center text-[9px] text-sky-500 text-center px-1 shrink-0">
                       Dùng ảnh đại diện
                     </div>
                   )}
@@ -1927,13 +1930,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     step="0.1"
                     min="0.2"
                     max="6"
-                    value={String(editingCat.metadata_json?.texture_repeat_m ?? '')}
+                    value={
+                      editingCat.metadata_json?.texture_repeat_m != null &&
+                      !Number.isNaN(Number(editingCat.metadata_json.texture_repeat_m))
+                        ? String(Number(Number(editingCat.metadata_json.texture_repeat_m).toFixed(2)))
+                        : ''
+                    }
                     onChange={(e) =>
                       setEditingCat({
                         ...editingCat,
                         metadata_json: {
                           ...(editingCat.metadata_json || {}),
-                          texture_repeat_m: e.target.value ? Number(e.target.value) : undefined,
+                          texture_repeat_m: e.target.value
+                            ? Math.round(Number(e.target.value) * 100) / 100
+                            : undefined,
                         },
                       })
                     }

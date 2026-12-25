@@ -550,6 +550,7 @@ interface House3DViewerProps {
   cameraViewMode?: CameraViewMode;
   cutawayFloor?: number;
   selectedRoomId?: string;
+  readOnly?: boolean;
   className?: string;
 }
 
@@ -571,16 +572,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       cameraViewMode = 'exterior',
       cutawayFloor = 1,
       selectedRoomId,
+      readOnly = false,
       className = '',
     },
     ref
   ) => {
+    const readOnlyRef = useRef(readOnly);
+    readOnlyRef.current = readOnly;
     const [selectedObject, setSelectedObject] = useState<InteriorObjectType | null>(null);
     const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
     const [selectedWallRoomId, setSelectedWallRoomId] = useState<string | null>(null);
     const [selectedDoorId, setSelectedDoorId] = useState<string | null>(null);
     const [selectedWindowId, setSelectedWindowId] = useState<string | null>(null);
     const [selectedCatalogItemId, setSelectedCatalogItemId] = useState<string | null>(null);
+    const [editScope, setEditScope] = useState<'single' | 'all'>('single');
     const [showCatalogDrawer, setShowCatalogDrawer] = useState(false);
     const [liveCatalogAssets, setLiveCatalogAssets] = useState<PublicCatalogAssetRow[]>([]);
     const [liveCatalogThumbs, setLiveCatalogThumbs] = useState<Record<string, string>>({});
@@ -605,13 +610,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const checkAssetAccess = (tier: 'free' | 'login' | 'paid', label: string): boolean => {
       if (tier === 'free') return true;
       const user = getStoredUser();
+      // Admin / Company Admin ALWAYS have full access to preview and test every material/3D model
+      if (user && (user.role === 'ADMIN' || user.role === 'COMPANY_ADMIN')) {
+        return true;
+      }
       if (tier === 'login') {
         if (user) return true;
         setAccessGateModal({ tier: 'login', label });
         return false;
       }
-      // tier === 'paid' -> Admin or paid plans (anything other than 'free')
-      if (user && (user.role === 'ADMIN' || (user.plan && user.plan.toLowerCase() !== 'free'))) {
+      if (user && user.plan && user.plan.toLowerCase() !== 'free') {
         return true;
       }
       setAccessGateModal({ tier: 'paid', label });
@@ -680,6 +688,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const [catalogTab, setCatalogTab] = useState<'furniture' | 'materials'>('furniture');
     const [catalogCategory, setCatalogCategory] = useState<'all' | 'bathroom' | 'bedroom' | 'door' | 'living'>('all');
     const [catalogSearch, setCatalogSearch] = useState('');
+    const [hoveredCatalogItem, setHoveredCatalogItem] = useState<{
+      label: string;
+      desc?: string;
+      emoji?: string;
+      tier?: 'free' | 'login' | 'paid';
+    } | null>(null);
     const normalizeVi = (s: string) =>
       s
         .toLowerCase()
@@ -850,6 +864,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
       if (mode === 'exterior') {
         const maxDim = Math.max(W, D, cfg.floors * fH);
+        camera.up.set(0, 1, 0);
+        controls.enablePan = true;
+        controls.minPolarAngle = 0;
         controls.maxPolarAngle = Math.PI / 2 - 0.03;
         controls.minDistance = 4;
         controls.maxDistance = 65;
@@ -862,6 +879,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const targetFloor = Math.min(cfg.floors, Math.max(1, floorIdx));
         const yFocus = 0.4 + (targetFloor - 1) * fH + 1.0;
         const maxPlan = Math.max(W, houseD);
+        camera.up.set(0, 1, 0);
+        controls.enablePan = true;
+        controls.minPolarAngle = 0;
         controls.maxPolarAngle = Math.PI / 2 - 0.05;
         controls.minDistance = 3;
         controls.maxDistance = 45;
@@ -871,19 +891,24 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         controls.target.set(0, yFocus, houseCenterZ);
         controls.update();
       } else if (roomObj) {
-        // 'inside' first-person room tour: stand cleanly near a room corner with wide architectural FOV
-        // Place controls.target just 0.4m ahead of camera so dragging smoothly rotates your head 360° in place!
-        controls.maxPolarAngle = Math.PI * 0.85;
+        // 'inside' first-person room tour: lock upright horizon (no tilt/roll), disable pan, clamp inside walls
+        camera.up.set(0, 1, 0);
+        controls.enablePan = false;
+        controls.minPolarAngle = Math.PI * 0.28;
+        controls.maxPolarAngle = Math.PI * 0.72;
         controls.minDistance = 0.05;
-        controls.maxDistance = 2.0;
-        camera.fov = 72;
+        controls.maxDistance = 1.6;
+        camera.fov = 68;
         camera.updateProjectionMatrix();
 
         const eyeY = 0.4 + (roomObj.floor - 1) * fH + 1.55;
-        const marginX = Math.max(0.35, roomObj.width * 0.36);
-        const marginZ = Math.max(0.35, roomObj.depth * 0.36);
-        const camPos = new THREE.Vector3(roomObj.cx - marginX, eyeY, roomObj.cz + marginZ);
-        const lookAtRoom = new THREE.Vector3(roomObj.cx + marginX * 0.4, eyeY - 0.12, roomObj.cz - marginZ * 0.4);
+        const marginX = Math.max(0.32, Math.min(roomObj.width * 0.32, 1.1));
+        const marginZ = Math.max(0.32, Math.min(roomObj.depth * 0.32, 1.1));
+        const b = walkBoundsRef.current;
+        const startX = Math.max(b.minX, Math.min(b.maxX, roomObj.cx - marginX));
+        const startZ = Math.max(b.minZ, Math.min(b.maxZ, roomObj.cz + marginZ));
+        const camPos = new THREE.Vector3(startX, eyeY, startZ);
+        const lookAtRoom = new THREE.Vector3(roomObj.cx + marginX * 0.35, eyeY - 0.08, roomObj.cz - marginZ * 0.35);
         const dir = lookAtRoom.clone().sub(camPos).normalize();
 
         camera.position.copy(camPos);
@@ -1044,8 +1069,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         downX = e.clientX;
         downY = e.clientY;
 
-        // Priority 0: In Cutaway mode, allow direct 1-drag stretching/shrinking on any golden 3D Wall Handle!
-        if (cameraModeRef.current === 'cutaway' && houseGroupRef.current) {
+        // Priority 0: In Cutaway mode, allow direct 1-drag stretching/shrinking on any golden 3D Wall Handle (disabled in readOnly tour mode)
+        if (!readOnlyRef.current && cameraModeRef.current === 'cutaway' && houseGroupRef.current) {
           const rect = renderer.domElement.getBoundingClientRect();
           pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
           pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -1087,8 +1112,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           }
         }
 
-        // Start 3D object dragging if Drag Mode is active OR holding Shift on a movable interior object or Window!
+        // Start 3D object dragging if Drag Mode is active OR holding Shift (disabled in readOnly tour mode)
         if (
+          !readOnlyRef.current &&
           houseGroupRef.current &&
           (dragModeRef.current || e.shiftKey)
         ) {
@@ -1589,6 +1615,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
 
         controls.update();
+        // Hard-clamp camera inside interior bounds in 'inside' mode so user NEVER clips through exterior walls
+        if (cameraModeRef.current === 'inside') {
+          const b = walkBoundsRef.current;
+          const clampedX = Math.max(b.minX, Math.min(b.maxX, camera.position.x));
+          const clampedZ = Math.max(b.minZ, Math.min(b.maxZ, camera.position.z));
+          if (clampedX !== camera.position.x || clampedZ !== camera.position.z) {
+            const dx = clampedX - camera.position.x;
+            const dz = clampedZ - camera.position.z;
+            camera.position.x = clampedX;
+            camera.position.z = clampedZ;
+            controls.target.x += dx;
+            controls.target.z += dz;
+          }
+        }
         renderer.render(scene, camera);
       };
       animate();
@@ -1873,14 +1913,24 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         metalness: 0.42,
       });
 
-      const doorPanelMat =
-        interiorCfg.doorMaterial === 'wood-oak'
+      const makeDoorMatByType = (matType: DoorMaterial) =>
+        matType === 'wood-oak'
           ? new THREE.MeshStandardMaterial({ color: '#C4915E', roughness: 0.65, metalness: 0.05 })
-          : interiorCfg.doorMaterial === 'wood-walnut'
+          : matType === 'wood-walnut'
           ? new THREE.MeshStandardMaterial({ color: '#5A3A28', roughness: 0.58, metalness: 0.08 })
-          : interiorCfg.doorMaterial === 'steel-black'
+          : matType === 'steel-black'
           ? new THREE.MeshStandardMaterial({ color: '#272A2E', roughness: 0.38, metalness: 0.72 })
           : glassMat;
+      const doorPanelMat = makeDoorMatByType(interiorCfg.doorMaterial);
+      const getDoorState = (doorId: string) => {
+        const dc = interiorCfg.doorCustoms?.[doorId];
+        return {
+          open: dc?.open ?? Boolean(interiorCfg.doorOpen),
+          mechanism: dc?.mechanism ?? interiorCfg.doorMechanism,
+          material: dc?.material ?? interiorCfg.doorMaterial,
+          panelMat: dc?.material ? makeDoorMatByType(dc.material) : doorPanelMat,
+        };
+      };
       const doorHandleMat = new THREE.MeshStandardMaterial({ color: '#D4AF37', roughness: 0.25, metalness: 0.85 });
 
       const tileRealTex = resolveSurfaceTexture([`tile-${interiorCfg.floorTile}`, interiorCfg.floorTile], 1.2);
@@ -1892,7 +1942,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       const tileFloorMat = new THREE.MeshStandardMaterial({
         map: floorTex,
         bumpMap: tileRealTex ? floorTex : undefined,
-        bumpScale: tileRealTex ? 0.015 : 0,
+        bumpScale: tileRealTex ? 0.032 : 0,
         roughness: interiorCfg.floorTile === 'wood-oak' ? 0.62 : 0.28,
         metalness: interiorCfg.floorTile === 'wood-oak' ? 0.04 : 0.12,
       });
@@ -1906,15 +1956,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       const cabinetMat = new THREE.MeshStandardMaterial({ color: interiorCfg.kitchenCabinetColor, roughness: 0.58 });
       const whiteCeramicMat = new THREE.MeshStandardMaterial({ color: '#F5F5F4', roughness: 0.35 });
 
-      const tvScreenMat = interiorCfg.tvOn
-        ? new THREE.MeshStandardMaterial({
-            map: createTVScreenTexture(interiorCfg.tvChannel),
-            emissive: '#ffffff',
-            emissiveMap: createTVScreenTexture(interiorCfg.tvChannel),
-            emissiveIntensity: 0.65,
-            roughness: 0.12,
-          })
-        : new THREE.MeshStandardMaterial({ color: '#14171A', roughness: 0.15, metalness: 0.55 });
+      const tvTex = interiorCfg.tvOn ? createTVScreenTexture(interiorCfg.tvChannel) : null;
+      if (tvTex) tvTex.colorSpace = THREE.SRGBColorSpace;
+      const tvScreenMat =
+        interiorCfg.tvOn && tvTex
+          ? new THREE.MeshBasicMaterial({ map: tvTex })
+          : new THREE.MeshStandardMaterial({ color: '#14171A', roughness: 0.15, metalness: 0.55 });
 
       const addBox = (
         parent: THREE.Object3D,
@@ -2532,17 +2579,48 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const outerFaceZ = wallT / 2 + 0.025;
           const innerFaceZ = -wallT / 2 - 0.02;
 
+          const wCustom = interiorCfg.windowCustoms?.[windowId];
+          const winFrameMatLocal = wCustom?.frameColor
+            ? new THREE.MeshStandardMaterial({ color: wCustom.frameColor, roughness: 0.42, metalness: 0.52 })
+            : windowFrameMat;
+          const winTintLocal = wCustom?.glassTint || interiorCfg.windowGlassTint;
+          const winGlassMatLocal = wCustom?.glassTint
+            ? new THREE.MeshStandardMaterial({
+                color:
+                  config.lighting === 'night' && cameraViewMode === 'exterior'
+                    ? '#FFE1A8'
+                    : winTintLocal === 'smoke-grey'
+                    ? '#2D3744'
+                    : winTintLocal === 'warm-bronze'
+                    ? '#A66F3E'
+                    : '#5BB2E6',
+                emissive:
+                  config.lighting === 'night' && cameraViewMode === 'exterior'
+                    ? '#FFAE42'
+                    : winTintLocal === 'smoke-grey'
+                    ? '#2D3744'
+                    : winTintLocal === 'warm-bronze'
+                    ? '#A66F3E'
+                    : '#5BB2E6',
+                emissiveIntensity: config.lighting === 'night' && cameraViewMode === 'exterior' ? 0.65 : 0.16,
+                transparent: true,
+                opacity: cameraViewMode === 'exterior' ? 0.82 : 0.55,
+                roughness: 0.08,
+                metalness: 0.42,
+              })
+            : windowGlassMat;
+
           // Outer 4 frame bars protruding cleanly past both exterior & interior wall faces
-          addWinBox(winGroup, wWidth + 0.1, frameT, depth, 0, wHeight / 2, 0, windowFrameMat);
-          addWinBox(winGroup, wWidth + 0.1, frameT, depth, 0, -wHeight / 2, 0, windowFrameMat);
-          addWinBox(winGroup, frameT, wHeight, depth, -wWidth / 2, 0, 0, windowFrameMat);
-          addWinBox(winGroup, frameT, wHeight, depth, wWidth / 2, 0, 0, windowFrameMat);
+          addWinBox(winGroup, wWidth + 0.1, frameT, depth, 0, wHeight / 2, 0, winFrameMatLocal);
+          addWinBox(winGroup, wWidth + 0.1, frameT, depth, 0, -wHeight / 2, 0, winFrameMatLocal);
+          addWinBox(winGroup, frameT, wHeight, depth, -wWidth / 2, 0, 0, winFrameMatLocal);
+          addWinBox(winGroup, frameT, wHeight, depth, wWidth / 2, 0, 0, winFrameMatLocal);
           // Exterior windowsill
           const sill = addBox(winGroup, wWidth + 0.22, 0.07, depth + 0.1, 0, -wHeight / 2 - 0.05, 0.04, trimMat, 'trim', 'window');
           sill.userData.windowId = windowId;
 
-          const isOpen = Boolean(interiorCfg.windowOpen);
-          const mech = interiorCfg.windowMechanism || 'casement';
+          const isOpen = wCustom?.open ?? Boolean(interiorCfg.windowOpen);
+          const mech = wCustom?.mechanism || interiorCfg.windowMechanism || 'casement';
 
           // Sky-lit window aperture on the interior face (bright sky & sunlight floods in when window is OPEN!)
           const skyBgHex =
@@ -2568,8 +2646,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               const pivot = new THREE.Group();
               pivot.position.set(0, wHeight / 2 - 0.03, faceZ + faceDir * 0.015);
               if (isOpen) pivot.rotation.x = -faceDir * 0.62;
-              addWinBox(pivot, wWidth - 0.08, wHeight - 0.08, 0.025, 0, -(wHeight - 0.08) / 2, 0, windowGlassMat);
-              addWinBox(pivot, wWidth - 0.06, 0.04, 0.045, 0, -(wHeight - 0.08), 0, windowFrameMat);
+              addWinBox(pivot, wWidth - 0.08, wHeight - 0.08, 0.025, 0, -(wHeight - 0.08) / 2, 0, winGlassMatLocal);
+              addWinBox(pivot, wWidth - 0.06, 0.04, 0.045, 0, -(wHeight - 0.08), 0, winFrameMatLocal);
               winGroup.add(pivot);
             } else {
               const sashW = wWidth / 2 - 0.04;
@@ -2805,15 +2883,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               };
               addCutDoorBox(houseGroup, 0.09, effMainDoorH + 0.06, 0.18, dCx - mainDoorW / 2 - 0.045, yBase + effMainDoorH / 2, fFrontZ - wallT / 2, frameMat);
               addCutDoorBox(houseGroup, 0.09, effMainDoorH + 0.06, 0.18, dCx + mainDoorW / 2 + 0.045, yBase + effMainDoorH / 2, fFrontZ - wallT / 2, frameMat);
+              const mainDoorSt = getDoorState('main-door');
               ([-1, 1] as const).forEach((side) => {
                 const pGrp = new THREE.Group();
                 const hingeX = dCx + side * (mainDoorW / 2);
-                const slideShift = interiorCfg.doorMechanism === 'sliding' && interiorCfg.doorOpen ? side * (leafW * 0.88) : 0;
+                const slideShift = mainDoorSt.mechanism === 'sliding' && mainDoorSt.open ? side * (leafW * 0.88) : 0;
                 pGrp.position.set(hingeX + slideShift, yBase + effMainDoorH / 2, fFrontZ - wallT / 2);
-                if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+                if (mainDoorSt.mechanism === 'swing' && mainDoorSt.open) {
                   pGrp.rotation.y = -side * 1.32;
                 }
-                addCutDoorBox(pGrp, leafW, effMainDoorH, 0.06, -side * (leafW / 2), 0, 0, doorPanelMat);
+                addCutDoorBox(pGrp, leafW, effMainDoorH, 0.06, -side * (leafW / 2), 0, 0, mainDoorSt.panelMat);
                 houseGroup.add(pGrp);
               });
             }
@@ -3765,19 +3844,42 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               const segBrickTex = segBrickTexInfo
                 ? loadRealPhotoTexture(segBrickTexInfo.url, sLen / segBrickTexInfo.repeatM, effH / segBrickTexInfo.repeatM)
                 : null;
+              let defaultSegMat: THREE.Material = interiorWallMat;
+              if (segMatType === 'default' && (wCust?.color || wCust?.wallpaper)) {
+                const segWp = wCust.wallpaper;
+                if (segWp && segWp !== 'none') {
+                  const segWpInfo = resolveSurfaceTexture([`wp-${segWp}`, segWp], 1.2);
+                  const segWpTex = segWpInfo
+                    ? loadRealPhotoTexture(segWpInfo.url, sLen / segWpInfo.repeatM, effH / segWpInfo.repeatM)
+                    : createWallpaperTexture(segWp, wCust.color || config.interiorWallColor || '#F7F4EC');
+                  defaultSegMat = new THREE.MeshStandardMaterial({
+                    color: '#FFFFFF',
+                    map: segWpTex || undefined,
+                    bumpMap: segWpInfo ? segWpTex || undefined : undefined,
+                    bumpScale: segWpInfo ? 0.02 : 0,
+                    roughness: segWp === 'vertical-wood' ? 0.65 : 0.84,
+                  });
+                } else if (wCust.color) {
+                  defaultSegMat = new THREE.MeshStandardMaterial({
+                    color: wCust.color,
+                    roughness: 0.88,
+                    metalness: 0.0,
+                  });
+                }
+              }
               const matToUse =
                 segMatType === 'gypsum'
-                  ? new THREE.MeshStandardMaterial({ color: '#F8F7F4', roughness: 0.92, metalness: 0.0 })
+                  ? new THREE.MeshStandardMaterial({ color: wCust?.color || '#F8F7F4', roughness: 0.92, metalness: 0.0 })
                   : segMatType === 'brick'
                   ? new THREE.MeshStandardMaterial({
-                      color: segBrickTex ? '#FFFFFF' : '#B35B3F',
+                      color: segBrickTex ? '#FFFFFF' : wCust?.color || '#B35B3F',
                       map: segBrickTex || undefined,
                       bumpMap: segBrickTex || undefined,
                       bumpScale: segBrickTex ? 0.045 : 0,
                       roughness: 0.86,
                       metalness: 0.02,
                     })
-                  : interiorWallMat;
+                  : defaultSegMat;
               const mesh = addBox(houseGroup, w, effH, d, scx, effMid, scz, matToUse, undefined, 'interiorWall');
               mesh.userData.wallId = segId;
               mesh.userData.wallRoomId = roomIdForResize;
@@ -3813,7 +3915,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           for (const md of manualDoorsOnFloor) {
             const mdFixed = axis === 'x' ? md.z : md.x;
             const mdAlong = axis === 'x' ? md.x : md.z;
-            if (Math.abs(mdFixed - segFixed) > 0.28) continue;
+            if (Math.abs(mdFixed - segFixed) > 0.42) continue;
             const baseDoorW = md.kind === 'door-double' ? 1.55 : 0.95;
             const openW = Math.min(effLen - 0.12, baseDoorW * (md.scaleW || 1));
             const oStart = Math.max(segStart, mdAlong - openW / 2);
@@ -3893,23 +3995,24 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   roughness: railStyle === 'wood' ? 0.6 : 0.35,
                   metalness: railStyle === 'wood' ? 0.05 : 0.65,
                 });
-                // Top handrail & bottom curb
-                addBox(houseGroup, railLen, 0.055, 0.065, room.cx, yBase + 0.1 + rH, railZ, postMat);
-                addBox(houseGroup, railLen, 0.06, 0.07, room.cx, yBase + 0.13, railZ, postMat);
-                const posts = Math.max(2, Math.round(railLen / 1.1));
+                // Top handrail, mid bar & bottom curb
+                addBox(houseGroup, railLen, 0.06, 0.075, room.cx, yBase + 0.1 + rH, railZ, postMat);
+                addBox(houseGroup, railLen, 0.065, 0.08, room.cx, yBase + 0.13, railZ, postMat);
+                const posts = Math.max(2, Math.round(railLen / 1.05));
                 for (let p = 0; p <= posts; p++) {
                   const px = room.cx - railLen / 2 + (p * railLen) / posts;
-                  addBox(houseGroup, 0.045, rH, 0.045, px, yBase + 0.1 + rH / 2, railZ, postMat);
+                  addBox(houseGroup, 0.055, rH, 0.055, px, yBase + 0.1 + rH / 2, railZ, postMat);
                 }
                 if (railStyle === 'glass') {
                   const rGlassMat = new THREE.MeshPhysicalMaterial({
-                    color: '#D8EEF8',
+                    color: '#93C5FD',
                     transparent: true,
-                    opacity: 0.38,
-                    roughness: 0.06,
-                    metalness: 0.08,
+                    opacity: 0.52,
+                    roughness: 0.1,
+                    metalness: 0.22,
                   });
-                  addBox(houseGroup, railLen - 0.08, rH - 0.12, 0.025, room.cx, yBase + 0.1 + rH / 2, railZ, rGlassMat);
+                  addBox(houseGroup, railLen - 0.08, rH - 0.12, 0.032, room.cx, yBase + 0.1 + rH / 2, railZ, rGlassMat);
+                  addBox(houseGroup, railLen - 0.06, 0.026, 0.045, room.cx, yBase + 0.1 + rH * 0.55, railZ, postMat);
                 } else {
                   const pickets = Math.max(6, Math.round(railLen / 0.14));
                   for (let k = 1; k < pickets; k++) {
@@ -4004,16 +4107,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   }
 
                   // Interior Room Door Leaf placed right inside the movable doorway gap
+                  const roomDoorSt = getDoorState(roomDoorId);
                   const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                   const intPivot = new THREE.Group();
                   const hingeX = room.cx - rw / 2 + clampedLeftSeg;
                   const slideX =
-                    interiorCfg.doorMechanism === 'sliding' && interiorCfg.doorOpen ? -doorGapW * 0.85 : 0;
+                    roomDoorSt.mechanism === 'sliding' && roomDoorSt.open ? -doorGapW * 0.85 : 0;
                   intPivot.position.set(hingeX + slideX, yBase + 0.1 + intDoorH / 2, partZ);
-                  if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+                  if (roomDoorSt.mechanism === 'swing' && roomDoorSt.open) {
                     intPivot.rotation.y = -1.35;
                   }
-                  const dLeaf = addBox(intPivot, doorGapW - 0.04, intDoorH, 0.06, doorGapW / 2, 0, 0, doorPanelMat, undefined, 'door');
+                  const dLeaf = addBox(intPivot, doorGapW - 0.04, intDoorH, 0.06, doorGapW / 2, 0, 0, roomDoorSt.panelMat, undefined, 'door');
                   dLeaf.userData.doorId = roomDoorId;
                   const dHandle = addBox(intPivot, 0.04, 0.24, 0.12, doorGapW - 0.14, -0.08, 0, doorHandleMat, undefined, 'door');
                   dHandle.userData.doorId = roomDoorId;
@@ -4068,16 +4172,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   if (rightW > 0.12) {
                     addPartitionSegment(`${wallId}-back-R`, 'x', room.cx + rw / 2 - rightW / 2, backZ, rightW, room.id);
                   }
+                  const backDoorSt = getDoorState(backDoorId);
                   const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                   const intPivot = new THREE.Group();
                   const hingeX = room.cx - rw / 2 + leftW;
                   const slideX =
-                    interiorCfg.doorMechanism === 'sliding' && interiorCfg.doorOpen ? -doorGapW * 0.85 : 0;
+                    backDoorSt.mechanism === 'sliding' && backDoorSt.open ? -doorGapW * 0.85 : 0;
                   intPivot.position.set(hingeX + slideX, yBase + 0.1 + intDoorH / 2, backZ);
-                  if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+                  if (backDoorSt.mechanism === 'swing' && backDoorSt.open) {
                     intPivot.rotation.y = 1.35;
                   }
-                  const dLeaf = addBox(intPivot, doorGapW - 0.04, intDoorH, 0.06, doorGapW / 2, 0, 0, doorPanelMat, undefined, 'door');
+                  const dLeaf = addBox(intPivot, doorGapW - 0.04, intDoorH, 0.06, doorGapW / 2, 0, 0, backDoorSt.panelMat, undefined, 'door');
                   dLeaf.userData.doorId = backDoorId;
                   const dHandle = addBox(intPivot, 0.04, 0.24, 0.12, doorGapW - 0.14, -0.08, 0, doorHandleMat, undefined, 'door');
                   dHandle.userData.doorId = backDoorId;
@@ -4135,13 +4240,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   if (frontSegD > 0.1) {
                     addPartitionSegment(`${wallId}-left-F`, 'z', wallLeftX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
                   }
+                  const sideDoorStL = getDoorState(sideDoorId);
                   const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                   const intPivot = new THREE.Group();
                   intPivot.position.set(wallLeftX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
-                  if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+                  if (sideDoorStL.mechanism === 'swing' && sideDoorStL.open) {
                     intPivot.rotation.y = 1.3;
                   }
-                  const dLeaf = addBox(intPivot, 0.06, intDoorH, sideDoorW - 0.04, 0, 0, sideDoorW / 2, doorPanelMat, undefined, 'door');
+                  const dLeaf = addBox(intPivot, 0.06, intDoorH, sideDoorW - 0.04, 0, 0, sideDoorW / 2, sideDoorStL.panelMat, undefined, 'door');
                   dLeaf.userData.doorId = sideDoorId;
                   const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, sideDoorW - 0.14, doorHandleMat, undefined, 'door');
                   dHandle.userData.doorId = sideDoorId;
@@ -4171,13 +4277,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     if (frontSegD > 0.1) {
                       addPartitionSegment(`${wallId}-right-F`, 'z', wallRightX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
                     }
+                    const sideDoorStR = getDoorState(sideDoorId);
                     const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                     const intPivot = new THREE.Group();
                     intPivot.position.set(wallRightX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
-                    if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+                    if (sideDoorStR.mechanism === 'swing' && sideDoorStR.open) {
                       intPivot.rotation.y = -1.3;
                     }
-                    const dLeaf = addBox(intPivot, 0.06, intDoorH, sideDoorW - 0.04, 0, 0, sideDoorW / 2, doorPanelMat, undefined, 'door');
+                    const dLeaf = addBox(intPivot, 0.06, intDoorH, sideDoorW - 0.04, 0, 0, sideDoorW / 2, sideDoorStR.panelMat, undefined, 'door');
                     dLeaf.userData.doorId = sideDoorId;
                     const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, sideDoorW - 0.14, doorHandleMat, undefined, 'door');
                     dHandle.userData.doorId = sideDoorId;
@@ -4270,13 +4377,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 if (frontSegD > 0.1) {
                   addPartitionSegment(`${wallId}-left-F`, 'z', wcLeftX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
                 }
+                const wcDoorSt = getDoorState(wcSideDoorId);
                 const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                 const intPivot = new THREE.Group();
                 intPivot.position.set(wcLeftX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
-                if (interiorCfg.doorMechanism === 'swing' && interiorCfg.doorOpen) {
+                if (wcDoorSt.mechanism === 'swing' && wcDoorSt.open) {
                   intPivot.rotation.y = 1.3;
                 }
-                const dLeaf = addBox(intPivot, 0.06, intDoorH, wcDoorW - 0.04, 0, 0, wcDoorW / 2, doorPanelMat, undefined, 'door');
+                const dLeaf = addBox(intPivot, 0.06, intDoorH, wcDoorW - 0.04, 0, 0, wcDoorW / 2, wcDoorSt.panelMat, undefined, 'door');
                 dLeaf.userData.doorId = wcSideDoorId;
                 const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, wcDoorW - 0.14, doorHandleMat, undefined, 'door');
                 dHandle.userData.doorId = wcSideDoorId;
@@ -5115,20 +5223,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               }
             }
 
-            // 3D Floating Dimension Label: show in Cutaway for all rooms, and in Inside mode for OTHER rooms (current room is shown cleanly in HUD so view is unobstructed!)
-            const showLabel =
-              (cameraViewMode === 'cutaway' && isCutawayTop) ||
-              (cameraViewMode === 'inside' && activeRoomObj?.floor === floorLayout.floor && activeRoomObj?.id !== room.id);
+            // 3D Floating Dimension Label: show ONLY in Cutaway (in Inside mode labels overlap & bleed through walls; current room is shown cleanly in top HUD!)
+            const showLabel = cameraViewMode === 'cutaway' && isCutawayTop;
 
             if (showLabel) {
               const dimStr = `${room.width}m × ${room.depth}m • ${room.areaM2} m²`;
-              const spriteScale = cameraViewMode === 'cutaway' ? 0.85 : 0.55;
-              const labelSprite = createRoomLabelSprite(room.label, dimStr, spriteScale);
-              labelSprite.position.set(
-                room.cx,
-                cameraViewMode === 'cutaway' ? yBase + wallDisplayH + 0.55 : yBase + 2.35,
-                room.cz
-              );
+              const labelSprite = createRoomLabelSprite(room.label, dimStr, 0.85);
+              labelSprite.position.set(room.cx, yBase + wallDisplayH + 0.55, room.cz);
               labelSprite.userData.enterRoomId = room.id;
               houseGroup.add(labelSprite);
 
@@ -5149,15 +5250,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               ring.userData.enterRoomId = room.id;
               houseGroup.add(ring);
               pulseMeshesRef.current.push(ring);
-
-              // Show explicit '🚪 Vào ...' doorway button when walking Inside (in Cutaway, the room label itself is clickable so UI stays super clean!)
-              if (cameraViewMode === 'inside') {
-                const shortLabel = room.label.replace(' (Master)', '');
-                const doorBtn = createDoorHotspotSprite(`Vào ${shortLabel}`, 0.5);
-                doorBtn.position.set(doorX, yBase + 1.25, doorZ);
-                doorBtn.userData.enterRoomId = room.id;
-                houseGroup.add(doorBtn);
-              }
             }
           });
         }
@@ -7041,12 +7133,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       <div
         className={`relative w-full h-full select-none ${className}`}
         onDragOver={(e) => {
-          if (cameraViewMode !== 'exterior') {
+          if (!readOnly && cameraViewMode !== 'exterior') {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
           }
         }}
         onDrop={(e) => {
+          if (readOnly) return;
           const kind = e.dataTransfer.getData('text/catalog-kind') as CatalogItemKind;
           if (kind && cameraViewMode !== 'exterior') {
             e.preventDefault();
@@ -7068,11 +7161,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   Tầng {activeRoomObj.floor} • {activeRoomObj.label}: {activeRoomObj.width}m × {activeRoomObj.depth}m ({activeRoomObj.areaM2} m²)
                 </div>
                 <div className="text-[10px] text-stone-300 mt-0.5">
-                  Nhấp vào TV / Sofa / Giường / Tường để đổi màu & bật tắt • Nhấp lên sàn để bước tới
+                  {readOnly
+                    ? 'Chế độ tham quan 3D • Nhấp vào đồ vật để xem thông số • Nhấp lên sàn để bước tới'
+                    : 'Nhấp vào TV / Sofa / Giường / Tường để đổi màu & bật tắt • Nhấp lên sàn để bước tới'}
                 </div>
               </div>
 
-              {/* Quick Object Selector Pills */}
+              {/* Quick Object Selector Pills (hidden in readOnly tour mode) */}
+              {!readOnly && (
               <div className="pointer-events-auto flex flex-wrap items-center gap-1 bg-stone-900/80 backdrop-blur-sm p-1 rounded-xl border border-white/15 shadow-md">
                 {(
                   [
@@ -7114,12 +7210,156 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   </button>
                 )}
               </div>
+              )}
             </div>
           </>
         )}
 
-        {/* Floating Interior / Door Object Inspector Menu (Auto-hides while actively dragging 3D objects so it NEVER blocks drop targets!) */}
-        {selectedObject && config.interior && (
+        {/* Read-Only Tour Mode Info Card: shows item/material specs cleanly without allowing edits or dragging */}
+        {readOnly && selectedObject && config.interior && (
+          <div className="absolute bottom-14 left-3 z-20 w-72 bg-stone-900/94 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5">
+              <span className="text-xs font-bold text-amber-300 truncate pr-2">
+                {selectedObject === 'catalogItem' && selectedPlacedMeta
+                  ? `${selectedPlacedMeta.emoji} ${selectedPlacedMeta.label}`
+                  : selectedObject === 'door'
+                  ? '🚪 Cửa đi'
+                  : selectedObject === 'window'
+                  ? '🪟 Cửa sổ'
+                  : selectedObject === 'interiorWall'
+                  ? '🧱 Tường nội thất'
+                  : selectedObject === 'floor'
+                  ? '🪨 Sàn nhà'
+                  : selectedObject === 'ceiling'
+                  ? '✨ Trần nhà'
+                  : selectedObject === 'staircase'
+                  ? '🪜 Cầu thang'
+                  : selectedObject === 'sofa'
+                  ? '🛋️ Bộ Sofa phòng khách'
+                  : selectedObject === 'bed'
+                  ? '🛏️ Giường ngủ'
+                  : selectedObject === 'tv'
+                  ? '📺 Smart TV'
+                  : selectedObject === 'kitchen'
+                  ? '🍳 Hệ tủ bếp'
+                  : selectedObject === 'dining'
+                  ? '🍽️ Bộ bàn ăn'
+                  : selectedObject === 'altar'
+                  ? '🏮 Bàn thờ gia tiên'
+                  : selectedObject === 'bathroom'
+                  ? '🚿 Thiết bị nhà vệ sinh'
+                  : selectedObject === 'wardrobe'
+                  ? '🚪 Tủ quần áo'
+                  : 'ℹ️ Thông tin chi tiết'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedObject(null)}
+                className="p-1 rounded-lg hover:bg-white/15 text-stone-300 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="p-3.5 space-y-2 text-[11px] text-stone-200">
+              {selectedObject === 'catalogItem' && selectedPlacedItem && selectedPlacedMeta && (
+                <>
+                  {selectedPlacedMeta.desc && <p className="text-stone-300 leading-relaxed">{selectedPlacedMeta.desc}</p>}
+                  <div className="flex flex-wrap gap-2 text-[10px] text-stone-300 pt-1">
+                    <span className="px-2 py-0.5 rounded-md bg-white/10">Tầng {selectedPlacedItem.floor}</span>
+                    {selectedPlacedItem.scaleW && selectedPlacedItem.scaleW !== 1 && (
+                      <span className="px-2 py-0.5 rounded-md bg-white/10">
+                        Tỷ lệ {Math.round(selectedPlacedItem.scaleW * 100)}%
+                      </span>
+                    )}
+                    {selectedPlacedItem.color && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/10 font-mono">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-white/40"
+                          style={{ backgroundColor: selectedPlacedItem.color }}
+                        />
+                        {selectedPlacedItem.color}
+                      </span>
+                    )}
+                  </div>
+                </>
+              )}
+              {selectedObject === 'interiorWall' && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-stone-400">Màu sơn:</span>
+                    <span className="inline-flex items-center gap-1.5 font-mono">
+                      <span
+                        className="w-3 h-3 rounded-full border border-white/40"
+                        style={{
+                          backgroundColor:
+                            (selectedWallId && config.interior.wallCustoms?.[selectedWallId]?.color) ||
+                            config.interiorWallColor,
+                        }}
+                      />
+                      {(selectedWallId && config.interior.wallCustoms?.[selectedWallId]?.color) || config.interiorWallColor}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-stone-400">Ốp / Giấy dán:</span>
+                    <span>
+                      {WALLPAPER_OPTIONS.find(
+                        (w) =>
+                          w.id ===
+                          ((selectedWallId && config.interior.wallCustoms?.[selectedWallId]?.wallpaper) ||
+                            config.interior.wallpaper ||
+                            'none')
+                      )?.label || 'Sơn trơn mặc định'}
+                    </span>
+                  </div>
+                </div>
+              )}
+              {selectedObject === 'floor' && (
+                <div className="flex items-center justify-between">
+                  <span className="text-stone-400">Vật liệu sàn:</span>
+                  <span className="font-semibold text-white">{config.interior.floorTile}</span>
+                </div>
+              )}
+              {selectedObject === 'door' && (
+                <div className="flex items-center justify-between">
+                  <span className="text-stone-400">Chất liệu:</span>
+                  <span className="font-semibold text-white">
+                    {config.interior.doorMaterial === 'wood-oak'
+                      ? 'Gỗ sồi sáng'
+                      : config.interior.doorMaterial === 'wood-walnut'
+                      ? 'Gỗ óc chó trầm'
+                      : config.interior.doorMaterial === 'steel-black'
+                      ? 'Thép đen hiện đại'
+                      : 'Kính nhôm Xingfa'}
+                  </span>
+                </div>
+              )}
+              {selectedObject === 'window' && (
+                <div className="flex items-center justify-between">
+                  <span className="text-stone-400">Khung cửa sổ:</span>
+                  <span className="inline-flex items-center gap-1.5 font-mono">
+                    <span
+                      className="w-3 h-3 rounded-full border border-white/40"
+                      style={{ backgroundColor: config.interior.windowFrameColor || '#26292E' }}
+                    />
+                    {config.interior.windowFrameColor || '#26292E'}
+                  </span>
+                </div>
+              )}
+              {selectedObject === 'staircase' && (
+                <div className="flex items-center justify-between">
+                  <span className="text-stone-400">Chất liệu bậc:</span>
+                  <span className="font-semibold text-white">{config.stairMaterial || 'concrete'}</span>
+                </div>
+              )}
+              <p className="text-[10px] text-amber-300/90 pt-1.5 border-t border-white/10 leading-snug">
+                👁️ Đang ở chế độ <strong>Tham quan</strong> (khóa kéo thả để tránh xê dịch). Bấm <em>&ldquo;Tùy chỉnh mẫu này với AI&rdquo;</em> phía trên để tự chỉnh sửa.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Floating Interior / Door Object Inspector Menu (hidden in readOnly tour mode) */}
+        {!readOnly && selectedObject && config.interior && (
           <div
             className={`absolute bottom-14 left-3 z-20 w-72 max-h-[calc(100%-5.5rem)] flex flex-col bg-stone-900/94 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-xl overflow-hidden transition-opacity duration-150 ${
               isDragging3D ? 'opacity-0 pointer-events-none' : 'opacity-100'
@@ -7502,18 +7742,78 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               </div>
             )}
 
-            {/* Window Controls: Open/Close, Mechanism (Casement/Sliding/Awning), Style/Count, Frame Color & Glass Tint */}
-            {selectedObject === 'window' && (
+            {/* Window Controls: Per-window (default) OR All-windows scope */}
+            {selectedObject === 'window' && (() => {
+              const curWinId = selectedWindowId;
+              const curWinCust = curWinId ? config.interior.windowCustoms?.[curWinId] : undefined;
+              const isSingleWin = editScope === 'single' && Boolean(curWinId);
+              const effOpen = isSingleWin ? (curWinCust?.open ?? Boolean(config.interior.windowOpen)) : Boolean(config.interior.windowOpen);
+              const effMech = isSingleWin ? (curWinCust?.mechanism || config.interior.windowMechanism || 'casement') : (config.interior.windowMechanism || 'casement');
+              const effFrame = isSingleWin ? (curWinCust?.frameColor || config.interior.windowFrameColor || '#26292E') : (config.interior.windowFrameColor || '#26292E');
+              const effTint = isSingleWin ? (curWinCust?.glassTint || config.interior.windowGlassTint || 'clear-blue') : (config.interior.windowGlassTint || 'clear-blue');
+
+              const applyWinChange = (patch: { open?: boolean; mechanism?: WindowMechanism; frameColor?: string; glassTint?: WindowGlassTint }) => {
+                if (isSingleWin && curWinId) {
+                  onUpdateInterior?.({
+                    windowCustoms: {
+                      ...(config.interior.windowCustoms || {}),
+                      [curWinId]: { ...(curWinCust || {}), ...patch },
+                    },
+                  });
+                } else {
+                  const nextCustoms: Record<string, { open?: boolean; mechanism?: WindowMechanism; frameColor?: string; glassTint?: WindowGlassTint }> = {};
+                  for (const [k, v] of Object.entries(config.interior.windowCustoms || {})) {
+                    const copy = { ...v };
+                    if (patch.open !== undefined) delete copy.open;
+                    if (patch.mechanism !== undefined) delete copy.mechanism;
+                    if (patch.frameColor !== undefined) delete copy.frameColor;
+                    if (patch.glassTint !== undefined) delete copy.glassTint;
+                    if (Object.keys(copy).length > 0) nextCustoms[k] = copy;
+                  }
+                  onUpdateInterior?.({
+                    ...(patch.open !== undefined ? { windowOpen: patch.open } : {}),
+                    ...(patch.mechanism !== undefined ? { windowMechanism: patch.mechanism } : {}),
+                    ...(patch.frameColor !== undefined ? { windowFrameColor: patch.frameColor } : {}),
+                    ...(patch.glassTint !== undefined ? { windowGlassTint: patch.glassTint } : {}),
+                    windowCustoms: nextCustoms,
+                  });
+                }
+              };
+
+              return (
               <div className="space-y-2.5">
+                {curWinId && (
+                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setEditScope('single')}
+                      className={`py-1 px-2 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                        editScope === 'single' ? 'bg-amber-500 text-white' : 'text-stone-300 hover:text-white'
+                      }`}
+                    >
+                      🎯 Chỉ ô cửa này
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditScope('all')}
+                      className={`py-1 px-2 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                        editScope === 'all' ? 'bg-amber-500 text-white' : 'text-stone-300 hover:text-white'
+                      }`}
+                    >
+                      🏠 Toàn bộ cửa sổ
+                    </button>
+                  </div>
+                )}
+
                 <button
-                  onClick={() => onUpdateInterior?.({ windowOpen: !config.interior.windowOpen })}
+                  onClick={() => applyWinChange({ open: !effOpen })}
                   className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    config.interior.windowOpen
+                    effOpen
                       ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
                       : 'bg-stone-700 hover:bg-stone-600 text-stone-100'
                   }`}
                 >
-                  {config.interior.windowOpen ? '🪟 CỬA SỔ ĐANG MỞ (Bấm để Đóng)' : '🪟 CỬA SỔ ĐANG ĐÓNG (Bấm để Mở)'}
+                  {effOpen ? '🪟 CỬA SỔ ĐANG MỞ (Bấm để Đóng)' : '🪟 CỬA SỔ ĐANG ĐÓNG (Bấm để Mở)'}
                 </button>
 
                 <div>
@@ -7528,9 +7828,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     ).map(([mech, lbl]) => (
                       <button
                         key={mech}
-                        onClick={() => onUpdateInterior?.({ windowMechanism: mech })}
+                        onClick={() => applyWinChange({ mechanism: mech })}
                         className={`py-1.5 rounded-lg text-[10px] font-semibold cursor-pointer ${
-                          (config.interior.windowMechanism || 'casement') === mech
+                          effMech === mech
                             ? 'bg-amber-500 text-white'
                             : 'bg-white/10 text-stone-200 hover:bg-white/20'
                         }`}
@@ -7592,17 +7892,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   <div className="flex items-center gap-2">
                     <input
                       type="color"
-                      value={config.interior.windowFrameColor || '#26292E'}
-                      onChange={(e) => onUpdateInterior?.({ windowFrameColor: e.target.value.toUpperCase() })}
+                      value={effFrame}
+                      onChange={(e) => applyWinChange({ frameColor: e.target.value.toUpperCase() })}
                       className="w-8 h-7 rounded cursor-pointer bg-transparent"
                     />
                     <div className="flex gap-1.5">
                       {['#26292E', '#F4F3EE', '#525B63', '#7A4E2D', '#B08D57'].map((hex) => (
                         <button
                           key={hex}
-                          onClick={() => onUpdateInterior?.({ windowFrameColor: hex })}
+                          onClick={() => applyWinChange({ frameColor: hex })}
                           className={`w-5 h-5 rounded-full border-2 cursor-pointer ${
-                            (config.interior.windowFrameColor || '#26292E').toUpperCase() === hex
+                            effFrame.toUpperCase() === hex
                               ? 'border-amber-400 scale-110'
                               : 'border-white/30'
                           }`}
@@ -7625,9 +7925,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     ).map(([tint, lbl]) => (
                       <button
                         key={tint}
-                        onClick={() => onUpdateInterior?.({ windowGlassTint: tint })}
+                        onClick={() => applyWinChange({ glassTint: tint })}
                         className={`py-1 rounded-lg text-[10px] font-semibold cursor-pointer ${
-                          (config.interior.windowGlassTint || 'clear-blue') === tint
+                          effTint === tint
                             ? 'bg-amber-500 text-white'
                             : 'bg-white/10 text-stone-200 hover:bg-white/20'
                         }`}
@@ -7735,20 +8035,78 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   )}
                 </div>
               </div>
-            )}
+              );
+            })()}
 
-            {/* Door Controls: Open/Close, Swing/Sliding, Material, Width & Height */}
-            {selectedObject === 'door' && (
+            {/* Door Controls: Per-door (default) OR All-doors scope */}
+            {selectedObject === 'door' && (() => {
+              const curDoorId = selectedDoorId;
+              const curDoorCust = curDoorId ? config.interior.doorCustoms?.[curDoorId] : undefined;
+              const isSingleDoor = editScope === 'single' && Boolean(curDoorId);
+              const effDoorOpen = isSingleDoor ? (curDoorCust?.open ?? Boolean(config.interior.doorOpen)) : Boolean(config.interior.doorOpen);
+              const effDoorMech = isSingleDoor ? (curDoorCust?.mechanism || config.interior.doorMechanism) : config.interior.doorMechanism;
+              const effDoorMat = isSingleDoor ? (curDoorCust?.material || config.interior.doorMaterial) : config.interior.doorMaterial;
+
+              const applyDoorChange = (patch: { open?: boolean; mechanism?: DoorMechanism; material?: DoorMaterial }) => {
+                if (isSingleDoor && curDoorId) {
+                  onUpdateInterior?.({
+                    doorCustoms: {
+                      ...(config.interior.doorCustoms || {}),
+                      [curDoorId]: { ...(curDoorCust || {}), ...patch },
+                    },
+                  });
+                } else {
+                  const nextCustoms: Record<string, { open?: boolean; mechanism?: DoorMechanism; material?: DoorMaterial }> = {};
+                  for (const [k, v] of Object.entries(config.interior.doorCustoms || {})) {
+                    const copy = { ...v };
+                    if (patch.open !== undefined) delete copy.open;
+                    if (patch.mechanism !== undefined) delete copy.mechanism;
+                    if (patch.material !== undefined) delete copy.material;
+                    if (Object.keys(copy).length > 0) nextCustoms[k] = copy;
+                  }
+                  onUpdateInterior?.({
+                    ...(patch.open !== undefined ? { doorOpen: patch.open } : {}),
+                    ...(patch.mechanism !== undefined ? { doorMechanism: patch.mechanism } : {}),
+                    ...(patch.material !== undefined ? { doorMaterial: patch.material } : {}),
+                    doorCustoms: nextCustoms,
+                  });
+                }
+              };
+
+              return (
               <div className="space-y-2.5">
+                {curDoorId && (
+                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-white/10">
+                    <button
+                      type="button"
+                      onClick={() => setEditScope('single')}
+                      className={`py-1 px-2 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                        editScope === 'single' ? 'bg-amber-500 text-white' : 'text-stone-300 hover:text-white'
+                      }`}
+                    >
+                      🎯 Chỉ cánh cửa này
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditScope('all')}
+                      className={`py-1 px-2 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                        editScope === 'all' ? 'bg-amber-500 text-white' : 'text-stone-300 hover:text-white'
+                      }`}
+                    >
+                      🏠 Toàn bộ cửa đi
+                    </button>
+                  </div>
+                )}
+
                 <button
-                  onClick={() => onUpdateInterior?.({ doorOpen: !config.interior.doorOpen })}
+                  onClick={() => applyDoorChange({ open: !effDoorOpen })}
                   className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    config.interior.doorOpen
+                    effDoorOpen
                       ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
                       : 'bg-stone-700 hover:bg-stone-600 text-stone-100'
                   }`}
                 >
-                  {config.interior.doorOpen ? '🚪 CỬA ĐANG MỞ (Bấm để Đóng)' : '🚪 CỬA ĐANG ĐÓNG (Bấm để Mở)'}
+                  {effDoorOpen ? '🚪 CỬA ĐANG MỞ (Bấm để Đóng)' : '🚪 CỬA ĐANG ĐÓNG (Bấm để Mở)'}
                 </button>
 
                 <div>
@@ -7762,9 +8120,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     ).map(([mech, lbl]) => (
                       <button
                         key={mech}
-                        onClick={() => onUpdateInterior?.({ doorMechanism: mech })}
+                        onClick={() => applyDoorChange({ mechanism: mech })}
                         className={`py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
-                          config.interior.doorMechanism === mech
+                          effDoorMech === mech
                             ? 'bg-amber-500 text-white'
                             : 'bg-white/10 text-stone-200 hover:bg-white/20'
                         }`}
@@ -7788,9 +8146,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     ).map(([mat, lbl]) => (
                       <button
                         key={mat}
-                        onClick={() => onUpdateInterior?.({ doorMaterial: mat })}
+                        onClick={() => applyDoorChange({ material: mat })}
                         className={`py-1.5 px-2 rounded-lg text-[10px] font-semibold cursor-pointer ${
-                          config.interior.doorMaterial === mat
+                          effDoorMat === mat
                             ? 'bg-amber-500 text-white'
                             : 'bg-white/10 text-stone-200 hover:bg-white/20'
                         }`}
@@ -7925,7 +8283,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
                 {/* TV Controls: Power, Mount Style (Wall/Stand), Size (55"-100"), Channels */}
                 {selectedObject === 'tv' && (
@@ -8105,35 +8464,96 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   </div>
                 )}
 
-                {/* Interior Wall Paint Color + Delete / Restore Partition Wall */}
-                {selectedObject === 'interiorWall' && (
+                {/* Interior Wall Paint Color + Wallpaper (Per-wall default OR All-walls scope!) */}
+                {selectedObject === 'interiorWall' && (() => {
+                  const isSingleWall = editScope === 'single' && Boolean(selectedWallId);
+                  const curWallObj = selectedWallId ? config.interior.wallCustoms?.[selectedWallId] : undefined;
+                  const effWallColor = isSingleWall ? (curWallObj?.color || config.interiorWallColor) : config.interiorWallColor;
+                  const effWallWp = isSingleWall
+                    ? (curWallObj?.wallpaper ?? config.interior.wallpaper ?? 'none')
+                    : (config.interior.wallpaper || 'none');
+
+                  const applyWallColor = (hex: string) => {
+                    if (isSingleWall && selectedWallId) {
+                      onUpdateInterior?.({
+                        wallCustoms: {
+                          ...(config.interior.wallCustoms || {}),
+                          [selectedWallId]: { ...(curWallObj || {}), color: hex, wallpaper: 'none' },
+                        },
+                      });
+                    } else {
+                      const nextWC: Record<string, NonNullable<HouseConfig['interior']['wallCustoms']>[string]> = {};
+                      for (const [k, v] of Object.entries(config.interior.wallCustoms || {})) {
+                        const copy = { ...v };
+                        delete copy.color;
+                        delete copy.wallpaper;
+                        if (Object.keys(copy).length > 0) nextWC[k] = copy;
+                      }
+                      onUpdateInterior?.({ wallpaper: 'none', wallCustoms: nextWC });
+                      onUpdateInteriorWallColor?.(hex);
+                    }
+                  };
+
+                  const applyWallWp = (wp: WallpaperPattern) => {
+                    if (isSingleWall && selectedWallId) {
+                      onUpdateInterior?.({
+                        wallCustoms: {
+                          ...(config.interior.wallCustoms || {}),
+                          [selectedWallId]: { ...(curWallObj || {}), wallpaper: wp },
+                        },
+                      });
+                    } else {
+                      const nextWC: Record<string, NonNullable<HouseConfig['interior']['wallCustoms']>[string]> = {};
+                      for (const [k, v] of Object.entries(config.interior.wallCustoms || {})) {
+                        const copy = { ...v };
+                        delete copy.wallpaper;
+                        if (Object.keys(copy).length > 0) nextWC[k] = copy;
+                      }
+                      onUpdateInterior?.({ wallpaper: wp, wallCustoms: nextWC });
+                    }
+                  };
+
+                  return (
                   <div className="space-y-2.5">
+                    {selectedWallId && (
+                      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-white/10">
+                        <button
+                          type="button"
+                          onClick={() => setEditScope('single')}
+                          className={`py-1 px-2 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                            editScope === 'single' ? 'bg-amber-500 text-white' : 'text-stone-300 hover:text-white'
+                          }`}
+                        >
+                          🎯 Chỉ bức tường này
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditScope('all')}
+                          className={`py-1 px-2 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                            editScope === 'all' ? 'bg-amber-500 text-white' : 'text-stone-300 hover:text-white'
+                          }`}
+                        >
+                          🏠 Toàn bộ tường nhà
+                        </button>
+                      </div>
+                    )}
+
                     <div className="flex items-center gap-2">
                       <input
                         type="color"
-                        value={config.interiorWallColor}
-                        onChange={(e) => {
-                          if (config.interior?.wallpaper && config.interior.wallpaper !== 'none') {
-                            onUpdateInterior?.({ wallpaper: 'none' });
-                          }
-                          onUpdateInteriorWallColor?.(e.target.value.toUpperCase());
-                        }}
+                        value={effWallColor}
+                        onChange={(e) => applyWallColor(e.target.value.toUpperCase())}
                         className="w-9 h-8 rounded cursor-pointer bg-transparent"
                       />
-                      <span className="text-xs font-mono text-stone-200">{config.interiorWallColor}</span>
+                      <span className="text-xs font-mono text-stone-200">{effWallColor}</span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {['#F7F4EC', '#FFFFFF', '#E8DFD3', '#DCE4E8', '#E2E8DF', '#D9CFC4', '#CBD5E1'].map((hex) => (
                         <button
                           key={hex}
-                          onClick={() => {
-                            if (config.interior?.wallpaper && config.interior.wallpaper !== 'none') {
-                              onUpdateInterior?.({ wallpaper: 'none' });
-                            }
-                            onUpdateInteriorWallColor?.(hex);
-                          }}
+                          onClick={() => applyWallColor(hex)}
                           className={`w-6 h-6 rounded-full border-2 cursor-pointer ${
-                            config.interiorWallColor.toUpperCase() === hex ? 'border-amber-400 scale-110' : 'border-white/30'
+                            effWallColor.toUpperCase() === hex ? 'border-amber-400 scale-110' : 'border-white/30'
                           }`}
                           style={{ backgroundColor: hex }}
                         />
@@ -8146,9 +8566,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                         {WALLPAPER_OPTIONS.map((wp) => (
                           <button
                             key={wp.id}
-                            onClick={() => onUpdateInterior?.({ wallpaper: wp.id })}
+                            onClick={() => applyWallWp(wp.id)}
                             className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10px] font-medium text-left cursor-pointer ${
-                              (config.interior.wallpaper || 'none') === wp.id
+                              effWallWp === wp.id
                                 ? 'bg-amber-500 text-white font-semibold'
                                 : 'bg-white/10 text-stone-200 hover:bg-white/20'
                             }`}
@@ -8427,7 +8847,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       )}
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* Sofa Style & Color */}
                 {selectedObject === 'sofa' && (
@@ -9374,8 +9795,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         {cameraViewMode === 'cutaway' && (
           <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 max-w-[62%]">
             <div className="pointer-events-none bg-stone-900/85 backdrop-blur-sm text-white px-3 py-1.5 rounded-xl text-[11px] font-medium shadow-sm">
-              <div className="truncate">Mặt cắt Tầng {cutawayFloor} ({config.bedrooms} PN • {config.bathrooms} WC)</div>
-              <div className="text-[10px] text-amber-300 truncate">Kéo thanh vàng trên tường để đổi diện tích phòng</div>
+              <div className="truncate">
+                Mặt cắt Tầng {cutawayFloor} • {config.landWidth}×{config.landDepth}m ({config.floors} tầng)
+              </div>
+              <div className="text-[10px] text-amber-300 truncate">
+                {readOnly
+                  ? 'Chế độ tham quan 3D • Nhấp vào phòng hoặc đồ vật để xem thông số'
+                  : 'Kéo thanh vàng trên tường để đổi diện tích phòng'}
+              </div>
             </div>
             <button
               type="button"
@@ -9392,8 +9819,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           </div>
         )}
 
-        {/* Furniture & Materials Catalog Toggle Button + Floating Drawer (Inside & Cutaway modes!) */}
-        {cameraViewMode !== 'exterior' && (
+        {/* Furniture & Materials Catalog Toggle Button + Floating Drawer (Hidden in readOnly tour mode!) */}
+        {!readOnly && cameraViewMode !== 'exterior' && (
           <>
             <button
               onClick={() => setShowCatalogDrawer((v) => !v)}
@@ -9414,7 +9841,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
             {showCatalogDrawer && (
               <div
-                className="absolute z-30 top-13 right-3 w-72 max-h-[68%] flex flex-col bg-stone-900/94 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-2xl overflow-hidden"
+                className="absolute z-40 top-13 right-3 w-72 max-h-[68%] flex flex-col bg-stone-900/95 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-2xl overflow-hidden"
               >
                 <div className="flex items-center justify-between px-3 py-2.5 border-b border-white/10">
                   <div className="flex items-center gap-1 bg-white/10 p-0.5 rounded-lg flex-1 mr-2">
@@ -9560,6 +9987,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                               <button
                                 key={item.kind}
                                 draggable
+                                title={`${item.label}${item.desc ? ` — ${item.desc}` : ''}`}
+                                onMouseEnter={() =>
+                                  setHoveredCatalogItem({
+                                    label: item.label,
+                                    desc: item.desc,
+                                    emoji: item.emoji,
+                                    tier: item.accessTier,
+                                  })
+                                }
+                                onMouseLeave={() => setHoveredCatalogItem(null)}
                                 onDragStart={(e) => {
                                   e.dataTransfer.setData('text/catalog-kind', item.kind);
                                   e.dataTransfer.effectAllowed = 'copy';
@@ -9578,17 +10015,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                                     {item.accessTier === 'paid' ? '👑 PRO' : '🔒 Login'}
                                   </span>
                                 )}
-                                <div className="w-full h-14 rounded-lg overflow-hidden bg-stone-100/95 mb-1.5 flex items-center justify-center">
+                                <div className="w-full h-15 rounded-lg overflow-hidden bg-stone-100/95 mb-1.5 flex items-center justify-center">
                                   <img
                                     src={previewSrc}
                                     alt={item.label}
                                     loading="lazy"
-                                    className="w-full h-full object-contain"
+                                    className={`w-full h-full ${isRasterPhotoUrl(previewSrc) ? 'object-cover' : 'object-contain'}`}
                                   />
                                 </div>
-                                <div className="flex items-center gap-1 w-full">
-                                  <span className="text-xs leading-none">{item.emoji}</span>
-                                  <span className="text-[10px] font-bold text-white truncate">{item.label}</span>
+                                <div className="flex items-start gap-1 w-full">
+                                  <span className="text-xs leading-tight shrink-0">{item.emoji}</span>
+                                  <span className="text-[10px] font-bold text-white leading-tight line-clamp-2">{item.label}</span>
                                 </div>
                                 <span className="text-[9px] text-stone-400 mt-0.5 line-clamp-1">{item.desc}</span>
                               </button>
@@ -9681,9 +10118,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                             };
                           });
                           const existingWpIds = new Set(baseWps.map((w) => w.id));
+                          const existingWpNames = new Set(baseWps.map((w) => normalizeVi(w.label)));
                           for (const a of liveCatalogAssets) {
-                            if (a.asset_type === 'wallpaper' && a.kind && !existingWpIds.has(a.kind)) {
+                            const normName = normalizeVi(a.name || '');
+                            if (
+                              a.asset_type === 'wallpaper' &&
+                              a.kind &&
+                              !existingWpIds.has(a.kind) &&
+                              !existingWpNames.has(normName)
+                            ) {
                               existingWpIds.add(a.kind);
+                              existingWpNames.add(normName);
                               baseWps.push({
                                 id: a.kind,
                                 label: a.name,
@@ -9875,6 +10320,32 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                         })()}
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* Always-visible Hover Detail Tooltip Footer (never clipped by scroll) */}
+                {hoveredCatalogItem && (
+                  <div className="px-3 py-2 border-t border-amber-400/30 bg-stone-950/95 text-[11px] shrink-0">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-bold text-amber-300 leading-snug">
+                        {hoveredCatalogItem.emoji ? `${hoveredCatalogItem.emoji} ` : ''}
+                        {hoveredCatalogItem.label}
+                      </span>
+                      {hoveredCatalogItem.tier && hoveredCatalogItem.tier !== 'free' && (
+                        <span
+                          className={`px-1.5 py-0.2 rounded text-[9px] font-extrabold shrink-0 ${
+                            hoveredCatalogItem.tier === 'paid'
+                              ? 'bg-amber-400 text-stone-950'
+                              : 'bg-sky-500 text-white'
+                          }`}
+                        >
+                          {hoveredCatalogItem.tier === 'paid' ? '👑 PRO' : '🔒 Login'}
+                        </span>
+                      )}
+                    </div>
+                    {hoveredCatalogItem.desc && (
+                      <p className="text-[10px] text-stone-300 mt-0.5 leading-snug">{hoveredCatalogItem.desc}</p>
+                    )}
                   </div>
                 )}
               </div>

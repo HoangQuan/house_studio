@@ -385,7 +385,18 @@ export default function App() {
     }
   }, [routePath]);
 
-  const [step, setStep] = useState<number>(1);
+  const [step, setStep] = useState<number>(() => {
+    try {
+      const raw = sessionStorage.getItem('ai-house-demo:studio-ui-v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.step === 'number' && parsed.step >= 1 && parsed.step <= 4) return parsed.step;
+      }
+    } catch {
+      // ignore
+    }
+    return 1;
+  });
   const [showAdvancedStep1, setShowAdvancedStep1] = useState<boolean>(false);
   const lastEditTimeRef = useRef<number>(0);
   const [history, setHistory] = useState<{
@@ -463,7 +474,18 @@ export default function App() {
   const [hasCustomLandPhoto, setHasCustomLandPhoto] = useState<boolean>(false);
   const [compositeImage, setCompositeImage] = useState<string>('');
   const [compositeNote, setCompositeNote] = useState<string>('');
-  const [viewMode, setViewMode] = useState<'3d' | '2d' | 'composite'>('3d');
+  const [viewMode, setViewMode] = useState<'3d' | '2d' | 'composite'>(() => {
+    try {
+      const raw = sessionStorage.getItem('ai-house-demo:studio-ui-v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.viewMode === '3d' || parsed.viewMode === '2d' || parsed.viewMode === 'composite') return parsed.viewMode;
+      }
+    } catch {
+      // ignore
+    }
+    return '3d';
+  });
   const [step1LeftTab, setStep1LeftTab] = useState<'photo' | 'draw2d'>('photo');
   const [showMobileLandPanel, setShowMobileLandPanel] = useState(false);
   const [templateFilter, setTemplateFilter] = useState<'all' | 'townhouse' | 'villa' | 'curved'>('all');
@@ -542,8 +564,45 @@ export default function App() {
   };
   const [concept, setConcept] = useState<ArchitecturalConcept | null>(null);
   const [isStartingFromStep1, setIsStartingFromStep1] = useState(false);
-  const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>('exterior');
-  const [cutawayFloor, setCutawayFloor] = useState<number>(1);
+  const [cameraViewMode, setCameraViewMode] = useState<CameraViewMode>(() => {
+    try {
+      const raw = sessionStorage.getItem('ai-house-demo:studio-ui-v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.cameraViewMode === 'exterior' || parsed.cameraViewMode === 'cutaway' || parsed.cameraViewMode === 'inside') {
+          return parsed.cameraViewMode;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 'exterior';
+  });
+  const [cutawayFloor, setCutawayFloor] = useState<number>(() => {
+    try {
+      const raw = sessionStorage.getItem('ai-house-demo:studio-ui-v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.cutawayFloor === 'number' && parsed.cutawayFloor >= 1 && parsed.cutawayFloor <= 5) {
+          return parsed.cutawayFloor;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 1;
+  });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        'ai-house-demo:studio-ui-v1',
+        JSON.stringify({ step, viewMode, cameraViewMode, cutawayFloor })
+      );
+    } catch {
+      // ignore
+    }
+  }, [step, viewMode, cameraViewMode, cutawayFloor]);
   const [selectedRoomId, setSelectedRoomId] = useState<string>('f1-living');
   const [showBeforeLand, setShowBeforeLand] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
@@ -753,6 +812,14 @@ export default function App() {
 
   const buildingLayouts = useMemo(() => computeBuildingLayout(config), [config]);
   const allRooms = useMemo(() => buildingLayouts.flatMap((fl) => fl.rooms), [buildingLayouts]);
+  const liveRoomCounts = useMemo(() => {
+    const bedrooms = allRooms.filter((r) => r.type === 'bedroom').length;
+    const bathrooms = allRooms.filter((r) => r.type === 'bathroom').length;
+    return {
+      bedrooms: bedrooms > 0 ? bedrooms : config.bedrooms,
+      bathrooms: bathrooms > 0 ? bathrooms : config.bathrooms,
+    };
+  }, [allRooms, config.bedrooms, config.bathrooms]);
   const floorSummaries = useMemo(() => generateFloorSummaries(config), [config]);
   const paintEstimate = useMemo(() => calculatePaintEstimate(config, pricingMaterials), [config, pricingMaterials]);
 
@@ -2213,10 +2280,10 @@ export default function App() {
                   <div className="flex items-center gap-2">
                     <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30">
                       <Sparkles className="w-3 h-3" />
-                      {concept.usedRealAI ? 'Đề xuất từ Kiến trúc sư Gemini AI' : 'Phương án kiến trúc đề xuất'}
+                      {concept.usedRealAI ? 'Đề xuất từ Ngôi Nhà Số AI' : 'Phương án kiến trúc đề xuất'}
                     </span>
                     <span className="text-[11px] text-stone-400">
-                      {config.landWidth}m × {config.landDepth}m • {config.floors} tầng • {config.bedrooms} PN • {config.bathrooms} WC
+                      {config.landWidth}m × {config.landDepth}m • {config.floors} tầng • {liveRoomCounts.bedrooms} PN • {liveRoomCounts.bathrooms} WC
                     </span>
                   </div>
                   <h2 className="text-base sm:text-lg font-bold tracking-tight text-white">{concept.title}</h2>
@@ -2245,11 +2312,11 @@ export default function App() {
             )}
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-            {/* LEFT VIEWPORT (7 cols, or Fullscreen overlay when expanded) */}
+            {/* LEFT VIEWPORT (7 cols, or Fullscreen overlay when expanded — z-[70] sits cleanly above sticky header!) */}
             <div
               className={
                 isPreviewFullscreen
-                  ? 'fixed inset-0 z-50 bg-stone-950/95 backdrop-blur-sm p-3 sm:p-4 flex flex-col gap-2.5'
+                  ? 'fixed inset-0 z-[70] bg-stone-950/95 backdrop-blur-sm p-3 sm:p-4 flex flex-col gap-2.5'
                   : 'lg:col-span-7 flex flex-col gap-3'
               }
             >
@@ -2652,7 +2719,7 @@ export default function App() {
                       <span>{config.floors} tầng</span>
                       <span className="text-stone-300">|</span>
                       <span>
-                        {config.bedrooms} PN • {config.bathrooms} WC
+                        {liveRoomCounts.bedrooms} PN • {liveRoomCounts.bathrooms} WC
                       </span>
                       <span className="text-stone-300">|</span>
                       <span>
@@ -3544,7 +3611,7 @@ export default function App() {
               </h3>
               <p className="text-xs text-stone-300 mt-1">
                 {concept?.title ? `${concept.title} · ` : ''}
-                {config.landWidth}m × {config.landDepth}m · {config.floors} tầng · {config.bedrooms} PN · {config.bathrooms} WC
+                {config.landWidth}m × {config.landDepth}m · {config.floors} tầng · {liveRoomCounts.bedrooms} PN · {liveRoomCounts.bathrooms} WC
               </p>
             </div>
 

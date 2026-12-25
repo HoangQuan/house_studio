@@ -1090,108 +1090,176 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
           });
         }
       } else if ((mainRooms.length >= 2 || (mainRooms.length === 1 && hasWc)) && innerD >= 6.8) {
-        // Compact Mid/Rear Stair Core + Sảnh thang (Landing Hub) — works for 2+ rooms OR 1 room + WC!
-        // Strictly clamp Corridor width to 1.0–1.2m (P0-3.2: NEVER 2.9m or 3.1m in a 5–5.5m townhouse!)
+        // STRAIGHT-SPINE NARROW TOWNHOUSE CUSTOM FLOOR PACKER (matches Layout Engine v2!):
+        // Left spine: Straight Hành lang (1.0–1.4m) running through core AND down to rear rooms/balcony.
+        // Right of corridor in middle core: Cầu thang (front-right) + WC (rear-right, >=1.35x2.1m) + optional Giếng trời kỹ thuật!
         useCenterBand = true;
-        const bandD = Math.min(2.6, Math.max(2.1, innerD * 0.21 * stairScale));
-        if (mainRooms.length === 1) {
-          // Single main room (e.g. Floor 3 with 1 bedroom + WC 3): tuck Stair + Sảnh + WC cleanly at the rear band so WC opens directly to Sảnh!
-          centerBandBackZ = innerBackZ;
-          centerBandFrontZ = innerBackZ + bandD;
-        } else {
-          const frontHalfCount = Math.ceil(mainRooms.length / 2);
-          const frontWeightSum = mainRooms.slice(0, frontHalfCount).reduce((s, r) => s + (r.weight ?? 1), 0);
-          const backWeightSum = mainRooms.slice(frontHalfCount).reduce((s, r) => s + (r.weight ?? 1), 0);
-          const usableFrontBackD = Math.max(3.6, innerD - bandD);
-          const naturalFrontD = usableFrontBackD * (frontWeightSum / Math.max(0.1, frontWeightSum + backWeightSum));
-          const rawBandZ = innerFrontZ - naturalFrontD - bandD / 2 + shift * 0.25;
-          const bandZMid = Math.max(innerBackZ + 1.9 + bandD / 2, Math.min(innerFrontZ - 1.9 - bandD / 2, rawBandZ));
-          centerBandBackZ = bandZMid - bandD / 2;
-          centerBandFrontZ = bandZMid + bandD / 2;
-        }
-        const bandZ = (centerBandBackZ + centerBandFrontZ) / 2;
+        const rearBalconies = mainRooms.filter((s) => s.type === 'balcony');
+        const habitableRooms = mainRooms.filter((s) => s.type !== 'balcony' && s.type !== 'hallway');
+        const listToPack = habitableRooms.length > 0 ? habitableRooms : mainRooms;
 
-        const targetCorrW = Math.max(1.0, Math.min(1.4, config.interior?.hallwayWidth ?? 1.1));
-        const canPlaceWcInMidBand = hasWc && innerW - targetCorrW >= 3.0;
-        midBandHasWc = canPlaceWcInMidBand;
-        const midWcW = canPlaceWcInMidBand
-          ? Math.min(
-              2.0,
-              Math.max(1.05, config.interior?.wcWidth ?? (innerW - targetCorrW) * 0.42)
-            )
-          : 0;
-        const stairCoreW = Math.min(
-          2.6,
-          Math.max(1.7, canPlaceWcInMidBand ? innerW - targetCorrW - midWcW : Math.min(2.4, innerW - targetCorrW))
+        const corrW = Math.max(1.0, Math.min(1.4, config.interior?.hallwayWidth ?? Math.max(1.0, Math.min(1.18, innerW * 0.23))));
+        const rightW = Math.max(2.2, innerW - corrW);
+
+        const stairD = Math.min(1.95, Math.max(1.6, innerD * 0.165 * stairScale));
+        const wcD = hasWc ? Math.min(1.65, Math.max(1.35, config.interior?.wcWidth ?? innerD * 0.135)) : 0;
+        const bandD = stairD + wcD;
+
+        const balconyD = rearBalconies.length > 0 && innerD - bandD >= 5.5 ? 1.2 : 0;
+        const usableHabD = Math.max(4.4, innerD - bandD - balconyD);
+        // Reserve 1 primary front room (~42-48% of usable habitable depth) and rear rooms behind core
+        const frontD = Math.max(2.6, Math.min(usableHabD - 2.3, usableHabD * (listToPack.length <= 2 ? 0.46 : 0.38) + shift * 0.25));
+        centerBandFrontZ = innerFrontZ - frontD;
+        centerBandBackZ = centerBandFrontZ - bandD;
+
+        const rearZoneD = Math.max(1.8, centerBandBackZ - innerBackZ - balconyD);
+        const extendCorrToRear = rearBalconies.length > 0 || listToPack.length >= 2;
+        const fullCorrBackZ = extendCorrToRear ? innerBackZ + balconyD : centerBandBackZ;
+        const fullCorrD = Math.max(bandD, centerBandFrontZ - fullCorrBackZ);
+
+        narrowCorridor = {
+          cx: innerLeft + corrW / 2,
+          cz: (centerBandFrontZ + fullCorrBackZ) / 2,
+          width: round1(corrW),
+          depth: round1(fullCorrD),
+        };
+
+        // Stairwell on front-right of core
+        stairwell = {
+          cx: innerLeft + corrW + rightW / 2,
+          cz: centerBandFrontZ - stairD / 2,
+          width: round1(rightW),
+          depth: round1(stairD),
+          orientation: 'center-band',
+        };
+
+        // WC on rear-right of core (opening directly onto left Hành lang!) + Giếng trời kỹ thuật if extra width
+        midBandHasWc = hasWc;
+        if (hasWc) {
+          const idealWcW = Math.min(rightW, Math.max(1.85, wcD * 2.15));
+          const extraW = rightW - idealWcW;
+          const actualWcW = extraW > 0.28 ? idealWcW : rightW;
+          const shaftW = extraW > 0.28 ? extraW : 0;
+          const eachWcW = actualWcW / bathrooms.length;
+          bathrooms.forEach((wc, idx) => {
+            rooms.push({
+              id: wc.id,
+              floor: floorNum,
+              type: wc.type,
+              label: wc.label,
+              cx: innerLeft + corrW + eachWcW / 2 + idx * eachWcW,
+              cz: centerBandBackZ + wcD / 2,
+              width: round1(eachWcW),
+              depth: round1(wcD),
+              areaM2: round1(eachWcW * wcD),
+            });
+          });
+          if (shaftW > 0.25) {
+            rooms.push({
+              id: `f${floorNum}-lightwell-tech`,
+              floor: floorNum,
+              type: 'skylight',
+              label: 'Giếng trời kỹ thuật',
+              cx: innerRight - shaftW / 2,
+              cz: centerBandBackZ + wcD / 2,
+              width: round1(shaftW),
+              depth: round1(wcD),
+              areaM2: round1(shaftW * wcD),
+            });
+          }
+        }
+
+        // Front room (full width, opens directly to Hành lang)
+        const frontSpec = listToPack[0];
+        if (frontSpec) {
+          rooms.push({
+            id: frontSpec.id,
+            floor: floorNum,
+            type: frontSpec.type,
+            label: frontSpec.label,
+            cx: floorCenterX,
+            cz: innerFrontZ - frontD / 2,
+            width: round1(innerW),
+            depth: round1(frontD),
+            areaM2: round1(innerW * frontD),
+          });
+        }
+
+        // Rear rooms placed along the right of Hành lang so EVERY room opens directly onto Hành lang!
+        const rearSpecs = listToPack.slice(1);
+        if (rearSpecs.length > 0) {
+          const rearW = extendCorrToRear ? rightW : innerW;
+          const rearCx = extendCorrToRear ? innerLeft + corrW + rightW / 2 : floorCenterX;
+          const totalWt = rearSpecs.reduce((s, r) => s + Math.max(0.65, r.weight ?? 1), 0) || 1;
+          let curZ = centerBandBackZ;
+          const rearLimitZ = innerBackZ + balconyD;
+          rearSpecs.forEach((spec, idx) => {
+            const d =
+              idx === rearSpecs.length - 1
+                ? Math.max(1.5, curZ - rearLimitZ)
+                : Math.max(1.5, rearZoneD * (Math.max(0.65, spec.weight ?? 1) / totalWt));
+            rooms.push({
+              id: spec.id,
+              floor: floorNum,
+              type: spec.type,
+              label: spec.label,
+              cx: rearCx,
+              cz: curZ - d / 2,
+              width: round1(rearW),
+              depth: round1(d),
+              areaM2: round1(rearW * d),
+            });
+            curZ -= d;
+          });
+        }
+
+        // Rear balcony / Sân phơi at very back, opening directly from Hành lang!
+        if (balconyD > 0 && rearBalconies.length > 0) {
+          const bSpec = rearBalconies[0];
+          rooms.push({
+            id: bSpec.id,
+            floor: floorNum,
+            type: 'balcony',
+            label: bSpec.label,
+            cx: floorCenterX,
+            cz: innerBackZ + balconyD / 2,
+            width: round1(innerW),
+            depth: round1(balconyD),
+            areaM2: round1(innerW * balconyD),
+          });
+        }
+
+        // Build doors/windows & finish this custom narrow floor immediately!
+        const floorBounds: FloorLayout['bounds'] = {
+          minX,
+          maxX,
+          minZ,
+          maxZ,
+          width: round1(floorOuterW),
+          depth: round1(floorOuterD),
+        };
+        const { doors, windows, graphValidation } = buildFloorDoorsWindowsAndValidate(
+          config,
+          floorNum,
+          floorBounds,
+          rooms,
+          narrowCorridor,
+          stairwell
         );
-        const actualCorrW = Math.min(1.4, Math.max(1.0, innerW - stairCoreW - midWcW));
-
-        if (stairPos === 'right') {
-          stairwell = {
-            cx: innerRight - stairCoreW / 2,
-            cz: bandZ,
-            width: round1(stairCoreW),
-            depth: round1(bandD),
-            orientation: 'center-band',
-          };
-          const corrRight = innerRight - stairCoreW;
-          const corrLeft = corrRight - actualCorrW;
-          narrowCorridor = {
-            cx: (corrLeft + corrRight) / 2,
-            cz: bandZ,
-            width: round1(actualCorrW),
-            depth: round1(bandD),
-          };
-          if (canPlaceWcInMidBand) {
-            const wcSlotD = bandD / bathrooms.length;
-            bathrooms.forEach((wc, idx) => {
-              rooms.push({
-                id: wc.id,
-                floor: floorNum,
-                type: wc.type,
-                label: wc.label,
-                cx: innerLeft + midWcW / 2,
-                cz: centerBandFrontZ - wcSlotD / 2 - idx * wcSlotD,
-                width: round1(midWcW),
-                depth: round1(wcSlotD),
-                areaM2: round1(midWcW * wcSlotD),
-              });
-            });
-          }
-        } else {
-          // Default ('left' or 'center'): compact staircase on Left, Sảnh thang (1.15m) in Center, WC on Right!
-          stairwell = {
-            cx: innerLeft + stairCoreW / 2,
-            cz: bandZ,
-            width: round1(stairCoreW),
-            depth: round1(bandD),
-            orientation: 'center-band',
-          };
-          const corrLeft = innerLeft + stairCoreW;
-          const corrRight = corrLeft + actualCorrW;
-          narrowCorridor = {
-            cx: (corrLeft + corrRight) / 2,
-            cz: bandZ,
-            width: round1(actualCorrW),
-            depth: round1(bandD),
-          };
-          if (canPlaceWcInMidBand) {
-            const wcSlotD = bandD / bathrooms.length;
-            bathrooms.forEach((wc, idx) => {
-              rooms.push({
-                id: wc.id,
-                floor: floorNum,
-                type: wc.type,
-                label: wc.label,
-                cx: innerRight - midWcW / 2,
-                cz: centerBandFrontZ - wcSlotD / 2 - idx * wcSlotD,
-                width: round1(midWcW),
-                depth: round1(wcSlotD),
-                areaM2: round1(midWcW * wcSlotD),
-              });
-            });
-          }
-        }
+        layouts.push({
+          floor: floorNum,
+          floorName: `Tầng ${floorNum}`,
+          totalAreaM2: round1(floorOuterW * floorOuterD),
+          bounds: floorBounds,
+          rearSetback: round1(rearSetback),
+          stairwell,
+          corridor: narrowCorridor,
+          rooms,
+          doors,
+          windows,
+          graphValidation,
+        });
+        continue;
       } else if (stairPos === 'right') {
         const coreW = Math.min(2.2, Math.max(1.5, innerW * 0.28 * stairScale));
         availRight = innerRight - coreW;

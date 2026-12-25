@@ -20,9 +20,9 @@ export function createFloorTileTexture(type: FloorTileType, repeatX = 6, repeatY
           ctx.fillRect(c * step + 2, r * step + 2, step - 4, step - 4);
         }
       }
-      // Grout lines
-      ctx.strokeStyle = '#D6D1C7';
-      ctx.lineWidth = 4;
+      // Crisp grout lines (60x60cm tile grid clearly readable in 3D)
+      ctx.strokeStyle = '#BDB7AC';
+      ctx.lineWidth = 6;
       for (let i = 0; i <= tiles; i++) {
         ctx.beginPath();
         ctx.moveTo(i * step, 0);

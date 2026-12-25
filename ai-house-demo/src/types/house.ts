@@ -135,6 +135,21 @@ export interface WallSegmentCustom {
   align?: 'start' | 'center' | 'end'; // căn lề đoạn tường khi thu ngắn: 'start' (áp trái/sau), 'center' (giữa), 'end' (áp phải/trước)
   material?: WallPartitionMaterial; // chất liệu vách ngăn: mặc định / thạch cao / kính cường lực / tường gạch / lam gỗ
   railing?: WallRailingMaterial;
+  color?: string; // màu sơn riêng cho riêng bức tường này
+  wallpaper?: WallpaperPattern; // giấy dán / ốp tường riêng cho bức tường này
+}
+
+export interface DoorSegmentCustom {
+  open?: boolean;
+  mechanism?: DoorMechanism;
+  material?: DoorMaterial;
+}
+
+export interface WindowSegmentCustom {
+  open?: boolean;
+  mechanism?: WindowMechanism;
+  frameColor?: string;
+  glassTint?: WindowGlassTint;
 }
 export type LightFixtureStyle = 'chandelier' | 'modern-ring' | 'pendant' | 'recessed';
 export type BulbType = 'warm-3000k' | 'neutral-4000k' | 'cool-6500k' | 'rgb-mood';
@@ -207,7 +222,9 @@ export interface InteriorDesignConfig {
   lightIntensity?: number;    // cường độ dimmer 0.5 - 2.0
   removedWalls?: string[];    // IDs of individual removed wall segments (e.g. "wall-f2-bed-2-back")
   punchedWalls?: string[];    // IDs of wall segments punched open with a 1.15m doorway passageway
-  wallCustoms?: Record<string, WallSegmentCustom>; // custom height (tường lửng), lengthScale & railing per wall segment
+  wallCustoms?: Record<string, WallSegmentCustom>; // custom height (tường lửng), lengthScale, color, wallpaper & railing per wall segment
+  doorCustoms?: Record<string, DoorSegmentCustom>; // per-door open/close, mechanism & material override
+  windowCustoms?: Record<string, WindowSegmentCustom>; // per-window open/close, mechanism, frame color & glass tint override
   removedDoors?: string[];    // IDs of removed built-in doors (e.g. "main-door", "door-f1-bed1")
   removedWindows?: string[];  // IDs of removed built-in windows (e.g. "win-f1-left-0")
   windowOffsets?: Record<string, number>; // along-wall shift (meters) for each individual built-in window

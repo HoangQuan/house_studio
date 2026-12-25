@@ -608,7 +608,7 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
   const reply =
     changes.length > 0
       ? `Mình đã cập nhật mô hình 3D theo yêu cầu của bạn (${changes.join(', ')}). Bạn có thể xoay mô hình để kiểm tra hoặc bấm "Cập nhật ảnh ghép" để xem trên khu đất thật nhé!`
-      : `Mình đã ghi nhận ý tưởng "${message}". Ở chế độ Demo, bạn có thể thử các lệnh cụ thể như: "đổi sang mái Nhật", "tăng lên 3 tầng", "sơn tường màu kem ấm", "phối màu hợp mệnh Mộc", hoặc "bật đèn buổi tối". Hoặc nhập Gemini API Key ở góc trên để trò chuyện tự do với AI thật!`;
+      : `Mình đã ghi nhận ý tưởng "${message}". Ở chế độ cơ bản, bạn có thể thử các lệnh cụ thể như: "đổi sang mái Nhật", "tăng lên 3 tầng", "sơn tường màu kem ấm", "phối màu hợp mệnh Mộc", "nới hành lang lên 1,2m", hoặc "bật đèn buổi tối" để Ngôi Nhà Số AI cập nhật ngay trên 3D!`;
 
   return { reply, patch, appliedChanges: changes, usedRealAI: false };
 }
@@ -1341,7 +1341,7 @@ Output ONLY the final photorealistic composited photograph.`;
             usedRealAI: true,
             note: has3DRef
               ? 'Ảnh phối cảnh AI được dựng đồng bộ trực tiếp từ mô hình 3D hiện tại trên nền khu đất thật.'
-              : 'Ảnh phối cảnh được tạo bởi Gemini AI trên đúng nền khu đất của bạn.',
+              : 'Ảnh phối cảnh được tạo bởi Ngôi Nhà Số AI trên đúng nền khu đất của bạn.',
           };
         }
         if (houseSnapshotUrl) {
@@ -1393,7 +1393,7 @@ Output ONLY the final photorealistic composited photograph.`;
               usedRealAI: true,
               note: has3DRef
                 ? 'Ảnh phối cảnh AI được dựng đồng bộ trực tiếp từ mô hình 3D hiện tại trên nền khu đất thật.'
-                : 'Ảnh phối cảnh được tạo bởi Gemini AI trên đúng nền khu đất của bạn.',
+                : 'Ảnh phối cảnh được tạo bởi Ngôi Nhà Số AI trên đúng nền khu đất của bạn.',
             };
           }
           imageAiFailed = true;

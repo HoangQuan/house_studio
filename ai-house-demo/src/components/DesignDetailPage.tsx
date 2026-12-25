@@ -899,31 +899,11 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
                   cameraViewMode={cameraViewMode}
                   cutawayFloor={cutawayFloor}
                   selectedRoomId={selectedRoomId}
+                  readOnly={true}
                   onEnterRoom={(roomId) => {
                     setSelectedRoomId(roomId);
                     setCameraViewMode('inside');
                   }}
-                  onUpdateInterior={(patch) =>
-                    applyLocalEdit((prev) => ({
-                      ...prev,
-                      interior: {
-                        ...prev.interior,
-                        ...patch,
-                      },
-                    }))
-                  }
-                  onUpdateInteriorWallColor={(hex) =>
-                    applyLocalEdit((prev) => ({ ...prev, interiorWallColor: hex }))
-                  }
-                  onUpdateWindowConfig={(patch) =>
-                    applyLocalEdit((prev) => ({ ...prev, ...patch }))
-                  }
-                  onUpdateStairConfig={(patch) =>
-                    applyLocalEdit((prev) => ({ ...prev, ...patch }))
-                  }
-                  onUpdateRoofConfig={(patch) =>
-                    applyLocalEdit((prev) => ({ ...prev, ...patch }))
-                  }
                 />
               ) : viewMode === '2d' ? (
                 <div className="w-full h-full overflow-auto p-4 bg-stone-50">
