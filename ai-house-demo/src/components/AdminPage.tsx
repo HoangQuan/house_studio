@@ -267,10 +267,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     e.preventDefault();
     if (!editingCat) return;
     try {
-      if (editingCat.id) {
-        await adminUpdateCatalogAsset(editingCat.id, editingCat);
+      const cleanedMeta = { ...(editingCat.metadata_json || {}) };
+      if (cleanedMeta.texture_repeat_m != null && !Number.isNaN(Number(cleanedMeta.texture_repeat_m))) {
+        cleanedMeta.texture_repeat_m = Math.round(Number(cleanedMeta.texture_repeat_m) * 100) / 100;
+      }
+      const payload = { ...editingCat, metadata_json: cleanedMeta };
+      if (payload.id) {
+        await adminUpdateCatalogAsset(payload.id, payload);
       } else {
-        await adminCreateCatalogAsset(editingCat);
+        await adminCreateCatalogAsset(payload);
       }
       setEditingCat(null);
       loadData();
@@ -843,7 +848,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => setEditingCat(c)}
+                        onClick={() => {
+                          const meta = { ...(c.metadata_json || {}) };
+                          if (meta.texture_repeat_m != null && !Number.isNaN(Number(meta.texture_repeat_m))) {
+                            meta.texture_repeat_m = Math.round(Number(meta.texture_repeat_m) * 100) / 100;
+                          }
+                          setEditingCat({ ...c, metadata_json: meta });
+                        }}
                         className="p-1.5 rounded-lg bg-stone-100 hover:bg-amber-100 text-stone-700 cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />

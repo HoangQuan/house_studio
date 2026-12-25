@@ -2629,6 +2629,22 @@ export default function App() {
                           },
                         }))
                       }
+                      onResizeRoomWeight={(floorNum, roomId, nextWeight) =>
+                        setConfig((prev) => {
+                          const existing = getFloorRoomSpecs(prev, floorNum);
+                          const clamped = Math.max(0.45, Math.min(2.6, Math.round(nextWeight * 20) / 20));
+                          const updated = existing.map((r) =>
+                            r.id === roomId ? { ...r, weight: clamped } : r
+                          );
+                          return {
+                            ...prev,
+                            customRoomsByFloor: {
+                              ...(prev.customRoomsByFloor || {}),
+                              [floorNum]: updated,
+                            },
+                          };
+                        })
+                      }
                       onApplyRoomAction={(action) => {
                         setConfig((prev) => {
                           const { nextConfig, appliedNotes } = applyRoomActionsWithValidation(prev, [action]);

@@ -990,6 +990,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         controls.minDistance = 4;
         controls.maxDistance = 65;
         camera.fov = 42;
+        camera.near = 0.1;
         camera.updateProjectionMatrix();
         camera.position.set(maxDim * 0.88, maxDim * 0.58, maxDim * 1.12);
         controls.target.set(0, (cfg.floors * fH) * 0.36, 0);
@@ -1005,6 +1006,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         controls.minDistance = 3;
         controls.maxDistance = 45;
         camera.fov = 44;
+        camera.near = 0.1;
         camera.updateProjectionMatrix();
         camera.position.set(maxPlan * 0.62, yFocus + maxPlan * 1.08, houseCenterZ + maxPlan * 0.72);
         controls.target.set(0, yFocus, houseCenterZ);
@@ -1018,11 +1020,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         controls.minDistance = 0.05;
         controls.maxDistance = 1.25;
         camera.fov = 68;
+        camera.near = 0.04;
         camera.updateProjectionMatrix();
 
-        // Tighten walkable bounds strictly to the active room's inner walls (padded 0.36m inward) so camera NEVER clips through walls or stairs!
-        const padX = Math.min(0.38, Math.max(0.18, roomObj.width * 0.14));
-        const padZ = Math.min(0.38, Math.max(0.18, roomObj.depth * 0.14));
+        // Tighten walkable bounds strictly to the active room's inner walls (padded 0.42m inward) so camera NEVER clips through walls or stairs!
+        const padX = Math.min(0.45, Math.max(0.22, roomObj.width * 0.15));
+        const padZ = Math.min(0.45, Math.max(0.22, roomObj.depth * 0.15));
         walkBoundsRef.current = {
           minX: roomObj.cx - roomObj.width / 2 + padX,
           maxX: roomObj.cx + roomObj.width / 2 - padX,
@@ -1030,23 +1033,23 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           maxZ: roomObj.cz + roomObj.depth / 2 - padZ,
         };
 
-        // Collect solid obstacle AABBs on this floor (stairwell + placed furniture) so camera NEVER clips into stairs or furniture!
+        // Collect solid obstacle AABBs on this floor (stairwell + placed furniture including TV/plants) with safe stop margin so camera NEVER near-clips into objects!
         const obs: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
         const fl = buildingLayoutsRef.current[Math.max(0, roomObj.floor - 1)];
         if (fl?.stairwell) {
           const sw = fl.stairwell;
           obs.push({
-            minX: sw.cx - sw.width / 2 - 0.35,
-            maxX: sw.cx + sw.width / 2 + 0.35,
-            minZ: sw.cz - sw.depth / 2 - 0.35,
-            maxZ: sw.cz + sw.depth / 2 + 0.35,
+            minX: sw.cx - sw.width / 2 - 0.45,
+            maxX: sw.cx + sw.width / 2 + 0.45,
+            minZ: sw.cz - sw.depth / 2 - 0.45,
+            maxZ: sw.cz + sw.depth / 2 + 0.45,
           });
         }
         (cfg.interior?.placedItems || []).forEach((it) => {
           if (it.floor !== roomObj.floor) return;
-          if (it.kind.startsWith('door-') || it.kind.startsWith('window-') || it.kind.startsWith('curtain-') || it.kind === 'ac-unit' || it.kind === 'tv-wall') return;
-          const halfW = Math.min(1.1, Math.max(0.32, 0.45 * (it.scaleW || 1))) + 0.22;
-          const halfD = Math.min(0.95, Math.max(0.32, 0.42 * (it.scaleW || 1))) + 0.22;
+          if (it.kind.startsWith('door-') || it.kind.startsWith('window-') || it.kind.startsWith('curtain-') || it.kind === 'ac-unit') return;
+          const halfW = Math.min(1.25, Math.max(0.38, 0.5 * (it.scaleW || 1))) + 0.42;
+          const halfD = Math.min(1.1, Math.max(0.38, 0.46 * (it.scaleW || 1))) + 0.42;
           obs.push({
             minX: it.x - halfW,
             maxX: it.x + halfW,
@@ -3850,15 +3853,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 : stairMatType === 'steel'
                 ? 'Sắt'
                 : 'Gỗ';
-            const stairDisplayW = Math.round(boxW * 10) / 10;
-            const stairLabel = createRoomLabelSprite(
-              `Cầu thang (${matLabel})`,
-              `Bấm để tùy chỉnh • Rộng ${stairDisplayW}m`,
-              cameraViewMode === 'cutaway' ? 0.62 : 0.52
-            );
-            stairLabel.position.set(posX, yBase + (cameraViewMode === 'cutaway' ? wallDisplayH + 0.45 : 2.1), sw.cz);
-            stairLabel.userData.interiorObject = 'staircase';
-            houseGroup.add(stairLabel);
+            // Show staircase label ONLY in Cutaway (clamped cleanly inside floor bounds so it NEVER clips at screen edge!)
+            if (cameraViewMode === 'cutaway') {
+              const stairDisplayW = Math.round(boxW * 10) / 10;
+              const stairLabel = createRoomLabelSprite(
+                `Cầu thang (${matLabel})`,
+                `Rộng ${stairDisplayW}m • Bấm để chỉnh`,
+                0.54
+              );
+              const safeStairX = Math.max(fLeftX + 1.15, Math.min(fRightX - 1.15, posX));
+              const safeStairZ = Math.max(fBackZ + 0.95, Math.min(fFrontZ - 0.95, sw.cz));
+              stairLabel.position.set(safeStairX, yBase + wallDisplayH + 0.48, safeStairZ);
+              stairLabel.userData.interiorObject = 'staircase';
+              houseGroup.add(stairLabel);
+            }
             void upperFloorRoomId;
           }
         } else if (floors > 1 && sw && f > 0) {
@@ -4221,6 +4229,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           }
         };
         if (floorLayout) {
+          const placedCutawayLabels: Array<{ x: number; y: number; z: number }> = [];
           floorLayout.rooms.forEach((room) => {
             const rw = Math.max(1.2, room.width);
             const rd = Math.max(1.3, room.depth);
@@ -5488,13 +5497,31 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               }
             }
 
-            // 3D Floating Dimension Label: show ONLY in Cutaway (in Inside mode labels overlap & bleed through walls; current room is shown cleanly in top HUD!)
+            // 3D Floating Dimension Label: show ONLY in Cutaway, auto-scaled for narrow rooms & de-overlapped (e.g. WC1 vs Giếng kỹ thuật!)
             const showLabel = cameraViewMode === 'cutaway' && isCutawayTop;
 
             if (showLabel) {
-              const dimStr = `${room.width}m × ${room.depth}m • ${room.areaM2} m²`;
-              const labelSprite = createRoomLabelSprite(room.label, dimStr, 0.85);
-              labelSprite.position.set(room.cx, yBase + wallDisplayH + 0.55, room.cz);
+              const isTinySpace = room.type === 'skylight' || room.areaM2 < 2.2 || Math.min(room.width, room.depth) < 1.1;
+              const labelScale = isTinySpace ? 0.48 : room.areaM2 < 5.5 ? 0.64 : 0.82;
+              const dimStr = isTinySpace
+                ? `${room.width}×${room.depth}m`
+                : `${room.width}m × ${room.depth}m • ${room.areaM2} m²`;
+              const labelSprite = createRoomLabelSprite(room.label, dimStr, labelScale);
+
+              let lx = room.cx;
+              let ly = yBase + wallDisplayH + (isTinySpace ? 0.88 : 0.52);
+              let lz = room.cz;
+              // De-overlap against already-placed labels on this floor so WC & Giếng kỹ thuật NEVER collide!
+              for (const prev of placedCutawayLabels) {
+                const distXZ = Math.hypot(lx - prev.x, lz - prev.z);
+                if (distXZ < 1.65 && Math.abs(ly - prev.y) < 0.45) {
+                  ly += 0.48;
+                  lz += lz >= prev.z ? 0.35 : -0.35;
+                }
+              }
+              placedCutawayLabels.push({ x: lx, y: ly, z: lz });
+
+              labelSprite.position.set(lx, ly, lz);
               labelSprite.userData.enterRoomId = room.id;
               houseGroup.add(labelSprite);
 
@@ -7542,6 +7569,99 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               </button>
             </div>
             <div className="p-3.5 space-y-2 text-[11px] text-stone-200">
+              {(() => {
+                const sc = selectedPlacedItem?.scaleW || 1;
+                const fmtDim = (w: number, d: number, h: number) =>
+                  `${(w * sc).toFixed(2)}m × ${(d * sc).toFixed(2)}m × ${h.toFixed(2)}m`;
+                let dimText: string | null = null;
+                let matText: string | null = null;
+
+                if (selectedObject === 'catalogItem' && selectedPlacedItem) {
+                  const k = selectedPlacedItem.kind;
+                  const baseDims: Record<string, [number, number, number]> = {
+                    'door-single': [0.95, 0.18, 2.2],
+                    'door-double': [1.85, 0.18, 2.2],
+                    'window-custom': [1.45, 0.18, 1.4],
+                    'wall-custom': [2.0, 0.12, 2.8],
+                    'railing-glass': [2.0, 0.06, 1.1],
+                    'railing-iron': [2.0, 0.05, 1.1],
+                    'railing-wood': [2.0, 0.06, 1.1],
+                    'sofa-set': [2.2, 0.9, 0.85],
+                    'bed-double': [1.8, 2.0, 1.05],
+                    'bed-bunk': [1.25, 2.0, 1.88],
+                    'wardrobe-tall': [1.6, 0.6, 2.2],
+                    'dining-set': [1.6, 0.9, 0.76],
+                    'bathtub': [1.65, 0.78, 0.58],
+                    'tv-wall': [1.5, 0.08, 0.9],
+                    'desk-office': [1.3, 0.65, 0.75],
+                    'bookshelf': [1.2, 0.36, 2.0],
+                    'plant-pot': [0.55, 0.55, 1.2],
+                  };
+                  const bd = baseDims[k] || [1.0, 0.6, 0.85];
+                  dimText = fmtDim(bd[0], bd[1], bd[2]);
+                  matText = selectedPlacedItem.doorMaterial
+                    ? selectedPlacedItem.doorMaterial === 'wood-oak'
+                      ? 'Gỗ sồi sáng'
+                      : selectedPlacedItem.doorMaterial === 'wood-walnut'
+                      ? 'Gỗ óc chó trầm'
+                      : selectedPlacedItem.doorMaterial === 'steel-black'
+                      ? 'Thép đen'
+                      : 'Nhôm kính'
+                    : k.includes('glass')
+                    ? 'Kính cường lực'
+                    : k.includes('wood') || k.includes('wardrobe') || k.includes('dining') || k.includes('bookshelf')
+                    ? 'Gỗ tự nhiên / công nghiệp'
+                    : k.includes('iron')
+                    ? 'Sắt sơn tĩnh điện'
+                    : null;
+                } else if (selectedObject === 'sofa') {
+                  dimText = config.interior.sofaStyle === 'l-shape' ? '2.40m × 1.65m × 0.85m' : '2.10m × 0.90m × 0.85m';
+                  matText = 'Vải nỉ / Da cao cấp';
+                } else if (selectedObject === 'bed') {
+                  dimText = config.interior.bedStyle === 'bunk' ? '1.25m × 1.95m × 1.88m' : '1.80m × 2.00m × 1.05m';
+                  matText = 'Khung gỗ + Đệm bọc vải';
+                } else if (selectedObject === 'tv') {
+                  const inch = config.interior.tvSizeInch || 75;
+                  const tvW = Number((inch * 0.0221).toFixed(2));
+                  const tvH = Number((tvW * 0.56).toFixed(2));
+                  dimText = `${tvW}m × 0.08m × ${tvH}m (${inch}")`;
+                  matText = 'Màn hình kính + Viền kim loại';
+                } else if (selectedObject === 'kitchen') {
+                  dimText = '2.80m × 0.62m × 2.20m';
+                  matText = 'Tủ gỗ chống ẩm + Mặt đá';
+                } else if (selectedObject === 'dining') {
+                  dimText = '1.60m × 0.90m × 0.76m';
+                  matText = 'Gỗ sồi / Óc chó';
+                } else if (selectedObject === 'altar') {
+                  dimText = '1.53m × 0.69m × 1.27m';
+                  matText = 'Gỗ tự nhiên sơn PU';
+                } else if (selectedObject === 'wardrobe') {
+                  dimText = '1.60m × 0.60m × 2.20m';
+                  matText = 'Gỗ MDF chống ẩm';
+                } else if (selectedObject === 'bathroom') {
+                  dimText = '0.75m × 0.50m × 0.85m';
+                  matText = 'Sứ tráng men + Inox 304';
+                } else if (selectedObject === 'door') {
+                  dimText = `${(config.interior.doorWidth || 2.6).toFixed(2)}m × 0.18m × ${(config.interior.doorHeight || 2.55).toFixed(2)}m`;
+                }
+
+                return (
+                  <>
+                    {dimText && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-stone-400">Kích thước (R×S×C):</span>
+                        <span className="font-mono font-semibold text-white">{dimText}</span>
+                      </div>
+                    )}
+                    {matText && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-stone-400">Vật liệu:</span>
+                        <span className="font-semibold text-white">{matText}</span>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {selectedObject === 'catalogItem' && selectedPlacedItem && selectedPlacedMeta && (
                 <>
                   {selectedPlacedMeta.desc && <p className="text-stone-300 leading-relaxed">{selectedPlacedMeta.desc}</p>}

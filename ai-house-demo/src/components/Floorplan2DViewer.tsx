@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
 import { computePolygonArea, edgeLength, getPolygonBounds } from '../utils/landPolygon';
-import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride } from '../utils/roomLayout';
+import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
 interface Floorplan2DViewerProps {
@@ -11,6 +11,7 @@ interface Floorplan2DViewerProps {
   onSelectFloor: (floor: number) => void;
   onEnterRoom?: (roomId: string) => void;
   onUpdateFloorOverride?: (floorNum: number, patch: Partial<FloorWallOverride>) => void;
+  onResizeRoomWeight?: (floorNum: number, roomId: string, nextWeight: number) => void;
   onApplyRoomAction?: (action: RoomAction) => void;
   onToggleRemoveWall?: (wallId: string) => void;
   onUndo?: () => void;
@@ -42,12 +43,15 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   onSelectFloor,
   onEnterRoom,
   onUpdateFloorOverride,
+  onResizeRoomWeight,
   onApplyRoomAction,
   onToggleRemoveWall,
   onUndo,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoveredRoomId, setHoveredRoomId] = useState<string | null>(null);
+  const [selectedRoomId2D, setSelectedRoomId2D] = useState<string | null>(null);
+  const [showAllWarnings, setShowAllWarnings] = useState(false);
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [pendingAddTradeoff, setPendingAddTradeoff] = useState<{
     action: RoomAction;
@@ -61,10 +65,15 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   const [recentRoomActionNote, setRecentRoomActionNote] = useState<string | null>(null);
   const [auxFloorMode, setAuxFloorMode] = useState<'none' | 'basement' | 'mezzanine'>('none');
   const [draggingWall, setDraggingWall] = useState<{
-    side: 'frontDelta' | 'backDelta' | 'leftDelta' | 'rightDelta' | 'splitShift';
+    side: 'frontDelta' | 'backDelta' | 'leftDelta' | 'rightDelta' | 'splitShift' | 'innerRoom';
     startClientX: number;
     startClientY: number;
     startVal: number;
+    roomId?: string;
+    roomLabel?: string;
+    neighborLabel?: string;
+    axis?: 'x' | 'z';
+    roomSpanM?: number;
   } | null>(null);
   const removedWallSet = useMemo(() => new Set(config.interior?.removedWalls || []), [config.interior?.removedWalls]);
   const layouts = useMemo(() => computeBuildingLayout(config), [config]);
@@ -108,34 +117,197 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   const toY = (wz: number) => padTop + (wz + viewD / 2) * pxPerM;
   const toS = (m: number) => m * pxPerM;
 
-  // Handle direct 2D mouse dragging of Outer Walls & Interior Partition Wall!
+  // Handle direct 2D mouse dragging of Outer Walls & Interior Partition Walls (0.1m precision snap!)
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!draggingWall || !onUpdateFloorOverride || !svgRef.current) return;
+    if (!draggingWall || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
     const metersPerPxX = (svgW / pxPerM) / Math.max(1, rect.width);
     const metersPerPxY = (svgH / pxPerM) / Math.max(1, rect.height);
     const dxM = (e.clientX - draggingWall.startClientX) * metersPerPxX;
     const dzM = (e.clientY - draggingWall.startClientY) * metersPerPxY;
 
-    const snap = (v: number, min: number, max: number) =>
-      Math.max(min, Math.min(max, Math.round(v * 5) / 5));
+    // 0.1m architectural grid snap
+    const snap01 = (v: number, min: number, max: number) =>
+      Math.max(min, Math.min(max, Math.round(v * 10) / 10));
 
+    if (draggingWall.side === 'innerRoom' && draggingWall.roomId && onResizeRoomWeight) {
+      const deltaM = draggingWall.axis === 'x' ? dxM : dzM;
+      const snappedDelta = Math.round(deltaM * 10) / 10;
+      const baseSpan = Math.max(2.0, draggingWall.roomSpanM || 3.2);
+      const nextWt = Math.max(0.45, Math.min(2.4, Math.round((draggingWall.startVal + (snappedDelta / baseSpan) * 1.15) * 20) / 20));
+      onResizeRoomWeight(activeFloorNum, draggingWall.roomId, nextWt);
+      return;
+    }
+
+    if (!onUpdateFloorOverride) return;
     if (draggingWall.side === 'frontDelta') {
-      onUpdateFloorOverride(activeFloorNum, { frontDelta: snap(draggingWall.startVal + dzM, -3.5, 2.5) });
+      onUpdateFloorOverride(activeFloorNum, { frontDelta: snap01(draggingWall.startVal + dzM, -3.5, 2.5) });
     } else if (draggingWall.side === 'backDelta') {
-      onUpdateFloorOverride(activeFloorNum, { backDelta: snap(draggingWall.startVal - dzM, -3.0, 2.0) });
+      onUpdateFloorOverride(activeFloorNum, { backDelta: snap01(draggingWall.startVal - dzM, -3.0, 2.0) });
     } else if (draggingWall.side === 'leftDelta') {
-      onUpdateFloorOverride(activeFloorNum, { leftDelta: snap(draggingWall.startVal - dxM, -2.0, 2.0) });
+      onUpdateFloorOverride(activeFloorNum, { leftDelta: snap01(draggingWall.startVal - dxM, -2.0, 2.0) });
     } else if (draggingWall.side === 'rightDelta') {
-      onUpdateFloorOverride(activeFloorNum, { rightDelta: snap(draggingWall.startVal + dxM, -2.0, 2.0) });
+      onUpdateFloorOverride(activeFloorNum, { rightDelta: snap01(draggingWall.startVal + dxM, -2.0, 2.0) });
     } else if (draggingWall.side === 'splitShift') {
-      onUpdateFloorOverride(activeFloorNum, { splitShift: snap(draggingWall.startVal - dzM, -2.5, 2.5) });
+      onUpdateFloorOverride(activeFloorNum, { splitShift: snap01(draggingWall.startVal - dzM, -2.5, 2.5) });
     }
   };
 
   const handleSvgPointerUp = () => {
     setDraggingWall(null);
   };
+
+  // Compute LIVE traffic & proportion validation on the active floor (reactive to every 2D drag, door, wall, room!)
+  const liveTrafficCheck = useMemo(() => {
+    const issues: Array<{ severity: 'error' | 'warn'; roomId?: string; message: string }> = [];
+    const flaggedRoomIds = new Set<string>();
+    const manualDoors = (config.interior?.placedItems || []).filter(
+      (it) => it.floor === activeFloorNum && (it.kind === 'door-single' || it.kind === 'door-double')
+    );
+
+    // 1. Check corridor width >= 0.9m
+    if (floorLayout.corridor) {
+      const cw = Math.min(floorLayout.corridor.width, floorLayout.corridor.depth);
+      if (cw < 0.9) {
+        issues.push({
+          severity: 'error',
+          message: `Tầng ${activeFloorNum}: Hành lang chung rộng ${cw.toFixed(1)}m (< 0,9m chuẩn tối thiểu)`,
+        });
+      }
+    }
+    floorLayout.rooms.forEach((rm) => {
+      if (rm.type === 'hallway') {
+        const hw = Math.min(rm.width, rm.depth);
+        if (hw < 0.9) {
+          flaggedRoomIds.add(rm.id);
+          issues.push({
+            severity: 'error',
+            roomId: rm.id,
+            message: `Tầng ${activeFloorNum}: "${rm.label}" rộng ${hw.toFixed(1)}m (< 0,9m chuẩn tối thiểu)`,
+          });
+        }
+      }
+      // 2. Check WC minimum dimensions & enclosure
+      if (rm.type === 'bathroom') {
+        const shortE = Math.min(rm.width, rm.depth);
+        if (shortE < 1.0 || rm.areaM2 < 1.8) {
+          flaggedRoomIds.add(rm.id);
+          issues.push({
+            severity: 'error',
+            roomId: rm.id,
+            message: `Tầng ${activeFloorNum}: "${rm.label}" quá hẹp (${rm.width}×${rm.depth}m = ${rm.areaM2}m²; cần ≥ 1,0×1,8m)`,
+          });
+        }
+      }
+    });
+
+    // 3. Check graph connectivity (no door / isolated room / path crossing through a bedroom)
+    const graphErrors = floorLayout.graphValidation?.errors || [];
+    for (const msg of graphErrors) {
+      // Check if a manual door placed by user rescued an isolated room
+      const matchedRm = floorLayout.rooms.find((r) => msg.includes(`"${r.label}"`));
+      const rescuedByManualDoor =
+        matchedRm &&
+        manualDoors.some(
+          (md) =>
+            md.x >= matchedRm.cx - matchedRm.width / 2 - 0.35 &&
+            md.x <= matchedRm.cx + matchedRm.width / 2 + 0.35 &&
+            md.z >= matchedRm.cz - matchedRm.depth / 2 - 0.35 &&
+            md.z <= matchedRm.cz + matchedRm.depth / 2 + 0.35
+        );
+      if (rescuedByManualDoor) continue;
+      if (matchedRm) flaggedRoomIds.add(matchedRm.id);
+      issues.push({ severity: 'error', roomId: matchedRm?.id, message: msg });
+    }
+
+    // 4. Include cross-floor layoutEngine warnings for this floor
+    for (const w of layoutValidation.warnings) {
+      if (w.floor != null && w.floor !== activeFloorNum) continue;
+      if (issues.some((i) => i.message === w.message)) continue;
+      issues.push({ severity: 'warn', message: w.message });
+    }
+
+    return { issues, flaggedRoomIds };
+  }, [floorLayout, activeFloorNum, config.interior?.placedItems, layoutValidation.warnings]);
+
+  // Detect shared interior walls between adjacent rooms on this floor for direct 2D dragging!
+  const sharedInnerWalls = useMemo(() => {
+    const segs: Array<{
+      id: string;
+      axis: 'x' | 'z';
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      roomA: RoomRect;
+      roomB: RoomRect;
+      isPrimarySplit: boolean;
+    }> = [];
+    const rms = floorLayout.rooms.filter((r) => r.type !== 'skylight');
+    for (let i = 0; i < rms.length; i++) {
+      for (let j = i + 1; j < rms.length; j++) {
+        const a = rms[i];
+        const b = rms[j];
+        const aMinX = a.cx - a.width / 2;
+        const aMaxX = a.cx + a.width / 2;
+        const aMinZ = a.cz - a.depth / 2;
+        const aMaxZ = a.cz + a.depth / 2;
+        const bMinX = b.cx - b.width / 2;
+        const bMaxX = b.cx + b.width / 2;
+        const bMinZ = b.cz - b.depth / 2;
+        const bMaxZ = b.cz + b.depth / 2;
+
+        // Horizontal shared wall (constant Z, spans along X)
+        if (Math.abs(aMaxZ - bMinZ) < 0.28 || Math.abs(bMaxZ - aMinZ) < 0.28) {
+          const ov1 = Math.max(aMinX, bMinX);
+          const ov2 = Math.min(aMaxX, bMaxX);
+          if (ov2 - ov1 >= 0.9) {
+            const z = Math.abs(aMaxZ - bMinZ) < 0.28 ? aMaxZ : aMinZ;
+            const topRoom = a.cz < b.cz ? a : b;
+            const botRoom = a.cz < b.cz ? b : a;
+            segs.push({
+              id: `inner-h-${topRoom.id}-${botRoom.id}`,
+              axis: 'z',
+              x1: ov1,
+              y1: z,
+              x2: ov2,
+              y2: z,
+              roomA: topRoom,
+              roomB: botRoom,
+              isPrimarySplit: ov2 - ov1 >= floorLayout.bounds.width * 0.65,
+            });
+          }
+        }
+        // Vertical shared wall (constant X, spans along Z)
+        if (Math.abs(aMaxX - bMinX) < 0.28 || Math.abs(bMaxX - aMinX) < 0.28) {
+          const ov1 = Math.max(aMinZ, bMinZ);
+          const ov2 = Math.min(aMaxZ, bMaxZ);
+          if (ov2 - ov1 >= 0.9) {
+            const x = Math.abs(aMaxX - bMinX) < 0.28 ? aMaxX : aMinX;
+            const leftRoom = a.cx < b.cx ? a : b;
+            const rightRoom = a.cx < b.cx ? b : a;
+            segs.push({
+              id: `inner-v-${leftRoom.id}-${rightRoom.id}`,
+              axis: 'x',
+              x1: x,
+              y1: ov1,
+              x2: x,
+              y2: ov2,
+              roomA: leftRoom,
+              roomB: rightRoom,
+              isPrimarySplit: false,
+            });
+          }
+        }
+      }
+    }
+    return segs;
+  }, [floorLayout]);
+
+  const selectedRoomObj2D = useMemo(
+    () => floorLayout.rooms.find((r) => r.id === selectedRoomId2D) || null,
+    [floorLayout.rooms, selectedRoomId2D]
+  );
 
   // Staircase coordinates
   const innerW = Math.max(3.1, W - wallT * 2);
@@ -770,13 +942,19 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
             const rw = toS(room.width);
             const rd = toS(room.depth);
             const isHovered = hoveredRoomId === room.id;
+            const isSelected2D = selectedRoomId2D === room.id;
+            const hasTrafficIssue = liveTrafficCheck.flaggedRoomIds.has(room.id);
 
             return (
               <g
                 key={room.id}
                 onMouseEnter={() => setHoveredRoomId(room.id)}
                 onMouseLeave={() => setHoveredRoomId(null)}
-                onClick={() => onEnterRoom?.(room.id)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  // Select room on 2D (do NOT jump straight to 3D!) so user can inspect/drag walls comfortably
+                  setSelectedRoomId2D((prev) => (prev === room.id ? null : room.id));
+                }}
                 className="cursor-pointer"
               >
                 <rect
@@ -784,9 +962,10 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                   y={ry}
                   width={rw}
                   height={rd}
-                  fill={isHovered ? '#FEF3C7' : ROOM_FILLS[room.type]}
-                  stroke="#57534E"
-                  strokeWidth={1.6}
+                  fill={hasTrafficIssue ? '#FEF2F2' : isSelected2D ? '#FEF3C7' : isHovered ? '#FFFBEB' : ROOM_FILLS[room.type]}
+                  stroke={hasTrafficIssue ? '#DC2626' : isSelected2D ? '#D97706' : '#57534E'}
+                  strokeWidth={hasTrafficIssue || isSelected2D ? 2.4 : 1.6}
+                  strokeDasharray={hasTrafficIssue ? '6 3' : undefined}
                   className="transition-colors"
                 />
 
@@ -1055,6 +1234,71 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
               </g>
             );
           })}
+
+          {/* Interactive Draggable Inner Partition Walls directly on 2D (0.1m snap + live dimensions!) */}
+          {(onUpdateFloorOverride || onResizeRoomWeight) &&
+            sharedInnerWalls.map((seg) => {
+              const isHorizontal = seg.axis === 'z';
+              const isActiveDrag =
+                (draggingWall?.side === 'splitShift' && seg.isPrimarySplit) ||
+                (draggingWall?.side === 'innerRoom' && draggingWall.roomId === seg.roomA.id);
+              const mx = (toX(seg.x1) + toX(seg.x2)) / 2;
+              const my = (toY(seg.y1) + toY(seg.y2)) / 2;
+              return (
+                <g key={seg.id}>
+                  <line
+                    x1={toX(seg.x1)}
+                    y1={toY(seg.y1)}
+                    x2={toX(seg.x2)}
+                    y2={toY(seg.y2)}
+                    stroke={isActiveDrag ? '#D97706' : 'transparent'}
+                    strokeWidth={14}
+                    className={`${isHorizontal ? 'cursor-ns-resize' : 'cursor-ew-resize'} hover:stroke-amber-500/45`}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      (e.target as Element).setPointerCapture?.(e.pointerId);
+                      if (seg.isPrimarySplit && onUpdateFloorOverride) {
+                        setDraggingWall({
+                          side: 'splitShift',
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          startVal: activeOv.splitShift ?? 0,
+                          roomLabel: seg.roomA.label,
+                          neighborLabel: seg.roomB.label,
+                        });
+                      } else if (onResizeRoomWeight) {
+                        const specs = getFloorRoomSpecs(config, activeFloorNum);
+                        const curSpec = specs.find((s) => s.id === seg.roomA.id);
+                        setDraggingWall({
+                          side: 'innerRoom',
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          startVal: curSpec?.weight ?? 1.0,
+                          roomId: seg.roomA.id,
+                          roomLabel: seg.roomA.label,
+                          neighborLabel: seg.roomB.label,
+                          axis: seg.axis,
+                          roomSpanM: seg.axis === 'x' ? seg.roomA.width : seg.roomA.depth,
+                        });
+                      }
+                    }}
+                  />
+                  {/* Subtle golden grip pill on the wall midpoint so user sees it is draggable */}
+                  <rect
+                    x={mx - (isHorizontal ? 14 : 4)}
+                    y={my - (isHorizontal ? 4 : 14)}
+                    width={isHorizontal ? 28 : 8}
+                    height={isHorizontal ? 8 : 28}
+                    rx={4}
+                    fill={isActiveDrag ? '#D97706' : '#F59E0B'}
+                    fillOpacity={isActiveDrag ? 1 : 0.72}
+                    stroke="#FFFFFF"
+                    strokeWidth={1.2}
+                    pointerEvents="none"
+                  />
+                </g>
+              );
+            })}
 
           {/* Interactive Draggable Outer Walls (Front, Back, Left, Right) */}
           {onUpdateFloorOverride && (
@@ -1456,19 +1700,96 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
         </div>
       )}
 
-      {/* Non-blocking Hybrid Architectural Validator Footer */}
-      {layoutValidation.warnings.length > 0 ? (
-        <div className="px-3 py-2 bg-amber-50 border-t border-amber-200 text-xs text-amber-800 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="font-semibold">⚠️ Gợi ý kiến trúc:</span>
-          <span>{layoutValidation.warnings[0].message}</span>
-          {layoutValidation.warnings.length > 1 && (
-            <span className="text-amber-600">(+{layoutValidation.warnings.length - 1} lưu ý khác)</span>
+      {/* Live Dragging Dimension HUD (appears while dragging any outer or inner wall in 2D!) */}
+      {draggingWall && (
+        <div className="px-4 py-2 bg-amber-600 text-white text-xs font-bold flex flex-wrap items-center justify-between gap-2 shadow-sm">
+          <span>
+            📏 Đang kéo vách (bắt điểm 0,1m):{' '}
+            {draggingWall.roomLabel && draggingWall.neighborLabel
+              ? `${draggingWall.roomLabel} ↔ ${draggingWall.neighborLabel}`
+              : draggingWall.side === 'splitShift'
+              ? 'Vách chia phòng trước/sau'
+              : 'Tường bao tầng'}
+          </span>
+          <span className="font-mono text-[11px] bg-amber-800/70 px-2 py-0.5 rounded-md">
+            {floorLayout.rooms
+              .filter((r) => r.type !== 'skylight')
+              .slice(0, 3)
+              .map((r) => `${r.label.replace(' (Master)', '')}: ${r.width}×${r.depth}m (${r.areaM2}m²)`)
+              .join('  •  ')}
+          </span>
+        </div>
+      )}
+
+      {/* Selected Room 2D Info Bar (clicking a room selects it WITHOUT jumping straight to 3D!) */}
+      {selectedRoomObj2D && (
+        <div className="px-4 py-2 bg-stone-900 text-white text-xs flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-bold text-amber-300">{selectedRoomObj2D.label}</span>
+            <span className="text-stone-300 font-mono text-[11px]">
+              {selectedRoomObj2D.width}m × {selectedRoomObj2D.depth}m • {selectedRoomObj2D.areaM2} m²
+            </span>
+            {liveTrafficCheck.flaggedRoomIds.has(selectedRoomObj2D.id) ? (
+              <span className="px-2 py-0.5 rounded-full bg-red-500/25 border border-red-400/50 text-red-200 text-[10px] font-semibold">
+                ⚠️ Cần kiểm tra giao thông
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-semibold">
+                ✓ Đạt chuẩn
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {onEnterRoom && (
+              <button
+                type="button"
+                onClick={() => onEnterRoom(selectedRoomObj2D.id)}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[11px] cursor-pointer"
+              >
+                🚶 Tham quan 3D phòng này
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedRoomId2D(null)}
+              className="px-1.5 py-1 rounded-lg hover:bg-white/15 text-stone-300 font-bold cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Non-blocking LIVE Traffic & Architecture Validator Footer */}
+      {liveTrafficCheck.issues.length > 0 ? (
+        <div className="px-3.5 py-2 bg-red-50/90 border-t border-red-200 text-xs text-red-900 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-bold shrink-0">⚠️ Validator live ({liveTrafficCheck.issues.length}):</span>
+              <span className="truncate">{liveTrafficCheck.issues[0].message}</span>
+            </div>
+            {liveTrafficCheck.issues.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setShowAllWarnings((v) => !v)}
+                className="text-[11px] font-bold text-red-700 hover:text-red-950 underline cursor-pointer shrink-0"
+              >
+                {showAllWarnings ? 'Thu gọn' : `Xem tất cả (${liveTrafficCheck.issues.length})`}
+              </button>
+            )}
+          </div>
+          {showAllWarnings && liveTrafficCheck.issues.length > 1 && (
+            <ul className="pl-4 list-disc space-y-0.5 text-[11px] text-red-800 pt-1 border-t border-red-200/70">
+              {liveTrafficCheck.issues.slice(1).map((iss, idx) => (
+                <li key={idx}>{iss.message}</li>
+              ))}
+            </ul>
           )}
         </div>
       ) : (
         <div className="px-3 py-1.5 bg-emerald-50/70 border-t border-emerald-100 text-[11px] text-emerald-700 flex items-center justify-between">
-          <span>✓ Mặt bằng đạt chuẩn giao thông, cửa mở & thông gió (Layout Engine v2)</span>
-          <span className="text-emerald-600/80 hidden sm:inline">Kéo trực tiếp tường ngoài / vách ngăn để tùy chỉnh</span>
+          <span>✓ Validator live: Đạt chuẩn hành lang (≥ 0,9m), WC kín, cửa mở & giao thông độc lập</span>
+          <span className="text-emerald-600/80 hidden sm:inline">Kéo trực tiếp thanh vàng trên vách để chỉnh (0,1m)</span>
         </div>
       )}
       {/* Trade-off Confirmation Dialog before adding a room that drops balcony or shrinks existing rooms */}
