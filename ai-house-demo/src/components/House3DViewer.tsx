@@ -337,6 +337,7 @@ import {
 } from '../types/house';
 import { createFloorTileTexture, createTVScreenTexture, createWallpaperTexture } from '../utils/interiorTextures';
 import { computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
+import { computeAuxiliaryFloorLayouts } from '../utils/layoutEngine';
 import { validateRoofTumBlocks } from '../utils/roofTumBlocks';
 import {
   fetchPublicCatalogAssets,
@@ -849,6 +850,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const buildingLayouts = useMemo(() => computeBuildingLayout(config), [config]);
     const buildingLayoutsRef = useRef(buildingLayouts);
     buildingLayoutsRef.current = buildingLayouts;
+    const mezzanineLayout = useMemo(
+      () => (config.hasMezzanine ? computeAuxiliaryFloorLayouts(config).mezzanine : undefined),
+      [config]
+    );
+    const mezzanineLayoutRef = useRef(mezzanineLayout);
+    mezzanineLayoutRef.current = mezzanineLayout;
 
     // Snap any door position (x, z) onto the nearest REAL exterior or interior partition wall on that floor and align rotY flush!
     // When avoidMainDoor is true (1-click Catalog add), pick a FREE real wall segment (no open-plan air edges, no overlap with main door/other doors/items)!
@@ -1007,8 +1014,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         controls.target.set(0, (cfg.floors * fH) * 0.36, 0);
         controls.update();
       } else if (mode === 'cutaway') {
-        const targetFloor = Math.min(cfg.floors, Math.max(1, floorIdx));
-        const yFocus = 0.4 + (targetFloor - 1) * fH + 1.0;
+        const isMezCut = floorIdx === 1.5 && Boolean(cfg.hasMezzanine);
+        const targetFloor = isMezCut ? 1.5 : Math.min(cfg.floors, Math.max(1, floorIdx));
+        const yFocus = isMezCut ? 0.4 + fH * 0.64 + 0.8 : 0.4 + (targetFloor - 1) * fH + 1.0;
         const maxPlan = Math.max(W, houseD);
         camera.up.set(0, 1, 0);
         controls.enablePan = true;
@@ -1037,15 +1045,22 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         // Allow free-roaming across the ENTIRE active floor's inner footprint so the user can walk
         // out through open doors into the corridor and other rooms, while solid interior walls (with
         // doorway cutouts), stairwell & furniture obstacles prevent clipping!
-        const fl = buildingLayoutsRef.current[Math.max(0, roomObj.floor - 1)];
+        const isMezRoom = roomObj.floor === 1.5;
+        const fl = buildingLayoutsRef.current[isMezRoom ? 0 : Math.max(0, roomObj.floor - 1)];
         const flB = fl?.bounds;
         const floorPad = 0.34;
+        const mezDeckMaxZ =
+          isMezRoom && flB
+            ? flB.minZ + 0.18 + flB.depth * 0.52 - 0.22
+            : flB
+            ? flB.maxZ - floorPad
+            : roomObj.cz + roomObj.depth / 2 - floorPad;
         walkBoundsRef.current = flB
           ? {
               minX: flB.minX + floorPad,
               maxX: flB.maxX - floorPad,
               minZ: flB.minZ + floorPad,
-              maxZ: flB.maxZ - floorPad,
+              maxZ: isMezRoom ? Math.max(flB.minZ + 1.5, mezDeckMaxZ) : flB.maxZ - floorPad,
             }
           : {
               minX: roomObj.cx - roomObj.width / 2 + floorPad,
@@ -1056,7 +1071,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
         // Collect solid obstacle AABBs on this floor (stairwell + placed furniture including TV/plants) with safe stop margin so camera NEVER near-clips into objects!
         const obs: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
-        if (fl?.stairwell) {
+        if (fl?.stairwell && !isMezRoom) {
           const sw = fl.stairwell;
           obs.push({
             minX: sw.cx - sw.width / 2 - 0.2,
@@ -1080,7 +1095,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         walkObstaclesRef.current = obs;
         activeInsideFloorRef.current = roomObj.floor;
 
-        const eyeY = 0.4 + (roomObj.floor - 1) * fH + 1.55;
+        const eyeY = isMezRoom ? 0.4 + fH * 0.64 + 0.07 + 1.55 : 0.4 + (roomObj.floor - 1) * fH + 1.55;
         insideEyeYRef.current = eyeY;
         const padX = Math.min(0.45, Math.max(0.22, roomObj.width * 0.15));
         const padZ = Math.min(0.45, Math.max(0.22, roomObj.depth * 0.15));
@@ -2031,7 +2046,11 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       }
 
       const visibleFloors =
-        cameraViewMode === 'cutaway' ? Math.min(floors, Math.max(1, cutawayFloor)) : floors;
+        cameraViewMode === 'cutaway'
+          ? cutawayFloor === 1.5 && config.hasMezzanine
+            ? 1
+            : Math.min(floors, Math.max(1, Math.floor(cutawayFloor)))
+          : floors;
 
       // Materials
       const makePaintMat = (hex: string, roughness = 0.78, metalness = 0.05) =>
@@ -2538,20 +2557,70 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           addBox(houseGroup, fW + 0.06, 0.06, fD + 0.06, fCx, yBase - 0.05, fCz, warmWoodSoffitMat);
         }
 
-        // Mezzanine Gallery Floor (Tầng lửng thông tầng nhìn xuống phòng khách — clickable to toggle off in 1 click!)
+        // Interactive Mezzanine Gallery Floor (Tầng lửng thông tầng — supports custom rooms, partition walls, labels & placing 3D furniture!)
         if (f === 0 && config.hasMezzanine && cameraViewMode !== 'exterior') {
-          const mezD = fD * 0.44;
+          const mezRoomsAll = (mezzanineLayout?.rooms || []).filter(
+            (r) => r.type !== 'skylight' && !/thông tầng/i.test(r.label)
+          );
+          const maxMezRoomZ = mezRoomsAll.reduce((mx, r) => Math.max(mx, r.cz + r.depth / 2), fBackZ + wallT + fD * 0.46);
+          const mezD = Math.max(2.2, Math.min(fD * 0.62, maxMezRoomZ - (fBackZ + wallT)));
           const mezCz = fBackZ + wallT + mezD / 2;
           const mezY = yBase + fH * 0.64;
-          addBox(houseGroup, fW - wallT * 2.1, 0.14, mezD, fCx, mezY, mezCz, woodFloorMat, undefined, 'roof');
+          const mezSlab = addBox(houseGroup, fW - wallT * 2.1, 0.14, mezD, fCx, mezY, mezCz, woodFloorMat);
+          mezSlab.userData.walkableFloor = true;
+          mezSlab.userData.floorNumber = 1.5;
+
           // Glass safety railing overlooking the double-height living room
           const mezRailGlass = new THREE.MeshStandardMaterial({ color: '#A7CCE0', transparent: true, opacity: 0.42, roughness: 0.1 });
-          addBox(houseGroup, fW - wallT * 2.2, 0.85, 0.04, fCx, mezY + 0.48, mezCz + mezD / 2 - 0.04, mezRailGlass, undefined, 'roof');
-          addBox(houseGroup, fW - wallT * 2.2, 0.05, 0.07, fCx, mezY + 0.92, mezCz + mezD / 2 - 0.04, woodMat, undefined, 'roof');
-          if (cameraViewMode === 'cutaway' && isCutawayTop) {
-            const mezLabel = createRoomLabelSprite('Tầng lửng (Bấm để tắt)', `Sàn lửng ${(fW * mezD).toFixed(0)} m²`, 0.56);
+          addBox(houseGroup, fW - wallT * 2.2, 0.85, 0.04, fCx, mezY + 0.48, mezCz + mezD / 2 - 0.04, mezRailGlass);
+          addBox(houseGroup, fW - wallT * 2.2, 0.05, 0.07, fCx, mezY + 0.92, mezCz + mezD / 2 - 0.04, woodMat);
+
+          // Render actual 3D partition walls & room labels for every Mezzanine room (synced with 2D!)
+          const mezWallH = cameraViewMode === 'cutaway' && cutawayFloor === 1.5 ? 1.55 : Math.min(2.1, fH * 0.36 + 0.95);
+          const isMezCutawayActive = cameraViewMode === 'cutaway' && cutawayFloor === 1.5;
+          const isMezInsideActive = cameraViewMode === 'inside' && activeRoomObj?.floor === 1.5;
+          const mezMinX = fLeftX + wallT;
+          const mezMaxX = fRightX - wallT;
+          const mezMinZ = fBackZ + wallT;
+          const mezMaxZ = fBackZ + wallT + mezD;
+
+          mezRoomsAll.forEach((mr) => {
+            const mrLeft = mr.cx - mr.width / 2;
+            const mrRight = mr.cx + mr.width / 2;
+            const mrBack = mr.cz - mr.depth / 2;
+            const mrFront = mr.cz + mr.depth / 2;
+            // Draw interior divider walls strictly between adjacent mezzanine rooms (leave front railing open!)
+            if (mrRight < mezMaxX - 0.35) {
+              const wallD = Math.max(0.4, mr.depth - 0.85);
+              addBox(houseGroup, 0.09, mezWallH, wallD, mrRight, mezY + 0.07 + mezWallH / 2, mrBack + wallD / 2, interiorWallMat, undefined, 'interiorWall');
+            }
+            if (mrFront < mezMaxZ - 0.35 && mrBack > mezMinZ + 0.35) {
+              const wallW = Math.max(0.4, mr.width - 0.85);
+              addBox(houseGroup, wallW, mezWallH, 0.09, mrLeft + wallW / 2, mezY + 0.07 + mezWallH / 2, mrFront, interiorWallMat, undefined, 'interiorWall');
+            }
+            if (isMezCutawayActive) {
+              const dimStr = `${mr.width}m × ${mr.depth}m • ${mr.areaM2} m²`;
+              const mLbl = createRoomLabelSprite(mr.label, dimStr, 0.72);
+              mLbl.position.set(mr.cx, mezY + mezWallH + 0.45, mr.cz);
+              mLbl.userData.enterRoomId = mr.id;
+              houseGroup.add(mLbl);
+            }
+            if (isMezCutawayActive || isMezInsideActive) {
+              const mRing = new THREE.Mesh(
+                new THREE.RingGeometry(0.22, 0.34, 28),
+                new THREE.MeshBasicMaterial({ color: '#F59E0B', side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+              );
+              mRing.rotation.x = -Math.PI / 2;
+              mRing.position.set(mr.cx, mezY + 0.09, mr.cz);
+              mRing.userData.enterRoomId = mr.id;
+              mRing.userData.walkableFloor = true;
+              houseGroup.add(mRing);
+              pulseMeshesRef.current.push(mRing);
+            }
+          });
+          if (cameraViewMode === 'cutaway' && cutawayFloor === 1 && mezRoomsAll.length === 0) {
+            const mezLabel = createRoomLabelSprite('Tầng lửng (Bấm tab Tầng lửng để chỉnh)', `Sàn lửng ${(fW * mezD).toFixed(0)} m²`, 0.56);
             mezLabel.position.set(fCx, mezY + 1.35, mezCz);
-            mezLabel.userData.interiorObject = 'roof';
             houseGroup.add(mezLabel);
           }
         }
@@ -3493,7 +3562,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const sideWinH = Math.min(wallDisplayH - 0.7, 1.55 * winScale);
         const winCenterY = yBase + Math.min(wallDisplayH * 0.54, 1.75);
 
-        if (sideWinCount > 0 && maxSideWinD > 0.55 && sideWinH > 0.5) {
+        if (!isFullyOpenRooftop && sideWinCount > 0 && maxSideWinD > 0.55 && sideWinH > 0.5) {
           const leftRooms = floorRoomsForWin
             .filter((r) => Math.abs((r.cx - r.width / 2) - (fLeftX + wallT)) < 0.45 && r.depth >= 1.4)
             .sort((a, b) => b.cz - a.cz);
@@ -3563,7 +3632,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
 
         // Back wall windows (-Z outward, centered strictly inside each rear room!)
-        if (sideWinH > 0.5) {
+        if (!isFullyOpenRooftop && sideWinH > 0.5) {
           const backRooms = floorRoomsForWin
             .filter((r) => Math.abs((r.cz - r.depth / 2) - (fBackZ + wallT)) < 0.45 && r.width >= 1.2)
             .sort((a, b) => a.cx - b.cx);
@@ -4777,7 +4846,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             drawSolid(effCx, effCz, effLen);
           }
         };
-        if (floorLayout) {
+        if (floorLayout && !isFullyOpenRooftop) {
           const placedCutawayLabels: Array<{ x: number; y: number; z: number }> = [];
           floorLayout.rooms.forEach((room) => {
             const rw = Math.max(1.2, room.width);
@@ -6099,8 +6168,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               }
             }
 
-            // 3D Floating Dimension Label: show ONLY in Cutaway, auto-scaled for narrow rooms & de-overlapped (e.g. WC1 vs Giếng kỹ thuật!)
-            const showLabel = cameraViewMode === 'cutaway' && isCutawayTop;
+            // 3D Floating Dimension Label: show ONLY in Cutaway (suppress Floor 1 labels when viewing Tầng lửng cutaway = 1.5!)
+            const showLabel = cameraViewMode === 'cutaway' && isCutawayTop && !(f === 0 && cutawayFloor === 1.5);
 
             if (showLabel) {
               const isTinySpace = room.type === 'skylight' || room.areaM2 < 2.2 || Math.min(room.width, room.depth) < 1.1;
@@ -6162,19 +6231,27 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           });
         }
 
-        // ================= USER-PLACED CATALOG ITEMS (Only render inside/cutaway, always clamped cleanly inside floor bounds!) =================
+        // ================= USER-PLACED CATALOG ITEMS (Only render inside/cutaway; f === 0 also renders Tầng lửng floor = 1.5 items on the mezzanine deck!) =================
         const floorCatalogItems =
           cameraViewMode === 'exterior'
             ? []
-            : (interiorCfg.placedItems || []).filter((it) => it.floor === f + 1);
+            : (interiorCfg.placedItems || []).filter(
+                (it) => it.floor === f + 1 || (f === 0 && config.hasMezzanine && it.floor === 1.5)
+              );
         floorCatalogItems.forEach((item) => {
+          const isMezItem = item.floor === 1.5;
+          const mezDeckTopY = yBase + fH * 0.64 + 0.07;
+          const mezDeckMaxZ = fBackZ + wallT + fD * 0.54 - 0.15;
           const catGroup = new THREE.Group();
           const safeX = Math.max(fLeftX + wallT + 0.15, Math.min(fRightX - wallT - 0.15, item.x));
-          const safeZ = Math.max(fBackZ + wallT + 0.15, Math.min(fFrontZ - wallT - 0.15, item.z));
-          catGroup.position.set(safeX, yBase, safeZ);
+          const safeZ = Math.max(
+            fBackZ + wallT + 0.15,
+            Math.min(isMezItem ? mezDeckMaxZ : fFrontZ - wallT - 0.15, item.z)
+          );
+          catGroup.position.set(safeX, isMezItem ? mezDeckTopY - 0.1 : yBase, safeZ);
           catGroup.rotation.y = item.rotY || 0;
           catGroup.userData.draggableCatalogId = item.id;
-          catGroup.userData.floorY = yBase + 0.1;
+          catGroup.userData.floorY = isMezItem ? mezDeckTopY : yBase + 0.1;
 
           const itemColorMat = new THREE.MeshStandardMaterial({
             color: item.color || '#6E7B85',
@@ -8082,13 +8159,33 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
       const accessTier = getAssetAccessTier(dbMeta);
       if (!checkAssetAccess(accessTier, dbMeta?.name || meta.label)) return;
-      const targetFloor = cameraViewMode === 'inside' ? activeRoomObj?.floor || 1 : Math.min(config.floors, Math.max(1, cutawayFloor));
+      const isMezTarget =
+        Boolean(config.hasMezzanine) &&
+        ((cameraViewMode === 'inside' && activeRoomObj?.floor === 1.5) ||
+          (cameraViewMode === 'cutaway' && cutawayFloor === 1.5));
+      const targetFloor = isMezTarget
+        ? 1.5
+        : cameraViewMode === 'inside'
+        ? activeRoomObj?.floor || 1
+        : Math.min(config.floors, Math.max(1, cutawayFloor));
       const fH = config.floorHeight || 3.4;
-      const floorY = 0.4 + (targetFloor - 1) * fH + 0.1;
-      const flBounds = buildingLayouts[targetFloor - 1]?.bounds;
+      const floorY = isMezTarget ? 0.4 + fH * 0.64 + 0.07 : 0.4 + (targetFloor - 1) * fH + 0.1;
+      const flBounds = buildingLayouts[isMezTarget ? 0 : Math.max(0, Math.floor(targetFloor) - 1)]?.bounds;
 
-      let posX = activeRoomObj?.floor === targetFloor ? activeRoomObj.cx : flBounds ? (flBounds.minX + flBounds.maxX) / 2 : 0;
-      let posZ = activeRoomObj?.floor === targetFloor ? activeRoomObj.cz : flBounds ? (flBounds.minZ + flBounds.maxZ) / 2 : 0;
+      let posX =
+        activeRoomObj?.floor === targetFloor
+          ? activeRoomObj.cx
+          : flBounds
+          ? (flBounds.minX + flBounds.maxX) / 2
+          : 0;
+      let posZ =
+        activeRoomObj?.floor === targetFloor
+          ? activeRoomObj.cz
+          : flBounds
+          ? isMezTarget
+            ? flBounds.minZ + 0.18 + flBounds.depth * 0.25
+            : (flBounds.minZ + flBounds.maxZ) / 2
+          : 0;
       let rotY = 0;
 
       if (clientX != null && clientY != null && rendererRef.current && cameraRef.current) {
@@ -8307,7 +8404,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             <div className={`absolute top-3 left-3 ${readOnly ? 'right-3' : 'right-48'} z-20 flex flex-wrap items-start justify-between gap-2 pointer-events-none`}>
               <div className="bg-stone-900/85 backdrop-blur-sm text-white px-3.5 py-2 rounded-xl text-xs shadow-md border border-amber-400/40">
                 <div className="font-bold text-amber-300">
-                  Tầng {activeRoomObj.floor} • {activeRoomObj.label}: {activeRoomObj.width}m × {activeRoomObj.depth}m ({activeRoomObj.areaM2} m²)
+                  {activeRoomObj.floor === 1.5 ? 'Tầng lửng' : `Tầng ${activeRoomObj.floor}`} • {activeRoomObj.label}: {activeRoomObj.width}m × {activeRoomObj.depth}m ({activeRoomObj.areaM2} m²)
                 </div>
                 <div className="text-[10px] text-stone-300 mt-0.5">
                   {readOnly
@@ -11314,7 +11411,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 max-w-[62%]">
             <div className="pointer-events-none bg-stone-900/85 backdrop-blur-sm text-white px-3 py-1.5 rounded-xl text-[11px] font-medium shadow-sm">
               <div className="truncate">
-                Mặt cắt Tầng {cutawayFloor} • {config.landWidth}×{config.landDepth}m ({config.floors} tầng)
+                Mặt cắt {cutawayFloor === 1.5 ? 'Tầng lửng' : `Tầng ${cutawayFloor}`} • {config.landWidth}×{config.landDepth}m ({config.floors} tầng)
               </div>
               <div className="text-[10px] text-amber-300 truncate">
                 {readOnly

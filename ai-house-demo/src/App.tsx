@@ -96,7 +96,7 @@ import {
   getFloorRoomSpecs,
   validateArchitecturalJson,
 } from './utils/roomLayout';
-import { houseConfigToProgram, routeProgram } from './utils/layoutEngine';
+import { computeAuxiliaryFloorLayouts, houseConfigToProgram, routeProgram } from './utils/layoutEngine';
 import {
   createCompactThumbnail,
   deleteSavedDesign,
@@ -854,7 +854,18 @@ export default function App() {
   }, []);
 
   const buildingLayouts = useMemo(() => computeBuildingLayout(config), [config]);
-  const allRooms = useMemo(() => buildingLayouts.flatMap((fl) => fl.rooms), [buildingLayouts]);
+  const allRooms = useMemo(() => {
+    const base = buildingLayouts.flatMap((fl) => fl.rooms);
+    if (!config.hasMezzanine) return base;
+    const auxMez = computeAuxiliaryFloorLayouts(config).mezzanine;
+    const mezRooms = (auxMez?.rooms || []).filter(
+      (r) => r.type !== 'skylight' && !/thông tầng/i.test(r.label)
+    );
+    if (mezRooms.length === 0) return base;
+    const f1Rooms = base.filter((r) => r.floor === 1);
+    const upperRooms = base.filter((r) => r.floor > 1);
+    return [...f1Rooms, ...mezRooms, ...upperRooms];
+  }, [buildingLayouts, config]);
   const liveRoomCounts = useMemo(() => {
     const bedrooms = allRooms.filter((r) => r.type === 'bedroom').length;
     const bathrooms = allRooms.filter((r) => r.type === 'bathroom').length;
@@ -2528,19 +2539,32 @@ export default function App() {
                   {cameraViewMode === 'cutaway' && (
                     <div className="flex flex-wrap items-center gap-1">
                       {Array.from({ length: config.floors }, (_, i) => i + 1).map((fl) => (
-                        <button
-                          key={fl}
-                          onClick={() => setCutawayFloor(fl)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
-                            cutawayFloor === fl
-                              ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                              : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
-                          }`}
-                        >
-                          {config.roofType === 'tum-terrace' && config.floors >= 2 && fl === config.floors
-                            ? `Tầng ${fl} (Tum & Sân thượng)`
-                            : `Tầng ${fl}`}
-                        </button>
+                        <React.Fragment key={fl}>
+                          <button
+                            onClick={() => setCutawayFloor(fl)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                              cutawayFloor === fl
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                            }`}
+                          >
+                            {config.roofType === 'tum-terrace' && config.floors >= 2 && fl === config.floors
+                              ? `Tầng ${fl} (Tum & Sân thượng)`
+                              : `Tầng ${fl}`}
+                          </button>
+                          {fl === 1 && config.hasMezzanine && (
+                            <button
+                              onClick={() => setCutawayFloor(1.5)}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                                cutawayFloor === 1.5
+                                  ? 'bg-sky-600 text-white border border-sky-700 shadow-2xs'
+                                  : 'bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100'
+                              }`}
+                            >
+                              Tầng lửng
+                            </button>
+                          )}
+                        </React.Fragment>
                       ))}
                     </div>
                   )}
@@ -2567,12 +2591,15 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        if (config.hasMezzanine && cutawayFloor === 1.5) {
+                          setCutawayFloor(1);
+                        }
                         setConfig((prev) => ({
                           ...prev,
                           hasMezzanine: !prev.hasMezzanine,
-                        }))
-                      }
+                        }));
+                      }}
                       className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
                         config.hasMezzanine
                           ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
@@ -2612,7 +2639,7 @@ export default function App() {
                               : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
                           }`}
                         >
-                          T{rm.floor} • {rm.label} ({rm.areaM2}m²)
+                          {rm.floor === 1.5 ? 'TL' : `T${rm.floor}`} • {rm.label} ({rm.areaM2}m²)
                         </button>
                       ))}
                     </div>

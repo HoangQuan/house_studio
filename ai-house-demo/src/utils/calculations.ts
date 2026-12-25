@@ -1,10 +1,13 @@
 import { FloorSummary, HouseConfig, PaintEstimate } from '../types/house';
 import { PublicPricingMaterial } from '../services/backendApi';
 import { computeBuildingLayout } from './roomLayout';
+import { computeAuxiliaryFloorLayouts } from './layoutEngine';
 
 export function generateFloorSummaries(config: HouseConfig): FloorSummary[] {
   const layouts = computeBuildingLayout(config);
-  return layouts.map((fl) => {
+  const auxMez = config.hasMezzanine ? computeAuxiliaryFloorLayouts(config).mezzanine : undefined;
+  const out: FloorSummary[] = [];
+  layouts.forEach((fl) => {
     const items: string[] = [];
     if (fl.corridor) {
       const corrW = Math.min(fl.corridor.width, fl.corridor.depth);
@@ -16,12 +19,20 @@ export function generateFloorSummaries(config: HouseConfig): FloorSummary[] {
     if (fl.floor > 1 && config.hasBalcony) {
       items.push(`Ban công trước (mặt tiền): rộng ${fl.bounds.width}m × đua 1.1m`);
     }
-    return {
+    out.push({
       floorName: fl.floorName,
       areaM2: fl.totalAreaM2,
       rooms: items,
-    };
+    });
+    if (fl.floor === 1 && auxMez) {
+      out.push({
+        floorName: auxMez.floorName,
+        areaM2: auxMez.totalAreaM2,
+        rooms: auxMez.rooms.map((r) => `${r.label}: ${r.width}m × ${r.depth}m (${r.areaM2} m²)`),
+      });
+    }
   });
+  return out;
 }
 
 function getPriceByCode(pricingList: PublicPricingMaterial[] | undefined, code: string, fallback: number): number {
@@ -60,7 +71,8 @@ export function calculatePaintEstimate(
   const roofGablePaintMultiplier =
     config.roofType === 'thai' ? 1.14 : config.roofType === 'japanese' ? 1.08 : 1.0;
 
-  const effectiveWallFloors = isTumTop ? config.floors - 1 + tumTopWallFactor : config.floors;
+  const mezzanineFloorFactor = config.hasMezzanine ? 0.5 : 0;
+  const effectiveWallFloors = (isTumTop ? config.floors - 1 + tumTopWallFactor : config.floors) + mezzanineFloorFactor * 0.6;
   const totalHeight = effectiveWallFloors * config.floorHeight;
 
   // Perimeter exterior walls (front + back + 2 sides, assuming townhouse sides partially exposed)
@@ -127,6 +139,9 @@ export function calculatePaintEstimate(
       autoRailingM += Math.min(4.2, fl.stairwell.width + fl.stairwell.depth * 0.5);
     }
   }
+  if (config.hasMezzanine) {
+    autoRailingM += Math.max(2.5, buildWidth - 0.4); // Lan can kính thông tầng lửng
+  }
   // Rooftop / half-terrace / tum-terrace perimeter safety railings
   if (config.roofType === 'tum-terrace') {
     autoRailingM +=
@@ -182,7 +197,7 @@ export function calculatePaintEstimate(
     if (tumStyle === 'tum-glass') addonsVND += 45_000_000;
   }
 
-  const totalFloorM2 = floorArea * (effectiveStructuralFloors + foundationExtra + roofExtra);
+  const totalFloorM2 = floorArea * (effectiveStructuralFloors + mezzanineFloorFactor + foundationExtra + roofExtra);
   const estimatedBuildCostMinVND = Math.round(totalFloorM2 * buildMinM2 + addonsVND + estimatedRailingCostVND);
   const estimatedBuildCostMaxVND = Math.round(totalFloorM2 * buildMaxM2 + addonsVND + estimatedRailingCostVND);
 

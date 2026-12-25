@@ -9,7 +9,7 @@ import {
   RoomAction,
   RoomRect,
 } from '../types/house';
-import { tryBuildParametricFloorLayouts } from './layoutEngine';
+import { computeAuxiliaryFloorLayouts, tryBuildParametricFloorLayouts } from './layoutEngine';
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
@@ -178,33 +178,59 @@ export function applyRoomActionsWithValidation(
     }
   }
 
+  // Also seed Mezzanine Floor (floor = 1.5) when hasMezzanine is enabled so users can add/remove/resize rooms on Tầng lửng!
+  if (config.hasMezzanine) {
+    if (config.customRoomsByFloor?.[1.5] && config.customRoomsByFloor[1.5].length > 0) {
+      byFloor[1.5] = config.customRoomsByFloor[1.5].map((r) => ({ ...r }));
+    } else {
+      const auxMez = computeAuxiliaryFloorLayouts({ ...config, customRoomsByFloor: undefined }).mezzanine;
+      const mezRooms = (auxMez?.rooms || []).filter(
+        (rm) => rm.type !== 'skylight' && !/thông tầng/i.test(rm.label)
+      );
+      byFloor[1.5] =
+        mezRooms.length > 0
+          ? mezRooms.map((rm) => ({
+              id: rm.id,
+              type: rm.type,
+              label: rm.label,
+              weight: Math.max(0.55, Math.min(2.2, Math.round((rm.areaM2 / 14) * 100) / 100 || 1.0)),
+            }))
+          : [{ id: 'fm-family', type: 'study', label: 'Phòng khách lửng / Sinh hoạt', weight: 1.2 }];
+    }
+  }
+
   const appliedNotes: string[] = [];
 
   for (const act of actions) {
     if (act.action === 'add') {
-      const targetFloor = Math.max(1, Math.min(5, Math.round(act.floor || 1)));
-      if (targetFloor > nextFloors) {
+      const isMez = act.floor === 1.5;
+      const targetFloor = isMez ? 1.5 : Math.max(1, Math.min(5, Math.round(act.floor || 1)));
+      if (!isMez && targetFloor > nextFloors) {
         nextFloors = targetFloor;
         appliedNotes.push(`Mở rộng lên ${nextFloors} tầng`);
       }
       const list = byFloor[targetFloor] || [];
-      // Constraint: Max 6 rooms per floor to keep every room liveable
-      if (list.length >= 6) {
-        appliedNotes.push(`Tầng ${targetFloor} đã đủ 6 phòng (giới hạn diện tích tối thiểu)`);
+      const maxRooms = isMez ? 4 : 6;
+      if (list.length >= maxRooms) {
+        appliedNotes.push(
+          `${isMez ? 'Tầng lửng' : `Tầng ${targetFloor}`} đã đủ ${maxRooms} phòng (giới hạn diện tích tối thiểu)`
+        );
         continue;
       }
       const newRoom: ExplicitRoomSpec = {
-        id: `f${targetFloor}-${act.type}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        id: `${isMez ? 'fm' : `f${targetFloor}`}-${act.type}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         type: act.type,
         label: act.label || (act.type === 'hallway' ? 'Hành lang / Sảnh' : 'Phòng mới'),
         weight: Math.max(0.55, Math.min(2.2, act.weight ?? (act.type === 'hallway' ? 0.65 : 1.0))),
       };
       byFloor[targetFloor] = [...list, newRoom];
       modifiedFloors.add(targetFloor);
-      appliedNotes.push(`Thêm "${newRoom.label}" vào Tầng ${targetFloor}`);
+      appliedNotes.push(`Thêm "${newRoom.label}" vào ${isMez ? 'Tầng lửng' : `Tầng ${targetFloor}`}`);
     } else if (act.action === 'remove') {
       const matchKey = (act.labelMatch || '').toLowerCase();
-      const floorsToSearch = act.floor ? [act.floor] : [1, 2, 3, 4, 5].filter((f) => f <= nextFloors);
+      const floorsToSearch = act.floor
+        ? [act.floor]
+        : [1, ...(config.hasMezzanine ? [1.5] : []), 2, 3, 4, 5].filter((f) => f <= nextFloors || f === 1.5);
       for (const fl of floorsToSearch) {
         const idx = (byFloor[fl] || []).findIndex(
           (r) => r.label.toLowerCase().includes(matchKey) || r.type.toLowerCase() === matchKey
@@ -213,13 +239,15 @@ export function applyRoomActionsWithValidation(
           const removed = byFloor[fl][idx];
           byFloor[fl] = byFloor[fl].filter((_, i) => i !== idx);
           modifiedFloors.add(fl);
-          appliedNotes.push(`Xóa "${removed.label}" khỏi Tầng ${fl}`);
+          appliedNotes.push(`Xóa "${removed.label}" khỏi ${fl === 1.5 ? 'Tầng lửng' : `Tầng ${fl}`}`);
           break;
         }
       }
     } else if (act.action === 'resize') {
       const matchKey = (act.labelMatch || '').toLowerCase();
-      const floorsToSearch = act.floor ? [act.floor] : [1, 2, 3, 4, 5].filter((f) => f <= nextFloors);
+      const floorsToSearch = act.floor
+        ? [act.floor]
+        : [1, ...(config.hasMezzanine ? [1.5] : []), 2, 3, 4, 5].filter((f) => f <= nextFloors || f === 1.5);
       const clampedW = Math.max(0.55, Math.min(2.2, act.weight || 1.2));
       for (const fl of floorsToSearch) {
         const idx = (byFloor[fl] || []).findIndex(
@@ -228,13 +256,15 @@ export function applyRoomActionsWithValidation(
         if (idx >= 0) {
           byFloor[fl][idx] = { ...byFloor[fl][idx], weight: clampedW };
           modifiedFloors.add(fl);
-          appliedNotes.push(`Điều chỉnh kích thước "${byFloor[fl][idx].label}" (Tầng ${fl})`);
+          appliedNotes.push(`Điều chỉnh kích thước "${byFloor[fl][idx].label}" (${fl === 1.5 ? 'Tầng lửng' : `Tầng ${fl}`})`);
           break;
         }
       }
     } else if (act.action === 'rename') {
       const matchKey = (act.labelMatch || '').toLowerCase();
-      const floorsToSearch = act.floor ? [act.floor] : [1, 2, 3, 4, 5].filter((f) => f <= nextFloors);
+      const floorsToSearch = act.floor
+        ? [act.floor]
+        : [1, ...(config.hasMezzanine ? [1.5] : []), 2, 3, 4, 5].filter((f) => f <= nextFloors || f === 1.5);
       for (const fl of floorsToSearch) {
         const idx = (byFloor[fl] || []).findIndex(
           (r) => r.label.toLowerCase().includes(matchKey) || r.type.toLowerCase() === matchKey
@@ -306,6 +336,15 @@ export function applyRoomActionsWithValidation(
       if (r.type === 'bedroom') totalBeds++;
       if (r.type === 'bathroom') totalBaths++;
     });
+  }
+  if (
+    config.hasMezzanine &&
+    (modifiedFloors.has(1.5) || Boolean(config.customRoomsByFloor?.[1.5] && config.customRoomsByFloor[1.5].length > 0))
+  ) {
+    finalCustom[1.5] =
+      byFloor[1.5] && byFloor[1.5].length > 0
+        ? byFloor[1.5]
+        : [{ id: 'fm-open', type: 'study', label: 'Phòng khách lửng / Sinh hoạt', weight: 1.2 }];
   }
 
   return {

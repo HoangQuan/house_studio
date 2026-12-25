@@ -528,7 +528,10 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
           ))}
         </div>
         <div className="flex items-center gap-1.5 relative">
-          {onApplyRoomAction && (
+          {onApplyRoomAction && auxFloorMode !== 'basement' && (() => {
+            const effFl = auxFloorMode === 'mezzanine' ? 1.5 : activeFloorNum;
+            const effTag = auxFloorMode === 'mezzanine' ? 'Tầng lửng' : `T${activeFloorNum}`;
+            return (
             <>
               <button
                 type="button"
@@ -536,7 +539,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Thêm phòng T{activeFloorNum}
+                Thêm phòng {effTag}
               </button>
               {showAddMenu && (
                 <div className="absolute right-0 top-9 z-30 w-52 bg-white rounded-xl border border-stone-200 shadow-xl p-1.5 space-y-0.5">
@@ -556,8 +559,13 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                       key={rt}
                       type="button"
                       onClick={() => {
-                        const action: RoomAction = { action: 'add', floor: activeFloorNum, type: rt, label: lbl };
+                        const action: RoomAction = { action: 'add', floor: effFl, type: rt, label: lbl };
                         setShowAddMenu(false);
+                        if (effFl === 1.5) {
+                          onApplyRoomAction(action);
+                          setRecentRoomActionNote(`Đã thêm "${lbl}" vào Tầng lửng`);
+                          return;
+                        }
                         // Dry-run the addition to calculate exact trade-offs (lost balcony, shrunk WC/bedrooms) before mutating layout!
                         const beforeFloor = layouts.find((fl) => fl.floor === activeFloorNum);
                         const { nextConfig } = applyRoomActionsWithValidation(config, [action]);
@@ -605,25 +613,32 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 </div>
               )}
             </>
-          )}
-          {onApplyRoomAction && floorLayout.rooms.length > 1 && (
+            );
+          })()}
+          {onApplyRoomAction && auxFloorMode !== 'basement' && (() => {
+            const effFl = auxFloorMode === 'mezzanine' ? 1.5 : activeFloorNum;
+            const removableRooms = floorLayout.rooms.filter(
+              (r) => !(effFl === 1.5 && (r.type === 'skylight' || /thông tầng/i.test(r.label)))
+            );
+            if (removableRooms.length <= 1) return null;
+            const lastRm = removableRooms[removableRooms.length - 1];
+            return (
             <div className="hidden sm:flex items-center gap-1">
-              {floorLayout.rooms.slice(-1).map((lastRm) => (
-                <button
-                  key={lastRm.id}
-                  type="button"
-                  title={`Xóa "${lastRm.label}" khỏi Tầng ${activeFloorNum}`}
-                  onClick={() =>
-                    onApplyRoomAction({ action: 'remove', floor: activeFloorNum, labelMatch: lastRm.label })
-                  }
-                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[11px] font-semibold cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Bớt phòng
-                </button>
-              ))}
+              <button
+                key={lastRm.id}
+                type="button"
+                title={`Xóa "${lastRm.label}" khỏi ${effFl === 1.5 ? 'Tầng lửng' : `Tầng ${activeFloorNum}`}`}
+                onClick={() =>
+                  onApplyRoomAction({ action: 'remove', floor: effFl, labelMatch: lastRm.label })
+                }
+                className="flex items-center gap-1 px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[11px] font-semibold cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                Bớt phòng
+              </button>
             </div>
-          )}
+            );
+          })()}
         </div>
       </div>
 
@@ -1553,11 +1568,11 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
           })}
 
           {/* ================= SYNCED MANUAL WALLS, PARTITIONS & DOORS (FROM 3D CATALOG -> 2D) ================= */}
-          {auxFloorMode === 'none' &&
+          {auxFloorMode !== 'basement' &&
             (config.interior?.placedItems || [])
               .filter(
                 (it) =>
-                  it.floor === activeFloorNum &&
+                  it.floor === (auxFloorMode === 'mezzanine' ? 1.5 : activeFloorNum) &&
                   (it.kind === 'wall-custom' ||
                     it.kind === 'partition-slat' ||
                     it.kind === 'partition-glass' ||
@@ -1869,14 +1884,20 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 🚶 Tham quan 3D phòng này
               </button>
             )}
-            {onApplyRoomAction && floorLayout.rooms.length > 1 && (
+            {onApplyRoomAction &&
+              auxFloorMode !== 'basement' &&
+              !(auxFloorMode === 'mezzanine' && (selectedRoomObj2D.type === 'skylight' || /thông tầng/i.test(selectedRoomObj2D.label))) &&
+              floorLayout.rooms.filter(
+                (r) => !(auxFloorMode === 'mezzanine' && (r.type === 'skylight' || /thông tầng/i.test(r.label)))
+              ).length > 1 && (
               <button
                 type="button"
                 onClick={() => {
                   const lbl = selectedRoomObj2D.label;
-                  onApplyRoomAction({ action: 'remove', floor: activeFloorNum, labelMatch: lbl });
+                  const effFl = auxFloorMode === 'mezzanine' ? 1.5 : activeFloorNum;
+                  onApplyRoomAction({ action: 'remove', floor: effFl, labelMatch: lbl });
                   setSelectedRoomId2D(null);
-                  setRecentRoomActionNote(`Đã xóa "${lbl}" khỏi Tầng ${activeFloorNum}`);
+                  setRecentRoomActionNote(`Đã xóa "${lbl}" khỏi ${effFl === 1.5 ? 'Tầng lửng' : `Tầng ${activeFloorNum}`}`);
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/90 hover:bg-red-500 text-white font-bold text-[11px] cursor-pointer"
               >

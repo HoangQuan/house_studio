@@ -1503,7 +1503,7 @@ export function buildEngineDesign(program: DesignProgram, forcedTypology?: Typol
   if (program.hasBasement || typo === 'nha_ban_ham') {
     design.basementFloor = buildBasementFloor(design);
   }
-  if ((program.hasMezzanine || typo === 'nha_tang_lung') && design.floors.length >= 2) {
+  if ((program.hasMezzanine || typo === 'nha_tang_lung') && design.floors.length >= 1) {
     design.mezzanineFloor = buildMezzanineFloor(design);
   }
 
