@@ -2402,7 +2402,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <div className="text-[10px] font-semibold text-red-600">⚠️ {blkCheck.errors[0]}</div>
                   ) : (
                     <div className="text-[10px] text-stone-500 leading-relaxed">
-                      ✓ Hợp lệ ({blkCheck.blocks.length > 0 ? `${blkCheck.blocks.length} khối Parametric Blocks` : 'tham số cơ bản'}) — Hệ tọa độ <code>0→1</code> tự co giãn theo mọi kích thước nhà. Loại khối: <code>enclosure</code> (mái: <code>flat</code>, <code>shed-left/right/front/back</code>, <code>japanese</code>, <code>thai</code>, <code>arch</code>), <code>pergola</code>, <code>planter</code>, <code>water_tank</code>.
+                      ✓ Hợp lệ ({blkCheck.blocks.length > 0 ? `${blkCheck.blocks.length} khối Parametric Blocks` : 'tham số cơ bản'}) — Hệ tọa độ <code>0→1</code> tự co giãn theo mọi kích thước nhà. Loại khối: <code>enclosure</code> (mái: <code>none</code>, <code>flat</code>, <code>shed-left/right/front/back</code>, <code>japanese</code>, <code>thai</code>, <code>arch</code>), <code>pergola</code>, <code>planter</code>, <code>water_tank</code>.
                     </div>
                   )}
                 </div>

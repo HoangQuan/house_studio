@@ -1,5 +1,6 @@
 export type RoofTumBlockKind = 'enclosure' | 'pergola' | 'planter' | 'water_tank';
 export type EnclosureRoofKind =
+  | 'none'
   | 'flat'
   | 'shed-left'
   | 'shed-right'
@@ -29,6 +30,7 @@ export interface RoofTumBlock {
 
 const VALID_KINDS = new Set<RoofTumBlockKind>(['enclosure', 'pergola', 'planter', 'water_tank']);
 const VALID_ROOFS = new Set<EnclosureRoofKind>([
+  'none',
   'flat',
   'shed-left',
   'shed-right',
@@ -88,7 +90,7 @@ export function validateRoofTumBlocks(raw: unknown): {
     if (obj.roof != null) {
       const rVal = String(obj.roof) as EnclosureRoofKind;
       if (!VALID_ROOFS.has(rVal)) {
-        errors.push(`${tag}: "roof" không hợp lệ (${rVal}). Hỗ trợ: flat, shed-left, shed-right, shed-front, shed-back, japanese, thai, arch.`);
+        errors.push(`${tag}: "roof" không hợp lệ (${rVal}). Hỗ trợ: none, flat, shed-left, shed-right, shed-front, shed-back, japanese, thai, arch.`);
         return;
       }
       roof = rVal;

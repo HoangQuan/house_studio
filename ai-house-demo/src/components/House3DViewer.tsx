@@ -2676,18 +2676,24 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 (a.kind === activeTumStylePre || a.slug === activeTumStylePre || a.slug === `tum-${activeTumStylePre}`)
             )
           : undefined;
-        const tumRoofKindPre = String(
-          dbTumPre?.metadata_json?.tum_roof ||
-            (activeTumStylePre === 'open-stairbox'
-              ? 'none'
-              : activeTumStylePre === 'japanese-tum'
-              ? 'japanese'
-              : 'flat')
-        );
+        const isMetaOpenOnly =
+          dbTumPre?.metadata_json?.open_only === true ||
+          String(dbTumPre?.metadata_json?.tum_roof || '') === 'none' ||
+          String(dbTumPre?.metadata_json?.roof_style || '') === 'none';
+        const tumRoofKindPre = isMetaOpenOnly
+          ? 'none'
+          : String(
+              dbTumPre?.metadata_json?.tum_roof ||
+                (activeTumStylePre === 'open-stairbox'
+                  ? 'none'
+                  : activeTumStylePre === 'japanese-tum'
+                  ? 'japanese'
+                  : 'flat')
+            );
         const tumBlocksCheck = isTumTopFloor ? validateRoofTumBlocks(dbTumPre?.metadata_json?.blocks) : { valid: true, errors: [], blocks: [] };
         const customTumBlocks = tumBlocksCheck.valid ? tumBlocksCheck.blocks : [];
         const hasCustomTumBlocks = isTumTopFloor && customTumBlocks.length > 0;
-        const isFullyOpenRooftop = isTumTopFloor && (tumRoofKindPre === 'none' || hasCustomTumBlocks);
+        const isFullyOpenRooftop = isTumTopFloor && (tumRoofKindPre === 'none' || isMetaOpenOnly || hasCustomTumBlocks);
         const tumDepthActual = Math.max(2.8, Math.min(4.4, fD * 0.38));
         const tumFrontZ = fBackZ + tumDepthActual;
 
@@ -3025,13 +3031,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               addBlockWall('left');
               addBlockWall('right');
 
-              // Roof geometry for this enclosure block
+              // Roof geometry for this enclosure block (skip completely when roof === 'none' or open_only!)
               if (!isCutawayTop) {
-                const rType = blk.roof || 'flat';
+                const rType = blk.roof || (isMetaOpenOnly ? 'none' : 'flat');
                 const rw = bw + ov * 2;
                 const rd = bd + ov * 2;
                 const rTopY = yBase + bh;
-                if (rType === 'flat') {
+                if (rType === 'none') {
+                  // Open-top enclosure: no roof/ceiling slab drawn!
+                } else if (rType === 'flat') {
                   addBox(houseGroup, rw, 0.22, rd, bcx, rTopY + 0.11, bcz, roofMat, 'roof', 'roof');
                 } else if (rType === 'japanese' || rType === 'thai') {
                   const pitchH = Math.min(2.1, Math.max(0.95, Math.min(bw, bd) * (rType === 'thai' ? 0.36 : 0.24)));
@@ -3693,7 +3701,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               });
             }
           }
-        } else {
+        } else if (!isTumTopFloor) {
           if (isCutawayTop) {
             // Cutaway upper floor front wall: solid segmented wall + room-aligned interactive front windows!
             buildSegmentedExteriorWall('front', 'x', fFrontZ - wallT / 2, fLeftX, fRightX, xCuts);
@@ -3727,8 +3735,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           }
         }
 
-        // Ceiling / floor slab trim + Bright Customizable Interior Ceiling (hidden on cutaway top floor)
-        if (!isCutawayTop) {
+        // Ceiling / floor slab trim + Bright Customizable Interior Ceiling (hidden on cutaway top floor AND open Tum top floor so open-air rooftops NEVER get a full-footprint ceiling slab!)
+        if (!isCutawayTop && !isTumTopFloor) {
           addBox(houseGroup, fW + 0.22, 0.22, fD + 0.22, fCx, yBase + fH - 0.04, fCz, trimMat, 'trim');
 
           // Interior Ceiling Liner (fixes dark trim slab showing inside rooms + clickable to customize ceiling!)
