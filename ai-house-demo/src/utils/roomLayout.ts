@@ -151,11 +151,27 @@ export function applyRoomActionsWithValidation(
 
   let nextFloors = config.floors;
   const defaults = buildDefaultRoomSpecsByFloor(config);
+  // Seed untouched floors from the live Parametric Engine v2 layout so surgical per-floor edits
+  // preserve exact existing rooms (Ban công sau, Phòng thờ, WC...) on that floor!
+  const liveParametric = tryBuildParametricFloorLayouts({ ...config, customRoomsByFloor: undefined });
   const byFloor: Record<number, ExplicitRoomSpec[]> = {};
+  const modifiedFloors = new Set<number>();
   for (let f = 1; f <= 5; f++) {
-    byFloor[f] = config.customRoomsByFloor?.[f]
-      ? config.customRoomsByFloor[f].map((r) => ({ ...r }))
-      : (defaults[f] || []).map((r) => ({ ...r }));
+    if (config.customRoomsByFloor?.[f] && config.customRoomsByFloor[f].length > 0) {
+      byFloor[f] = config.customRoomsByFloor[f].map((r) => ({ ...r }));
+    } else {
+      const pFloor = liveParametric?.find((fl) => fl.floor === f);
+      if (pFloor && pFloor.rooms.length > 0) {
+        byFloor[f] = pFloor.rooms.map((rm) => ({
+          id: rm.id,
+          type: rm.type,
+          label: rm.label,
+          weight: Math.max(0.55, Math.min(2.2, Math.round((rm.areaM2 / 14) * 100) / 100 || 1.0)),
+        }));
+      } else {
+        byFloor[f] = (defaults[f] || []).map((r) => ({ ...r }));
+      }
+    }
   }
 
   const appliedNotes: string[] = [];
@@ -176,11 +192,11 @@ export function applyRoomActionsWithValidation(
       const newRoom: ExplicitRoomSpec = {
         id: `f${targetFloor}-${act.type}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
         type: act.type,
-        label: act.label || 'Phòng mới',
-        weight: Math.max(0.55, Math.min(2.2, act.weight ?? 1.0)),
+        label: act.label || (act.type === 'hallway' ? 'Hành lang / Sảnh' : 'Phòng mới'),
+        weight: Math.max(0.55, Math.min(2.2, act.weight ?? (act.type === 'hallway' ? 0.65 : 1.0))),
       };
-      // If adding a room to an empty top floor that only had a placeholder altar, keep both or insert cleanly
       byFloor[targetFloor] = [...list, newRoom];
+      modifiedFloors.add(targetFloor);
       appliedNotes.push(`Thêm "${newRoom.label}" vào Tầng ${targetFloor}`);
     } else if (act.action === 'remove') {
       const matchKey = (act.labelMatch || '').toLowerCase();
@@ -192,6 +208,7 @@ export function applyRoomActionsWithValidation(
         if (idx >= 0 && byFloor[fl].length > 1) {
           const removed = byFloor[fl][idx];
           byFloor[fl] = byFloor[fl].filter((_, i) => i !== idx);
+          modifiedFloors.add(fl);
           appliedNotes.push(`Xóa "${removed.label}" khỏi Tầng ${fl}`);
           break;
         }
@@ -206,6 +223,7 @@ export function applyRoomActionsWithValidation(
         );
         if (idx >= 0) {
           byFloor[fl][idx] = { ...byFloor[fl][idx], weight: clampedW };
+          modifiedFloors.add(fl);
           appliedNotes.push(`Điều chỉnh kích thước "${byFloor[fl][idx].label}" (Tầng ${fl})`);
           break;
         }
@@ -224,6 +242,7 @@ export function applyRoomActionsWithValidation(
             label: act.newLabel,
             type: act.newType || byFloor[fl][idx].type,
           };
+          modifiedFloors.add(fl);
           appliedNotes.push(`Đổi "${prevLabel}" -> "${act.newLabel}" (Tầng ${fl})`);
           break;
         }
@@ -241,6 +260,7 @@ export function applyRoomActionsWithValidation(
           list[idxA] = list[idxB];
           list[idxB] = temp;
           byFloor[fl] = [...list];
+          modifiedFloors.add(fl);
           appliedNotes.push(`Đổi vị trí "${list[idxB].label}" ↔ "${list[idxA].label}" (Tầng ${fl})`);
           break;
         }
@@ -256,19 +276,29 @@ export function applyRoomActionsWithValidation(
         label: rm.label || 'Phòng',
         weight: Math.max(0.55, Math.min(2.2, rm.weight ?? 1.0)),
       }));
+      modifiedFloors.add(targetFloor);
       appliedNotes.push(
         `Sắp xếp lại Tầng ${targetFloor}: ${byFloor[targetFloor].map((r) => r.label).join(' → ')}`
       );
     }
   }
 
-  // Keep only active floors and recalculate total bedroom/bathroom counts
+  // SURGICAL PER-FLOOR STORAGE: ONLY store customRoomsByFloor for floors that were actually modified
+  // (or previously customized), so untouched floors keep 100% of their Parametric Engine v2 layout!
   const finalCustom: Record<number, ExplicitRoomSpec[]> = {};
   let totalBeds = 0;
   let totalBaths = 0;
   for (let f = 1; f <= nextFloors; f++) {
-    finalCustom[f] = byFloor[f] && byFloor[f].length > 0 ? byFloor[f] : [{ id: `f${f}-open`, type: 'altar', label: 'Không gian đa năng', weight: 1 }];
-    finalCustom[f].forEach((r) => {
+    const isCustomizedFloor =
+      modifiedFloors.has(f) || Boolean(config.customRoomsByFloor?.[f] && config.customRoomsByFloor[f].length > 0);
+    const activeRooms =
+      byFloor[f] && byFloor[f].length > 0
+        ? byFloor[f]
+        : [{ id: `f${f}-open`, type: 'altar' as ExplicitRoomSpec['type'], label: 'Không gian đa năng', weight: 1 }];
+    if (isCustomizedFloor) {
+      finalCustom[f] = activeRooms;
+    }
+    activeRooms.forEach((r) => {
       if (r.type === 'bedroom') totalBeds++;
       if (r.type === 'bathroom') totalBaths++;
     });
@@ -280,7 +310,7 @@ export function applyRoomActionsWithValidation(
       floors: nextFloors,
       bedrooms: Math.max(1, totalBeds),
       bathrooms: Math.max(1, totalBaths),
-      customRoomsByFloor: finalCustom,
+      customRoomsByFloor: Object.keys(finalCustom).length > 0 ? finalCustom : undefined,
     },
     appliedNotes,
   };
@@ -347,14 +377,14 @@ function buildFloorDoorsWindowsAndValidate(
     });
   }
   rooms.forEach((r) => {
-    if (r.type === 'living' || r.type === 'altar' || r.type === 'kitchen') {
+    if (r.type === 'hallway' || r.type === 'living' || r.type === 'altar' || r.type === 'kitchen') {
       publicZones.push({
         id: r.id,
         minX: r.cx - r.width / 2,
         maxX: r.cx + r.width / 2,
         minZ: r.cz - r.depth / 2,
         maxZ: r.cz + r.depth / 2,
-        priority: r.type === 'living' ? 2 : 3,
+        priority: r.type === 'hallway' ? 1 : r.type === 'living' ? 2 : 3,
       });
     }
   });
@@ -715,9 +745,13 @@ function buildFloorDoorsWindowsAndValidate(
  */
 export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
   // Primary engine: Parametric Typology Layout Engine v2 (zero-error guaranteed geometry & doors)
-  const parametricLayouts = tryBuildParametricFloorLayouts(config);
-  if (parametricLayouts) {
-    return parametricLayouts;
+  const hasCustomFloors =
+    config.customRoomsByFloor && Object.keys(config.customRoomsByFloor).length > 0;
+  const baseParametricLayouts = tryBuildParametricFloorLayouts(
+    hasCustomFloors ? { ...config, customRoomsByFloor: undefined } : config
+  );
+  if (baseParametricLayouts && !hasCustomFloors) {
+    return baseParametricLayouts;
   }
 
   const W = Math.max(3.5, Math.min(18, config.landWidth));
@@ -737,6 +771,17 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
 
   for (let f = 0; f < floors; f++) {
     const floorNum = f + 1;
+    // PER-FLOOR ISOLATION: If this floor was NOT explicitly customized, keep the exact Parametric Engine v2 floor!
+    const hasCustomForThisFloor = Boolean(
+      config.customRoomsByFloor?.[floorNum] && config.customRoomsByFloor[floorNum].length > 0
+    );
+    if (!hasCustomForThisFloor && baseParametricLayouts) {
+      const untouchedFloor = baseParametricLayouts.find((fl) => fl.floor === floorNum);
+      if (untouchedFloor) {
+        layouts.push(untouchedFloor);
+        continue;
+      }
+    }
     const ov = getFloorOverride(config, floorNum);
 
     const minX = -W / 2 - ov.leftDelta;

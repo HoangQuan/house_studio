@@ -504,6 +504,7 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
       [['phòng trà', 'sinh hoạt chung', 'shc'], 'tea-room', 'Phòng trà / SHC'],
       [['ban công chill', 'lô gia', 'sân thượng chill'], 'balcony', 'Ban công / Lô gia'],
       [['gara trong nhà', 'phòng gara'], 'garage-room', 'Gara ô tô trong nhà'],
+      [['hành lang', 'sảnh chung', 'lối đi'], 'hallway', 'Hành lang / Sảnh'],
       [['đọc sách', 'làm việc', 'thư viện', 'học tập', 'study'], 'study', 'Phòng đọc sách'],
       [['gym', 'tập thể dục', 'thể thao', 'yoga'], 'gym', 'Phòng Gym'],
       [['phòng thờ', 'phong tho'], 'altar', 'Phòng thờ'],
@@ -702,7 +703,7 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
     // "altar" (Phòng thờ), "study" (Phòng đọc sách/làm việc), "gym" (Phòng Gym/Yoga), "storage" (Phòng kho),
     // "laundry" (Phòng giặt/Sân phơi), "balcony" (Ban công/Lô gia), "dressing" (Phòng thay đồ Walk-in),
     // "entertainment" (Phòng giải trí/Karaoke), "kids" (Phòng trẻ em giường tầng),
-    // "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh), "tea-room" (Phòng trà/Sinh hoạt chung).
+    // "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh), "tea-room" (Phòng trà/Sinh hoạt chung), "hallway" (Hành lang / Sảnh chung).
     // QUY TẮC BỐ TRÍ PHÒNG ĐẸP & THỰC TẾ:
     // - Phần tử ĐẦU TIÊN (index 0) luôn nằm ở MẶT TIỀN phía cửa chính; phần tử cuối ở phía sau.
     // - Tầng 1: Phòng khách (hoặc Gara nếu có xe trong nhà) ở trước → Bếp & Phòng ăn → WC 1 (thêm Phòng ngủ 1 nếu nhà nhiều phòng ngủ/có người lớn tuổi).
@@ -984,7 +985,7 @@ QUAN TRỌNG:
 - Bạn PHẢI cập nhật các trường tương ứng trong "patch" để mô hình 2D & 3D thay đổi thật sự!
 - Nếu người dùng muốn THÊM / XÓA / ĐỔI TÊN / MỞ RỘNG / ĐỔI VỊ TRÍ / SẮP XẾP LẠI thứ tự các phòng trên một tầng (VD: "để phòng thờ trước mặt từ cửa vào, phòng ăn lùi lại", "tầng 1 chưa có bếp", "thêm phòng đọc sách tầng 3", "đổi vị trí phòng khách và bếp") -> PHẢI dùng mảng "roomActions" trong patch!
   LƯU Ý QUAN TRỌNG VỀ THỨ TỰ PHÒNG: Trong mảng rooms của mỗi tầng, phần tử ĐẦU TIÊN (index 0) luôn nằm ở PHÍA TRƯỚC MẶT TỪ CỬA CHÍNH ĐI VÀO, các phần tử tiếp theo đi dần về phía sau.
-  Các kiểu phòng hỗ trợ (16 loại): "living" (Phòng khách + TV), "kitchen" (Bếp + Bàn ăn), "bedroom" (Phòng ngủ), "bathroom" (WC), "altar" (Phòng thờ), "study" (Phòng đọc sách/làm việc), "gym" (Phòng Gym/Yoga), "storage" (Phòng kho), "laundry" (Phòng giặt/Sân phơi), "balcony" (Ban công/Lô gia mở), "dressing" (Phòng thay đồ Walk-in), "entertainment" (Phòng giải trí/Karaoke/Rạp phim), "kids" (Phòng trẻ em có giường tầng), "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh thông tầng), "tea-room" (Phòng trà/Sinh hoạt chung).
+  Các kiểu phòng hỗ trợ (17 loại): "living" (Phòng khách + TV), "kitchen" (Bếp + Bàn ăn), "bedroom" (Phòng ngủ), "bathroom" (WC), "altar" (Phòng thờ), "study" (Phòng đọc sách/làm việc), "gym" (Phòng Gym/Yoga), "storage" (Phòng kho), "laundry" (Phòng giặt/Sân phơi), "balcony" (Ban công/Lô gia mở), "dressing" (Phòng thay đồ Walk-in), "entertainment" (Phòng giải trí/Karaoke/Rạp phim), "kids" (Phòng trẻ em có giường tầng), "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh thông tầng), "tea-room" (Phòng trà/Sinh hoạt chung), "hallway" (Hành lang / Sảnh giao thông chung).
   NẾU người dùng đòi 1 phòng đặc biệt chưa có tên sẵn (VD: "phòng thu âm", "phòng trưng bày rượu", "phòng nuôi mèo"), HÃY TỰ THÊM qua roomActions dùng type gần nhất ("study" | "entertainment" | "storage") và giữ nguyên label tiếng Việt đúng yêu cầu!
   Ví dụ roomActions:
   [

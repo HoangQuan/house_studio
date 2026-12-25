@@ -3607,6 +3607,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         // Render EVERY room computed by computeBuildingLayout(config)
         const removedWallSet = new Set(interiorCfg.removedWalls || []);
         const punchedWallSet = new Set(interiorCfg.punchedWalls || []);
+        const manualDoorsOnFloor = (interiorCfg.placedItems || []).filter(
+          (it) => it.floor === f + 1 && (it.kind === 'door-single' || it.kind === 'door-double')
+        );
 
         // Helper to render ONE independently selectable/removable/punchable/resizable wall segment (supports tường lửng & lan can!)
         const addPartitionSegment = (
@@ -3702,15 +3705,56 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             }
           };
 
+          // Collect ALL real openings on this wall: either punchedWallSet OR any user-placed manual door (`door-single` / `door-double`) snapped onto this wall!
+          const segStart = (axis === 'x' ? effCx : effCz) - effLen / 2;
+          const segEnd = (axis === 'x' ? effCx : effCz) + effLen / 2;
+          const segFixed = axis === 'x' ? effCz : effCx;
+          const openings: Array<[number, number]> = [];
+
           if (isPunched) {
             const gap = Math.min(1.2, effLen * 0.42);
-            const pierLen = Math.max(0.15, (effLen - gap) / 2);
-            if (axis === 'x') {
-              drawSolid(effCx - effLen / 2 + pierLen / 2, effCz, pierLen);
-              drawSolid(effCx + effLen / 2 - pierLen / 2, effCz, pierLen);
-            } else {
-              drawSolid(effCx, effCz - effLen / 2 + pierLen / 2, pierLen);
-              drawSolid(effCx, effCz + effLen / 2 - pierLen / 2, pierLen);
+            const mid = (segStart + segEnd) / 2;
+            openings.push([mid - gap / 2, mid + gap / 2]);
+          }
+
+          for (const md of manualDoorsOnFloor) {
+            const mdFixed = axis === 'x' ? md.z : md.x;
+            const mdAlong = axis === 'x' ? md.x : md.z;
+            if (Math.abs(mdFixed - segFixed) > 0.28) continue;
+            const baseDoorW = md.kind === 'door-double' ? 1.55 : 0.95;
+            const openW = Math.min(effLen - 0.12, baseDoorW * (md.scaleW || 1));
+            const oStart = Math.max(segStart, mdAlong - openW / 2);
+            const oEnd = Math.min(segEnd, mdAlong + openW / 2);
+            if (oEnd - oStart >= 0.35) {
+              openings.push([oStart, oEnd]);
+            }
+          }
+
+          if (openings.length > 0) {
+            openings.sort((a, b) => a[0] - b[0]);
+            const merged: Array<[number, number]> = [];
+            for (const op of openings) {
+              if (merged.length === 0 || op[0] > merged[merged.length - 1][1]) {
+                merged.push([op[0], op[1]]);
+              } else {
+                merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], op[1]);
+              }
+            }
+            let cursor = segStart;
+            for (const [oStart, oEnd] of merged) {
+              const pieceLen = oStart - cursor;
+              if (pieceLen >= 0.12) {
+                const pieceMid = cursor + pieceLen / 2;
+                if (axis === 'x') drawSolid(pieceMid, effCz, pieceLen);
+                else drawSolid(effCx, pieceMid, pieceLen);
+              }
+              cursor = Math.max(cursor, oEnd);
+            }
+            const tailLen = segEnd - cursor;
+            if (tailLen >= 0.12) {
+              const tailMid = cursor + tailLen / 2;
+              if (axis === 'x') drawSolid(tailMid, effCz, tailLen);
+              else drawSolid(effCx, tailMid, tailLen);
             }
           } else {
             drawSolid(effCx, effCz, effLen);
@@ -4133,6 +4177,19 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, wcDoorW - 0.14, doorHandleMat, undefined, 'door');
                 dHandle.userData.doorId = wcSideDoorId;
                 houseGroup.add(intPivot);
+              }
+
+              // Enclose front, back & non-corridor side walls of mid-band WC cleanly so WC is fully enclosed with its door opening to Hành lang!
+              if (isMidBandWc && !isWallRemoved) {
+                if (room.cz + rd / 2 < fFrontZ - 0.35) {
+                  addPartitionSegment(`${wallId}-front`, 'x', room.cx, room.cz + rd / 2, rw, room.id);
+                }
+                if (room.cz - rd / 2 > fBackZ + 0.35) {
+                  addPartitionSegment(`${wallId}-back`, 'x', room.cx, room.cz - rd / 2, rw, room.id);
+                }
+                if (!wcRightFacesCorr && wcRightX < fRightX - 0.35) {
+                  addPartitionSegment(`${wallId}-right`, 'z', wcRightX, room.cz, rd, room.id);
+                }
               }
 
               if (!isMidBandWc && !isWallRemoved && room.cz + rd / 2 < frontZ - 0.35) {

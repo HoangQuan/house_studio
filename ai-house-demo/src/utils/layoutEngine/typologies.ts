@@ -93,10 +93,14 @@ function computeOuterAndInner(program: DesignProgram) {
 
 /**
  * 1. NHÀ ỐNG (Narrow Townhouse, lotW <= 6.2m, 2-5 floors)
- * Core-first parametric sizing:
- *  - Middle band: [Sảnh + Cầu thang (left)] + [WC (right)] (fixed ergonomic core)
- *  - Optional lightwell mode (nha_ong_gieng_troi): [Sảnh + Cầu thang] + [WC directly from Sảnh] + [Giếng trời behind/right]
- *    -> Fix #3: Never walk across open lightwell to enter WC!
+ * Straight-Spine Circulation (P0 Traffic Architecture):
+ *  - Mandatory straight common corridor (`Hành lang`, 1.0–1.18m) along left spine (`x = 0 .. corrW`)
+ *    so stairs + WC NEVER slice the house into two disconnected halves!
+ *  - Right of corridor in middle core: [Cầu thang (front-right)] + [WC (rear-right, >= 1.0x1.8m)]
+ *    (+ optional Giếng trời on far-right of WC when `withLightwell` is enabled).
+ *  - Floor 1: Living -> Hành lang (past Cầu thang & WC1 opening directly to Hành lang) -> Kitchen & Dining -> Rear yard.
+ *  - Upper floors: Cầu thang -> Hành lang -> independent access to Front room (PN1 / Phòng thờ), WC, Rear bedroom,
+ *    AND colinear `Hành lang sau` (1.0m) leading directly to `Ban công sau` / `Sân phơi` WITHOUT crossing any bedroom!
  */
 export function buildNarrowTownhouse(
   program: DesignProgram,
@@ -108,14 +112,26 @@ export function buildNarrowTownhouse(
   const targetBeds = clamp(Math.round(program.bedrooms || Math.max(2, totalFloors)), 1, 8);
   const hasSideWin = (program.sideWindowCount ?? 0) > 0;
 
-  // Lock technical core dimensions first (Fix #4)
-  const coreD = r2(clamp(houseD * 0.24, 2.5, 3.0));
-  const lightwellW = withLightwell ? r2(clamp(houseW * 0.2, 0.9, 1.15)) : 0;
-  const wcW = r2(clamp(withLightwell ? 1.45 : houseW * 0.34, 1.35, 1.85));
-  const stairW = r2(Math.max(1.9, houseW - wcW - lightwellW));
-  const coreY = r2(clamp((houseD - coreD) * 0.44, 2.7, houseD - coreD - 2.7));
+  // 1. Lock mandatory common corridor >= 1.0m (1.0 - 1.18m)
+  const corrW = r2(clamp(houseW * 0.23, 1.0, 1.18));
+  const rightW = r2(houseW - corrW);
+
+  // 2. Lock core depth: Stair (front-right) + WC (rear-right, >= 1.0x1.8m, area 2.2-4.2m2)
+  const stairD = r2(clamp(houseD * 0.17, 1.65, 2.05));
+  const wcD = r2(clamp(houseD * 0.135, 1.35, 1.65));
+  const coreD = r2(stairD + wcD);
+  const coreY = r2(clamp((houseD - coreD) * 0.45, 2.45, houseD - coreD - 2.45));
   const frontD = coreY;
   const rearD = r2(houseD - coreY - coreD);
+
+  // WC width: keep aspect ratio <= 2.4 and area 2.2 - 5.5m2; reserve right corner for lightwell if enabled or extra width > 0.25m
+  const lightwellW = withLightwell
+    ? r2(clamp(rightW - 1.85, 0.85, Math.min(1.25, rightW * 0.36)))
+    : 0;
+  const rawWcW = lightwellW > 0 ? r2(rightW - lightwellW) : r2(Math.min(rightW, Math.max(1.85, wcD * 2.15)));
+  const rawExtraW = r2(rightW - rawWcW - lightwellW);
+  const wcW = lightwellW > 0 ? rawWcW : rawExtraW > 0.25 ? rawWcW : rightW;
+  const wcExtraW = lightwellW > 0 ? 0 : r2(rightW - wcW);
 
   const floors: EngineFloor[] = [];
   let bedsPlaced = 0;
@@ -127,53 +143,52 @@ export function buildNarrowTownhouse(
     let dIdx = 1;
     let wIdx = 1;
 
-    const stairName = 'Sảnh + Cầu thang';
+    const corrName = 'Hành lang';
+    const stairName = 'Cầu thang';
     const wcName = `WC${fi}`;
 
-    // Middle core (stacked identically on EVERY floor — Fix #2)
-    rooms.push(makeRoom(fi, 'stair', stairName, 'stair', 0, coreY, stairW, coreD));
-    rooms.push(makeRoom(fi, 'wc', wcName, 'wc', stairW, coreY, wcW, coreD));
-    // WC door opens DIRECTLY from Sảnh + Cầu thang (never through lightwell!)
-    doors.push(makeDoor(fi, dIdx++, stairName, wcName, stairW, coreY + coreD * 0.5, 0.75, 'interior', 1));
+    // Middle core (stacked identically on EVERY floor)
+    rooms.push(makeRoom(fi, 'corridor', corrName, 'corridor', 0, coreY, corrW, coreD));
+    rooms.push(makeRoom(fi, 'stair', stairName, 'stair', corrW, coreY, rightW, stairD));
+    rooms.push(makeRoom(fi, 'wc', wcName, 'wc', corrW, coreY + stairD, wcW, wcD));
 
-    if (withLightwell && lightwellW > 0) {
-      rooms.push(makeRoom(fi, 'lightwell', 'Giếng trời', 'lightwell', stairW + wcW, coreY, lightwellW, coreD));
-      windows.push(makeWin(fi, wIdx++, wcName, 'right', coreD * 0.35, 0.7, false));
+    // Stair & WC open DIRECTLY onto Hành lang (x = corrW)
+    doors.push(
+      makeDoor(fi, dIdx++, corrName, stairName, corrW, coreY + stairD * 0.5, r2(Math.min(1.05, stairD - 0.3)), 'open-arch', 1)
+    );
+    doors.push(
+      makeDoor(fi, dIdx++, corrName, wcName, corrW, coreY + stairD + wcD * 0.5, 0.75, 'interior', 1)
+    );
+
+    if (lightwellW > 0) {
+      rooms.push(makeRoom(fi, 'lightwell', 'Giếng trời', 'lightwell', corrW + wcW, coreY + stairD, lightwellW, wcD));
+      windows.push(makeWin(fi, wIdx++, wcName, 'right', wcD * 0.5, 0.65, false));
+    } else if (wcExtraW > 0.01) {
+      // Natural ventilation lightwell shaft beside WC so WC keeps ideal proportions & zero footprint gap
+      rooms.push(makeRoom(fi, 'lightwell', 'Giếng trời kỹ thuật', 'lightwell', corrW + wcW, coreY + stairD, wcExtraW, wcD));
+      windows.push(makeWin(fi, wIdx++, wcName, 'right', wcD * 0.5, 0.6, false));
     } else {
-      windows.push(makeWin(fi, wIdx++, wcName, hasSideWin ? 'right' : 'mechanical', coreD * 0.35, 0.6, !hasSideWin));
+      windows.push(makeWin(fi, wIdx++, wcName, hasSideWin ? 'right' : 'mechanical', wcD * 0.5, 0.6, !hasSideWin));
     }
 
+    const corrOpenW = r2(Math.min(0.95, corrW - 0.08));
+
     if (fi === 1) {
-      // Floor 1: Living front, Kitchen & Dining rear
+      // Floor 1: Living front -> Hành lang -> Kitchen & Dining rear -> Rear yard
       rooms.push(makeRoom(fi, 'living', 'Phòng khách', 'living', 0, 0, houseW, frontD));
       doors.push(makeDoor(fi, dIdx++, 'OUTSIDE', 'Phòng khách', Math.min(1.3, houseW * 0.28), 0, 1.4, 'main', 1));
-      doors.push(
-        makeDoor(fi, dIdx++, 'Phòng khách', stairName, stairW * 0.5, coreY, Math.min(1.2, stairW * 0.5), 'open-arch', 1)
-      );
+      doors.push(makeDoor(fi, dIdx++, 'Phòng khách', corrName, corrW * 0.5, coreY, corrOpenW, 'open-arch', 1));
       windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'front', houseW * 0.55, Math.min(1.8, houseW * 0.38)));
 
-      // Unified open Kitchen & Dining (1 kitchen counter + 1 dining table, no duplicate kitchens!)
       rooms.push(makeRoom(fi, 'kitchen', 'Bếp & Phòng ăn', 'kitchen', 0, coreY + coreD, houseW, rearD));
-      doors.push(
-        makeDoor(
-          fi,
-          dIdx++,
-          stairName,
-          'Bếp & Phòng ăn',
-          stairW * 0.5,
-          coreY + coreD,
-          Math.min(1.1, stairW * 0.48),
-          'open-arch',
-          1
-        )
-      );
+      doors.push(makeDoor(fi, dIdx++, corrName, 'Bếp & Phòng ăn', corrW * 0.5, coreY + coreD, corrOpenW, 'open-arch', 1));
       doors.push(makeDoor(fi, dIdx++, 'Bếp & Phòng ăn', 'REAR', houseW * 0.72, houseD, 0.9, 'rear', -1));
-      windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'rear', houseW * 0.22, Math.min(1.6, houseW * 0.35)));
-      if (withLightwell) {
-        windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'front', stairW + wcW + lightwellW * 0.5, 0.8));
+      windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'rear', houseW * 0.25, Math.min(1.6, houseW * 0.35)));
+      if (lightwellW > 0) {
+        windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'front', corrW + wcW + lightwellW * 0.5, 0.75));
       }
     } else {
-      // Upper floors: on top floor, place Phòng thờ at the FRONT (mặt tiền thoáng sáng) when a non-bedroom slot exists!
+      // Upper floors: on top floor, place Phòng thờ at bright FRONT when a non-bedroom slot exists
       const isTopFloor = fi === totalFloors;
       const bedsStillNeeded = Math.max(0, targetBeds - bedsPlaced);
       const putAltarFront = isTopFloor && bedsStillNeeded <= 1;
@@ -193,16 +208,17 @@ export function buildNarrowTownhouse(
       }
 
       rooms.push(makeRoom(fi, frontKind === 'bedroom' ? `bed-${bedsPlaced}` : 'altar', frontName, frontKind, 0, 0, houseW, frontD));
-      doors.push(makeDoor(fi, dIdx++, stairName, frontName, stairW * 0.5, coreY, 0.85, 'interior', -1));
+      doors.push(makeDoor(fi, dIdx++, corrName, frontName, corrW * 0.5, coreY, Math.min(0.85, corrW - 0.12), 'interior', -1));
       if (program.hasBalcony) {
         doors.push(makeDoor(fi, dIdx++, frontName, 'BALCONY', houseW * 0.3, 0, 1.1, 'balcony', 1));
       }
       windows.push(makeWin(fi, wIdx++, frontName, 'front', houseW * 0.55, Math.min(1.8, houseW * 0.38)));
 
-      // Rear zone: Bedroom + optional rear balcony/laundry terrace if rearD >= 4.4m
-      const addRearTerrace = rearD >= 4.4;
-      const terraceD = addRearTerrace ? r2(clamp(rearD * 0.28, 1.3, 1.8)) : 0;
+      // Rear zone: add independent rear terrace (Ban công sau / Sân phơi) accessed from colinear Hành lang sau
+      const addRearTerrace = rearD >= 3.85;
+      const terraceD = addRearTerrace ? r2(clamp(rearD * 0.29, 1.15, 1.55)) : 0;
       const rearMainD = r2(rearD - terraceD);
+      const canFitRearCorridor = addRearTerrace && rightW >= 2.35;
 
       let rearName: string;
       let rearKind: EngineRoom['kind'];
@@ -215,25 +231,66 @@ export function buildNarrowTownhouse(
         rearKind = isTopFloor && frontKind !== 'altar' ? 'altar' : 'study';
       }
 
-      rooms.push(
-        makeRoom(
-          fi,
-          rearKind === 'bedroom' ? `bed-${bedsPlaced}` : rearKind,
-          rearName,
-          rearKind,
-          0,
-          coreY + coreD,
-          houseW,
-          rearMainD
-        )
-      );
-      doors.push(makeDoor(fi, dIdx++, stairName, rearName, stairW * 0.5, coreY + coreD, 0.85, 'interior', 1));
-      windows.push(makeWin(fi, wIdx++, rearName, 'rear', houseW * 0.35, Math.min(1.4, houseW * 0.32)));
+      if (canFitRearCorridor) {
+        // Colinear rear corridor (x = 0..corrW) gives direct access to BOTH rear bedroom AND Ban công sau / Sân phơi!
+        const rearCorrName = 'Hành lang sau';
+        rooms.push(makeRoom(fi, 'corridor-rear', rearCorrName, 'corridor', 0, coreY + coreD, corrW, rearMainD));
+        doors.push(makeDoor(fi, dIdx++, corrName, rearCorrName, corrW * 0.5, coreY + coreD, corrOpenW, 'open-arch', 1));
 
-      if (addRearTerrace && terraceD > 0) {
+        rooms.push(
+          makeRoom(
+            fi,
+            rearKind === 'bedroom' ? `bed-${bedsPlaced}` : rearKind,
+            rearName,
+            rearKind,
+            corrW,
+            coreY + coreD,
+            rightW,
+            rearMainD
+          )
+        );
+        doors.push(
+          makeDoor(fi, dIdx++, rearCorrName, rearName, corrW, coreY + coreD + rearMainD * 0.45, 0.85, 'interior', 1)
+        );
+        windows.push(makeWin(fi, wIdx++, rearName, 'rear', rightW * 0.5, Math.min(1.3, rightW * 0.4)));
+
         const terraceName = isTopFloor ? 'Sân phơi' : 'Ban công sau';
         rooms.push(makeRoom(fi, 'terrace', terraceName, 'terrace', 0, coreY + coreD + rearMainD, houseW, terraceD));
-        doors.push(makeDoor(fi, dIdx++, rearName, terraceName, houseW * 0.5, coreY + coreD + rearMainD, 0.9, 'balcony', 1));
+        doors.push(
+          makeDoor(
+            fi,
+            dIdx++,
+            rearCorrName,
+            terraceName,
+            corrW * 0.5,
+            coreY + coreD + rearMainD,
+            Math.min(0.85, corrW - 0.12),
+            'balcony',
+            1
+          )
+        );
+      } else {
+        rooms.push(
+          makeRoom(
+            fi,
+            rearKind === 'bedroom' ? `bed-${bedsPlaced}` : rearKind,
+            rearName,
+            rearKind,
+            0,
+            coreY + coreD,
+            houseW,
+            rearMainD
+          )
+        );
+        doors.push(makeDoor(fi, dIdx++, corrName, rearName, corrW * 0.5, coreY + coreD, Math.min(0.85, corrW - 0.12), 'interior', 1));
+        windows.push(makeWin(fi, wIdx++, rearName, 'rear', houseW * 0.35, Math.min(1.4, houseW * 0.32)));
+
+        if (addRearTerrace && terraceD > 0) {
+          // Ultra-narrow lot fallback: explicitly label as private bedroom balcony
+          const terraceName = rearKind === 'bedroom' ? 'Ban công riêng PN' : isTopFloor ? 'Sân phơi' : 'Ban công sau';
+          rooms.push(makeRoom(fi, 'terrace', terraceName, 'terrace', 0, coreY + coreD + rearMainD, houseW, terraceD));
+          doors.push(makeDoor(fi, dIdx++, rearName, terraceName, houseW * 0.5, coreY + coreD + rearMainD, 0.85, 'balcony', 1));
+        }
       }
     }
 
@@ -258,10 +315,11 @@ export function buildNarrowTownhouse(
 
 /**
  * 2. NHÀ PHỐ THANG MÁY (Townhouse with Elevator, 2-5 floors)
- * Fix #3 applied:
- *  - Left of core: Sảnh + Cầu thang (full coreD height)
- *  - Right-front of core: Giếng thang máy (1.4×1.4m, door opens directly to Sảnh)
- *  - Right-rear of core: WC (door opens DIRECTLY to Sảnh — NEVER walks through Kho!)
+ * Straight-Spine Circulation:
+ *  - Left spine: Mandatory `Hành lang` (1.0 - 1.18m) running straight through the core
+ *  - Right of corridor: [Cầu thang (front)] + [Thang máy (1.4x1.4m)] + [WC (rear, >= 1.0x1.8m)]
+ *    -> ALL THREE (Stair, Elevator, WC) open DIRECTLY onto `Hành lang`!
+ *  - Upper floors rear terrace (`Ban công sau` / `Sân phơi`) accessed via colinear `Hành lang sau` without crossing bedroom.
  */
 export function buildTownhouseElevator(program: DesignProgram): EngineDesign {
   const { lotW, lotD, frontYard, rearYard, houseW, houseD } = computeOuterAndInner(program);
@@ -269,15 +327,24 @@ export function buildTownhouseElevator(program: DesignProgram): EngineDesign {
   const targetBeds = clamp(Math.round(program.bedrooms || 4), 2, 8);
   const hasSideWin = (program.sideWindowCount ?? 0) > 0;
 
-  // Lock elevator shaft >= 1.4x1.4m and WC >= 1.5x1.7m
-  const elevW = r2(clamp(houseW * 0.28, 1.35, 1.6));
+  const corrW = r2(clamp(houseW * 0.22, 1.0, 1.18));
+  const rightW = r2(houseW - corrW);
+
+  const stairD = r2(clamp(houseD * 0.15, 1.6, 1.95));
   const elevD = 1.4;
-  const wcD = r2(clamp(houseD * 0.14, 1.65, 2.0));
-  const coreD = r2(elevD + wcD);
-  const stairW = r2(Math.max(2.1, houseW - elevW));
-  const coreY = r2(clamp((houseD - coreD) * 0.44, 2.7, houseD - coreD - 2.7));
+  const wcD = r2(clamp(houseD * 0.12, 1.35, 1.6));
+  const coreD = r2(stairD + elevD + wcD);
+  const coreY = r2(clamp((houseD - coreD) * 0.46, 2.4, houseD - coreD - 2.4));
   const frontD = coreY;
   const rearD = r2(houseD - coreY - coreD);
+
+  const rawElevW = r2(Math.min(rightW, clamp(rightW * 0.42, 1.4, 1.65)));
+  const elevW = r2(rightW - rawElevW) > 0.25 ? rawElevW : rightW;
+  const elevSideW = r2(rightW - elevW);
+  const rawWcW = r2(Math.min(rightW, Math.max(1.85, wcD * 2.15)));
+  const wcW = r2(rightW - rawWcW) > 0.25 ? rawWcW : rightW;
+  const wcExtraW = r2(rightW - wcW);
+  const corrOpenW = r2(Math.min(0.95, corrW - 0.08));
 
   const floors: EngineFloor[] = [];
   let bedsPlaced = 0;
@@ -289,33 +356,47 @@ export function buildTownhouseElevator(program: DesignProgram): EngineDesign {
     let dIdx = 1;
     let wIdx = 1;
 
-    const stairName = 'Sảnh + Cầu thang';
+    const corrName = 'Hành lang';
+    const stairName = 'Cầu thang';
     const wcName = `WC${fi}`;
 
-    rooms.push(makeRoom(fi, 'stair', stairName, 'stair', 0, coreY, stairW, coreD));
-    rooms.push(makeRoom(fi, 'elevator', 'Thang máy', 'elevator', stairW, coreY, elevW, elevD));
-    rooms.push(makeRoom(fi, 'wc', wcName, 'wc', stairW, coreY + elevD, elevW, wcD));
+    rooms.push(makeRoom(fi, 'corridor', corrName, 'corridor', 0, coreY, corrW, coreD));
+    rooms.push(makeRoom(fi, 'stair', stairName, 'stair', corrW, coreY, rightW, stairD));
+    rooms.push(makeRoom(fi, 'elevator', 'Thang máy', 'elevator', corrW, coreY + stairD, elevW, elevD));
+    if (elevSideW > 0.01) {
+      rooms.push(makeRoom(fi, 'lightwell', 'Giếng trời thang', 'lightwell', corrW + elevW, coreY + stairD, elevSideW, elevD));
+    }
+    rooms.push(makeRoom(fi, 'wc', wcName, 'wc', corrW, coreY + stairD + elevD, wcW, wcD));
+    if (wcExtraW > 0.01) {
+      rooms.push(makeRoom(fi, 'lightwell', 'Giếng trời kỹ thuật', 'lightwell', corrW + wcW, coreY + stairD + elevD, wcExtraW, wcD));
+    }
 
-    // Both Elevator and WC open DIRECTLY to Sảnh + Cầu thang (zero walking through storage!)
-    doors.push(makeDoor(fi, dIdx++, stairName, 'Thang máy', stairW, coreY + elevD * 0.5, 0.85, 'interior', 1));
-    doors.push(makeDoor(fi, dIdx++, stairName, wcName, stairW, coreY + elevD + wcD * 0.5, 0.75, 'interior', 1));
-    windows.push(makeWin(fi, wIdx++, wcName, hasSideWin ? 'right' : 'mechanical', wcD * 0.5, 0.6, !hasSideWin));
+    // Stair, Elevator & WC all open DIRECTLY onto Hành lang
+    doors.push(makeDoor(fi, dIdx++, corrName, stairName, corrW, coreY + stairD * 0.5, r2(Math.min(1.05, stairD - 0.3)), 'open-arch', 1));
+    doors.push(makeDoor(fi, dIdx++, corrName, 'Thang máy', corrW, coreY + stairD + elevD * 0.5, 0.85, 'interior', 1));
+    doors.push(makeDoor(fi, dIdx++, corrName, wcName, corrW, coreY + stairD + elevD + wcD * 0.5, 0.75, 'interior', 1));
+    windows.push(makeWin(fi, wIdx++, wcName, hasSideWin && wcExtraW <= 0.35 ? 'right' : 'mechanical', wcD * 0.5, 0.6, !hasSideWin || wcExtraW > 0.35));
 
     if (fi === 1) {
       rooms.push(makeRoom(fi, 'living', 'Phòng khách', 'living', 0, 0, houseW, frontD));
       doors.push(makeDoor(fi, dIdx++, 'OUTSIDE', 'Phòng khách', Math.min(1.3, houseW * 0.28), 0, 1.4, 'main', 1));
-      doors.push(makeDoor(fi, dIdx++, 'Phòng khách', stairName, stairW * 0.5, coreY, Math.min(1.2, stairW * 0.5), 'open-arch', 1));
+      doors.push(makeDoor(fi, dIdx++, 'Phòng khách', corrName, corrW * 0.5, coreY, corrOpenW, 'open-arch', 1));
       windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'front', houseW * 0.55, Math.min(1.8, houseW * 0.38)));
 
       rooms.push(makeRoom(fi, 'kitchen', 'Bếp & Phòng ăn', 'kitchen', 0, coreY + coreD, houseW, rearD));
-      doors.push(makeDoor(fi, dIdx++, stairName, 'Bếp & Phòng ăn', stairW * 0.5, coreY + coreD, Math.min(1.1, stairW * 0.48), 'open-arch', 1));
+      doors.push(makeDoor(fi, dIdx++, corrName, 'Bếp & Phòng ăn', corrW * 0.5, coreY + coreD, corrOpenW, 'open-arch', 1));
       doors.push(makeDoor(fi, dIdx++, 'Bếp & Phòng ăn', 'REAR', houseW * 0.72, houseD, 0.9, 'rear', -1));
       windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'rear', houseW * 0.25, Math.min(1.6, houseW * 0.35)));
     } else {
       const isTopFloor = fi === totalFloors;
+      const bedsStillNeeded = Math.max(0, targetBeds - bedsPlaced);
+      const putAltarFront = isTopFloor && bedsStillNeeded <= 1;
       let frontName: string;
       let frontKind: EngineRoom['kind'];
-      if (bedsPlaced < targetBeds && (!isTopFloor || targetBeds - bedsPlaced >= 1)) {
+      if (putAltarFront) {
+        frontName = 'Phòng thờ';
+        frontKind = 'altar';
+      } else if (bedsPlaced < targetBeds) {
         bedsPlaced++;
         frontName = bedsPlaced === 1 ? 'Phòng ngủ 1 (Master)' : `Phòng ngủ ${bedsPlaced}`;
         frontKind = 'bedroom';
@@ -325,15 +406,16 @@ export function buildTownhouseElevator(program: DesignProgram): EngineDesign {
       }
 
       rooms.push(makeRoom(fi, frontKind === 'bedroom' ? `bed-${bedsPlaced}` : 'altar', frontName, frontKind, 0, 0, houseW, frontD));
-      doors.push(makeDoor(fi, dIdx++, stairName, frontName, stairW * 0.5, coreY, 0.85, 'interior', -1));
+      doors.push(makeDoor(fi, dIdx++, corrName, frontName, corrW * 0.5, coreY, Math.min(0.85, corrW - 0.12), 'interior', -1));
       if (program.hasBalcony) {
         doors.push(makeDoor(fi, dIdx++, frontName, 'BALCONY', houseW * 0.3, 0, 1.1, 'balcony', 1));
       }
       windows.push(makeWin(fi, wIdx++, frontName, 'front', houseW * 0.55, Math.min(1.8, houseW * 0.38)));
 
-      const addRearTerrace = rearD >= 4.4;
-      const terraceD = addRearTerrace ? r2(clamp(rearD * 0.28, 1.3, 1.8)) : 0;
+      const addRearTerrace = rearD >= 3.85;
+      const terraceD = addRearTerrace ? r2(clamp(rearD * 0.28, 1.15, 1.55)) : 0;
       const rearMainD = r2(rearD - terraceD);
+      const canFitRearCorridor = addRearTerrace && rightW >= 2.35;
 
       let rearName: string;
       let rearKind: EngineRoom['kind'];
@@ -342,29 +424,56 @@ export function buildTownhouseElevator(program: DesignProgram): EngineDesign {
         rearName = `Phòng ngủ ${bedsPlaced}`;
         rearKind = 'bedroom';
       } else {
-        rearName = 'Sinh hoạt chung';
-        rearKind = 'family';
+        rearName = isTopFloor && frontKind !== 'altar' ? 'Phòng thờ & Làm việc' : 'Sinh hoạt chung';
+        rearKind = isTopFloor && frontKind !== 'altar' ? 'altar' : 'family';
       }
 
-      rooms.push(
-        makeRoom(
-          fi,
-          rearKind === 'bedroom' ? `bed-${bedsPlaced}` : 'family',
-          rearName,
-          rearKind,
-          0,
-          coreY + coreD,
-          houseW,
-          rearMainD
-        )
-      );
-      doors.push(makeDoor(fi, dIdx++, stairName, rearName, stairW * 0.5, coreY + coreD, 0.85, 'interior', 1));
-      windows.push(makeWin(fi, wIdx++, rearName, 'rear', houseW * 0.35, Math.min(1.4, houseW * 0.32)));
+      if (canFitRearCorridor) {
+        const rearCorrName = 'Hành lang sau';
+        rooms.push(makeRoom(fi, 'corridor-rear', rearCorrName, 'corridor', 0, coreY + coreD, corrW, rearMainD));
+        doors.push(makeDoor(fi, dIdx++, corrName, rearCorrName, corrW * 0.5, coreY + coreD, corrOpenW, 'open-arch', 1));
 
-      if (addRearTerrace && terraceD > 0) {
+        rooms.push(
+          makeRoom(
+            fi,
+            rearKind === 'bedroom' ? `bed-${bedsPlaced}` : rearKind,
+            rearName,
+            rearKind,
+            corrW,
+            coreY + coreD,
+            rightW,
+            rearMainD
+          )
+        );
+        doors.push(makeDoor(fi, dIdx++, rearCorrName, rearName, corrW, coreY + coreD + rearMainD * 0.45, 0.85, 'interior', 1));
+        windows.push(makeWin(fi, wIdx++, rearName, 'rear', rightW * 0.5, Math.min(1.3, rightW * 0.4)));
+
         const terraceName = isTopFloor ? 'Sân phơi' : 'Ban công sau';
         rooms.push(makeRoom(fi, 'terrace', terraceName, 'terrace', 0, coreY + coreD + rearMainD, houseW, terraceD));
-        doors.push(makeDoor(fi, dIdx++, rearName, terraceName, houseW * 0.5, coreY + coreD + rearMainD, 0.9, 'balcony', 1));
+        doors.push(
+          makeDoor(fi, dIdx++, rearCorrName, terraceName, corrW * 0.5, coreY + coreD + rearMainD, Math.min(0.85, corrW - 0.12), 'balcony', 1)
+        );
+      } else {
+        rooms.push(
+          makeRoom(
+            fi,
+            rearKind === 'bedroom' ? `bed-${bedsPlaced}` : rearKind,
+            rearName,
+            rearKind,
+            0,
+            coreY + coreD,
+            houseW,
+            rearMainD
+          )
+        );
+        doors.push(makeDoor(fi, dIdx++, corrName, rearName, corrW * 0.5, coreY + coreD, Math.min(0.85, corrW - 0.12), 'interior', 1));
+        windows.push(makeWin(fi, wIdx++, rearName, 'rear', houseW * 0.35, Math.min(1.4, houseW * 0.32)));
+
+        if (addRearTerrace && terraceD > 0) {
+          const terraceName = rearKind === 'bedroom' ? 'Ban công riêng PN' : isTopFloor ? 'Sân phơi' : 'Ban công sau';
+          rooms.push(makeRoom(fi, 'terrace', terraceName, 'terrace', 0, coreY + coreD + rearMainD, houseW, terraceD));
+          doors.push(makeDoor(fi, dIdx++, rearName, terraceName, houseW * 0.5, coreY + coreD + rearMainD, 0.85, 'balcony', 1));
+        }
       }
     }
 
@@ -683,10 +792,10 @@ export function buildSingleStory(program: DesignProgram): EngineDesign {
       windows.push(makeWin(1, wIdx++, 'WC1', 'rear', w1 * 0.4, 0.6));
 
       if (secondIsWc) {
-        rooms.push(makeRoom(1, 'wc-2', 'WC2', 'wc', rightX + w1, bedsZoneD, w2, wcD));
+        rooms.push(makeRoom(1, 'wc-2', 'WC2 (Riêng PN)', 'wc', rightX + w1, bedsZoneD, w2, wcD));
         const lastBedName = bedCount >= 2 ? 'Phòng ngủ Master' : 'Phòng ngủ 1';
-        doors.push(makeDoor(1, dIdx++, lastBedName, 'WC2', rightX + w1 + w2 * 0.5, bedsZoneD, 0.75, 'interior', 1));
-        windows.push(makeWin(1, wIdx++, 'WC2', 'rear', w2 * 0.4, 0.6));
+        doors.push(makeDoor(1, dIdx++, lastBedName, 'WC2 (Riêng PN)', rightX + w1 + w2 * 0.5, bedsZoneD, 0.75, 'interior', 1));
+        windows.push(makeWin(1, wIdx++, 'WC2 (Riêng PN)', 'rear', w2 * 0.4, 0.6));
       } else {
         rooms.push(makeRoom(1, 'laundry', 'Giặt + Kho', 'laundry', rightX + w1, bedsZoneD, w2, wcD));
         doors.push(makeDoor(1, dIdx++, 'Giặt + Kho', 'REAR', rightX + w1 + w2 * 0.5, houseD, 0.8, 'rear', -1));
@@ -1040,6 +1149,31 @@ export function buildBasementFloor(design: EngineDesign): EngineFloor {
   windows.push(makeWin(0, wIdx++, garaName, 'mechanical', coreY * 0.5, 0.8, true));
 
   // Middle core: Stacked Stair + Elevator (if any) + Technical room beside
+  const fullCoreEnd = f1Elev ? Math.max(coreY + coreD, f1Elev.y + f1Elev.d) : coreY + coreD;
+  const fullCoreD = r2(fullCoreEnd - coreY);
+  const elevStackedBelowStair = Boolean(f1Elev && Math.abs(f1Elev.y - (coreY + coreD)) < 0.12);
+
+  if (elevStackedBelowStair && f1Elev && stairX > 0.2) {
+    // Straight-spine corridor on left + stacked stair & elevator on right
+    rooms.push(makeRoom(0, 'corridor', 'Hành lang hầm', 'corridor', 0, coreY, stairX, fullCoreD));
+    doors.push(makeDoor(0, dIdx++, garaName, 'Hành lang hầm', stairX * 0.5, coreY, Math.min(0.95, stairX - 0.08), 'open-arch', 1));
+    rooms.push(makeRoom(0, 'stair', 'Sảnh + Cầu thang hầm', 'stair', stairX, coreY, stairW, coreD));
+    doors.push(makeDoor(0, dIdx++, 'Hành lang hầm', 'Sảnh + Cầu thang hầm', stairX, coreY + coreD * 0.5, Math.min(1.0, coreD - 0.3), 'open-arch', 1));
+    rooms.push(makeRoom(0, 'elevator', 'Thang máy', 'elevator', f1Elev.x, f1Elev.y, f1Elev.w, f1Elev.d));
+    doors.push(makeDoor(0, dIdx++, 'Hành lang hầm', 'Thang máy', f1Elev.x, f1Elev.y + f1Elev.d * 0.5, 0.85, 'interior', 1));
+    const remRightW = r2(houseW - (f1Elev.x + f1Elev.w));
+    if (remRightW > 0.01) {
+      rooms.push(makeRoom(0, 'lightwell', 'Kỹ thuật thang', 'lightwell', f1Elev.x + f1Elev.w, f1Elev.y, remRightW, f1Elev.d));
+    }
+    const rearD = r2(houseD - fullCoreEnd);
+    if (rearD >= 1.5) {
+      rooms.push(makeRoom(0, 'storage', 'Kho hầm & Khu xe máy', 'storage', 0, fullCoreEnd, houseW, rearD));
+      doors.push(makeDoor(0, dIdx++, 'Hành lang hầm', 'Kho hầm & Khu xe máy', stairX * 0.5, fullCoreEnd, Math.min(0.95, stairX - 0.08), 'interior', 1));
+      windows.push(makeWin(0, wIdx++, 'Kho hầm & Khu xe máy', 'rear', houseW * 0.4, 0.8, true));
+    }
+    return { floor: 0, rooms, doors, windows, beds: [] };
+  }
+
   rooms.push(makeRoom(0, 'stair', 'Sảnh + Cầu thang hầm', 'stair', stairX, coreY, stairW, coreD));
   doors.push(makeDoor(0, dIdx++, garaName, 'Sảnh + Cầu thang hầm', stairX + stairW * 0.5, coreY, Math.min(1.1, stairW * 0.5), 'interior', 1));
 
@@ -1097,6 +1231,29 @@ export function buildMezzanineFloor(design: EngineDesign): EngineFloor {
   rooms.push(makeRoom(15, 'void', 'Thông tầng (Nhìn xuống T1)', 'void', 0, 0, houseW, coreY));
 
   // Middle stacked core
+  const fullCoreEnd = f1Elev ? Math.max(coreY + coreD, f1Elev.y + f1Elev.d) : coreY + coreD;
+  const fullCoreD = r2(fullCoreEnd - coreY);
+  const elevStackedBelowStair = Boolean(f1Elev && Math.abs(f1Elev.y - (coreY + coreD)) < 0.12);
+
+  if (elevStackedBelowStair && f1Elev && stairX > 0.2) {
+    rooms.push(makeRoom(15, 'corridor', 'Hành lang lửng', 'corridor', 0, coreY, stairX, fullCoreD));
+    rooms.push(makeRoom(15, 'stair', 'Sảnh + Cầu thang lửng', 'stair', stairX, coreY, stairW, coreD));
+    doors.push(makeDoor(15, dIdx++, 'Hành lang lửng', 'Sảnh + Cầu thang lửng', stairX, coreY + coreD * 0.5, Math.min(1.0, coreD - 0.3), 'open-arch', 1));
+    rooms.push(makeRoom(15, 'elevator', 'Thang máy', 'elevator', f1Elev.x, f1Elev.y, f1Elev.w, f1Elev.d));
+    doors.push(makeDoor(15, dIdx++, 'Hành lang lửng', 'Thang máy', f1Elev.x, f1Elev.y + f1Elev.d * 0.5, 0.85, 'interior', 1));
+    const remRightW = r2(houseW - (f1Elev.x + f1Elev.w));
+    if (remRightW > 0.01) {
+      rooms.push(makeRoom(15, 'lightwell', 'Giếng trời thang', 'lightwell', f1Elev.x + f1Elev.w, f1Elev.y, remRightW, f1Elev.d));
+    }
+    const rearD = r2(houseD - fullCoreEnd);
+    if (rearD >= 2.0) {
+      rooms.push(makeRoom(15, 'family', 'Phòng khách lửng / Sinh hoạt', 'family', 0, fullCoreEnd, houseW, rearD));
+      doors.push(makeDoor(15, dIdx++, 'Hành lang lửng', 'Phòng khách lửng / Sinh hoạt', stairX * 0.5, fullCoreEnd, Math.min(0.95, stairX - 0.08), 'open-arch', 1));
+      windows.push(makeWin(15, wIdx++, 'Phòng khách lửng / Sinh hoạt', 'rear', houseW * 0.35, Math.min(1.6, houseW * 0.38)));
+    }
+    return { floor: 1.5, rooms, doors, windows, beds: [] };
+  }
+
   rooms.push(makeRoom(15, 'stair', 'Sảnh + Cầu thang lửng', 'stair', stairX, coreY, stairW, coreD));
   if (f1Elev) {
     rooms.push(makeRoom(15, 'elevator', 'Thang máy', 'elevator', f1Elev.x, f1Elev.y, f1Elev.w, f1Elev.d));

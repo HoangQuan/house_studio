@@ -212,6 +212,8 @@ export function engineKindToRoomType(kind: EngineRoomKind): RoomType {
       return 'garage-room';
     case 'courtyard':
       return 'balcony';
+    case 'corridor':
+      return 'hallway';
     default:
       return 'storage';
   }

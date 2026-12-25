@@ -255,12 +255,17 @@ export function validateEngineDesign(design: EngineDesign): ValidationReport {
       for (const nxt of adj.get(cur) || []) {
         if (seen.has(nxt)) continue;
         const nxtRoom = roomsByName.get(nxt);
-        // Never traverse through private rooms (except ensuite WC or terrace attached to bedroom)
+        // Never traverse through private rooms (ONLY explicitly labeled private balcony 'riêng' or ensuite 'Master/riêng' WC may connect to a bedroom!)
+        const isExplicitPrivateTerrace =
+          nxtRoom?.kind === 'terrace' && nxtRoom.name.toLowerCase().includes('riêng');
+        const isExplicitEnsuiteWc =
+          nxtRoom?.kind === 'wc' &&
+          (nxtRoom.name.toLowerCase().includes('master') || nxtRoom.name.toLowerCase().includes('riêng'));
         if (
           curRoom &&
           PRIVATE_KINDS.has(curRoom.kind) &&
           !entries.includes(cur) &&
-          !(nxtRoom && (nxtRoom.kind === 'terrace' || nxtRoom.kind === 'wc'))
+          !(isExplicitPrivateTerrace || isExplicitEnsuiteWc)
         ) {
           continue;
         }
@@ -331,6 +336,15 @@ export function validateEngineDesign(design: EngineDesign): ValidationReport {
             message: `Tầng ${fi}: ${room.name} dạng ống (${room.w.toFixed(1)}×${room.d.toFixed(1)}m)`,
           });
         }
+      }
+
+      if (room.kind === 'corridor' && minSide < 0.95) {
+        errors.push({
+          floor: fi,
+          code: 'CORRIDOR_TOO_NARROW',
+          severity: 'error',
+          message: `Tầng ${fi}: ${room.name} quá hẹp (${minSide.toFixed(2)}m < 0,95m)`,
+        });
       }
 
       if (room.kind === 'corridor' && minSide > 1.55) {

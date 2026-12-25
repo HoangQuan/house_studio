@@ -40,7 +40,8 @@ export type RoomType =
   | 'kids'
   | 'garage-room'
   | 'skylight'
-  | 'tea-room';
+  | 'tea-room'
+  | 'hallway';
 
 export interface ExplicitRoomSpec {
   id: string;

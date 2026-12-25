@@ -32,6 +32,7 @@ const ROOM_FILLS: Record<RoomRect['type'], string> = {
   'garage-room': '#F1F5F9',
   skylight: '#DCFCE7',
   'tea-room': '#FEF3C7',
+  hallway: '#F3EFE6',
 };
 
 export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
@@ -337,11 +338,13 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 <div className="absolute right-0 top-9 z-30 w-52 bg-white rounded-xl border border-stone-200 shadow-xl p-1.5 space-y-0.5">
                   {(
                     [
+                      ['hallway', 'Hành lang / Sảnh chung'],
                       ['bedroom', 'Phòng ngủ mới'],
                       ['study', 'Phòng đọc sách / Làm việc'],
                       ['gym', 'Phòng Gym / Tập thể dục'],
                       ['altar', 'Phòng thờ'],
                       ['bathroom', 'Nhà vệ sinh (WC)'],
+                      ['balcony', 'Ban công / Sân phơi'],
                       ['storage', 'Phòng kho'],
                     ] as Array<[RoomType, string]>
                   ).map(([rt, lbl]) => (
@@ -1166,6 +1169,128 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
               </g>
             );
           })}
+
+          {/* ================= SYNCED MANUAL WALLS, PARTITIONS & DOORS (FROM 3D CATALOG -> 2D) ================= */}
+          {auxFloorMode === 'none' &&
+            (config.interior?.placedItems || [])
+              .filter(
+                (it) =>
+                  it.floor === activeFloorNum &&
+                  (it.kind === 'wall-custom' ||
+                    it.kind === 'partition-slat' ||
+                    it.kind === 'partition-glass' ||
+                    it.kind === 'partition-gypsum' ||
+                    it.kind === 'partition-brick' ||
+                    it.kind === 'door-single' ||
+                    it.kind === 'door-double' ||
+                    it.kind === 'window-custom')
+              )
+              .map((item) => {
+                const cx = toX(item.x);
+                const cy = toY(item.z);
+                const deg = -((item.rotY || 0) * 180) / Math.PI;
+                const sc = item.scaleW || 1;
+
+                if (item.kind === 'door-single' || item.kind === 'door-double') {
+                  const realW = (item.kind === 'door-double' ? 1.55 : 0.95) * sc;
+                  const pxW = toS(realW);
+                  const half = pxW / 2;
+                  return (
+                    <g key={item.id} transform={`translate(${cx}, ${cy}) rotate(${deg})`} pointerEvents="none">
+                      {/* Clear wall break */}
+                      <rect x={-half} y={-4} width={pxW} height={8} fill="#FFFFFF" />
+                      {/* Door jambs */}
+                      <rect x={-half - 2} y={-4} width={3} height={8} fill="#78350F" />
+                      <rect x={half - 1} y={-4} width={3} height={8} fill="#78350F" />
+                      {item.kind === 'door-double' ? (
+                        <>
+                          <line x1={-half} y1={0} x2={-half} y2={-half} stroke="#B45309" strokeWidth={2} />
+                          <path
+                            d={`M ${-half} ${-half} A ${half} ${half} 0 0 1 0 0`}
+                            fill="none"
+                            stroke="#D97706"
+                            strokeWidth={1.1}
+                            strokeDasharray="3 2"
+                          />
+                          <line x1={half} y1={0} x2={half} y2={-half} stroke="#B45309" strokeWidth={2} />
+                          <path
+                            d={`M ${half} ${-half} A ${half} ${half} 0 0 0 0 0`}
+                            fill="none"
+                            stroke="#D97706"
+                            strokeWidth={1.1}
+                            strokeDasharray="3 2"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <line x1={-half} y1={0} x2={-half} y2={-pxW} stroke="#B45309" strokeWidth={2.1} />
+                          <path
+                            d={`M ${-half} ${-pxW} A ${pxW} ${pxW} 0 0 1 ${half} 0`}
+                            fill="none"
+                            stroke="#D97706"
+                            strokeWidth={1.2}
+                            strokeDasharray="3 2"
+                          />
+                        </>
+                      )}
+                      <text x={0} y={13} textAnchor="middle" fontSize="8" fontWeight="700" fill="#92400E">
+                        Cửa {realW.toFixed(1)}m
+                      </text>
+                    </g>
+                  );
+                }
+
+                if (item.kind === 'window-custom') {
+                  const realW = 1.3 * sc;
+                  const pxW = toS(realW);
+                  return (
+                    <g key={item.id} transform={`translate(${cx}, ${cy}) rotate(${deg})`} pointerEvents="none">
+                      <rect x={-pxW / 2} y={-3.5} width={pxW} height={7} fill="#E0F2FE" stroke="#0284C7" strokeWidth={1.4} />
+                      <line x1={-pxW / 2} y1={0} x2={pxW / 2} y2={0} stroke="#0369A1" strokeWidth={1} />
+                    </g>
+                  );
+                }
+
+                // Manual wall or partition (`wall-custom`, `partition-*`)
+                const baseW = item.kind === 'wall-custom' ? 2.0 : 1.8;
+                const realW = Math.max(0.8, baseW * sc);
+                const pxW = toS(realW);
+                const half = pxW / 2;
+                const isBrick = item.kind === 'partition-brick';
+                const isGlass = item.kind === 'partition-glass';
+                const isWood = item.kind === 'partition-slat';
+                const isPunchedWall = item.kind === 'wall-custom' && Boolean(item.powerOn);
+                const fillHex = isBrick ? '#B4533C' : isGlass ? '#38BDF8' : isWood ? '#9C663B' : '#292524';
+                const strokeHex = isGlass ? '#0284C7' : '#1C1917';
+                const gapPx = isPunchedWall ? Math.min(pxW * 0.48, toS(0.95)) : 0;
+
+                return (
+                  <g key={item.id} transform={`translate(${cx}, ${cy}) rotate(${deg})`} pointerEvents="none">
+                    {isPunchedWall && gapPx > 8 ? (
+                      <>
+                        <rect x={-half} y={-3.5} width={half - gapPx / 2} height={7} fill={fillHex} stroke={strokeHex} strokeWidth={0.8} />
+                        <rect x={gapPx / 2} y={-3.5} width={half - gapPx / 2} height={7} fill={fillHex} stroke={strokeHex} strokeWidth={0.8} />
+                        <line x1={-gapPx / 2} y1={0} x2={gapPx / 2} y2={0} stroke="#D97706" strokeWidth={1.2} strokeDasharray="3 2" />
+                      </>
+                    ) : (
+                      <rect
+                        x={-half}
+                        y={-3.5}
+                        width={pxW}
+                        height={7}
+                        fill={fillHex}
+                        fillOpacity={isGlass ? 0.45 : 0.92}
+                        stroke={strokeHex}
+                        strokeWidth={0.9}
+                        strokeDasharray={isWood ? '4 2' : undefined}
+                      />
+                    )}
+                    <text x={0} y={-6} textAnchor="middle" fontSize="8" fontWeight="700" fill="#44403C">
+                      {isBrick ? 'Vách gạch' : isGlass ? 'Vách kính' : isWood ? 'Lam gỗ' : 'Tường ngăn'} {realW.toFixed(1)}m
+                    </text>
+                  </g>
+                );
+              })}
 
           {/* ================= ARCHITECTURAL DIMENSION LINES ================= */}
           {/* Top Width Dimension */}

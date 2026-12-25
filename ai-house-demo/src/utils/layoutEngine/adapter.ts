@@ -97,12 +97,42 @@ function convertSingleEngineFloor(
     }
 
     if (er.kind === 'corridor') {
-      corridor = {
-        cx,
-        cz,
-        width: round1(w),
-        depth: round1(d),
-      };
+      if (!corridor) {
+        corridor = {
+          cx,
+          cz,
+          width: round1(w),
+          depth: round1(d),
+        };
+      } else {
+        // Merge colinear corridor segments (e.g. middle Hành lang + Hành lang sau) into one continuous spine,
+        // or keep as a hallway room if perpendicular
+        const sameX = Math.abs(corridor.cx - cx) < 0.15 && Math.abs(corridor.width - round1(w)) < 0.15;
+        if (sameX) {
+          const minZ = Math.min(corridor.cz - corridor.depth / 2, cz - d / 2);
+          const maxZ = Math.max(corridor.cz + corridor.depth / 2, cz + d / 2);
+          corridor = {
+            cx: corridor.cx,
+            cz: (minZ + maxZ) / 2,
+            width: corridor.width,
+            depth: round1(maxZ - minZ),
+          };
+        } else {
+          const dispW = round1(w);
+          const dispD = round1(d);
+          rooms.push({
+            id: er.id,
+            floor: engFloor.floor,
+            type: 'hallway',
+            label: er.name,
+            cx,
+            cz,
+            width: dispW,
+            depth: dispD,
+            areaM2: round1(dispW * dispD),
+          });
+        }
+      }
       roomIdByName.set(er.name, 'corridor');
       continue;
     }
