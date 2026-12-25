@@ -1315,7 +1315,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   return;
                 }
               }
-              if (cameraModeRef.current === 'exterior') {
+              const dragKeyEarly = cur.userData?.draggableKey as InteriorObjectType | undefined;
+              if (cameraModeRef.current === 'exterior' && dragKeyEarly !== 'gardenTree') {
                 cur = cur.parent;
                 continue;
               }
@@ -1623,7 +1624,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           if (objType === 'ceiling' && cameraModeRef.current === 'inside' && hit.point.y < camera.position.y) {
             continue;
           }
-          if (objType && (cameraModeRef.current !== 'exterior' || objType === 'door' || objType === 'window' || objType === 'roof')) {
+          if (
+            objType &&
+            (cameraModeRef.current !== 'exterior' ||
+              objType === 'door' ||
+              objType === 'window' ||
+              objType === 'roof' ||
+              objType === 'gardenTree')
+          ) {
             setSelectedObject(objType);
             setSelectedWallId((hit.object.userData?.wallId as string) || null);
             setSelectedWallRoomId((hit.object.userData?.wallRoomId as string) || null);
@@ -6293,13 +6301,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               addCatBox(0.38, 0.44, 0.38, cx, 0.32, 0.62, lightWoodMat);
             });
           } else if (item.kind === 'plant-pot') {
-            const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.38, 12), whiteCeramicMat);
-            pot.position.set(0, 0.3, 0);
+            const pSc = Math.max(0.5, Math.min(1.5, item.scaleW || 1));
+            const pot = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.18 * pSc, 0.13 * pSc, 0.34 * pSc, 14),
+              whiteCeramicMat
+            );
+            pot.position.set(0, 0.1 + 0.17 * pSc, 0);
             pot.userData.interiorObject = 'catalogItem';
             pot.userData.catalogItemId = item.id;
             catGroup.add(pot);
-            const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 1), itemColorMat);
-            foliage.position.set(0, 0.82, 0);
+            const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32 * pSc, 1), itemColorMat);
+            foliage.position.set(0, 0.1 + 0.34 * pSc + 0.28 * pSc, 0);
             foliage.userData.interiorObject = 'catalogItem';
             foliage.userData.catalogItemId = item.id;
             catGroup.add(foliage);
@@ -7282,25 +7294,33 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const gScale = Math.max(0.5, Math.min(1.4, interiorCfg.gardenTreeScale ?? 1.0));
         const gOff = interiorCfg.objectOffsets?.gardenTree || { dx: 0, dz: 0, rotY: 0 };
 
-        // Base canopy radius proportional to available front setback so canopy NEVER overflows lot boundary or clips house walls!
-        const maxFrontR = Math.max(0.28, Math.min(0.62, (setback - 0.5) * 0.36));
+        // Base canopy radius strictly inside fence (fenceZ = D/2 - 0.15) & clear of parked car/garage!
+        const fenceInnerZ = D / 2 - 0.22;
+        const availYardD = Math.max(0.6, fenceInnerZ - frontZ - 0.25);
+        const hasParkedCar = Boolean(config.hasCar || config.hasGarage);
+        const maxFrontR = Math.max(0.24, Math.min(hasParkedCar ? 0.42 : 0.56, availYardD * 0.28));
         const crownR = maxFrontR * gScale;
         const treeGroup = new THREE.Group();
-        const clampedDx = Math.max(-W / 2 + crownR + 0.5, Math.min(W / 2 - crownR - 0.5, gOff.dx));
-        const clampedDz = Math.max(-setback * 0.35, Math.min(setback * 0.35, gOff.dz));
+        const clampedDx = Math.max(-W / 2 + crownR + 0.35, Math.min(W / 2 - crownR - 0.35, gOff.dx));
+        const clampedDz = Math.max(-availYardD * 0.25, Math.min(availYardD * 0.25, gOff.dz));
         treeGroup.position.set(clampedDx, 0, clampedDz);
         treeGroup.rotation.y = gOff.rotY || 0;
         treeGroup.userData.draggableKey = 'gardenTree';
         treeGroup.userData.floorY = 0.05;
 
+        // Compute parked car side so trees NEVER touch car roof!
+        const f1MainDoorForTree = buildingLayouts[0]?.doors?.find((d) => d.kind === 'main');
+        const mainDoorXForTree = f1MainDoorForTree ? f1MainDoorForTree.x : 0;
+        const carSideSignForTree = mainDoorXForTree <= 0.1 ? 1 : -1;
+
         const addYardTree = (rawTx: number, rawTz: number, localScale = 1) => {
-          const r = Math.min(0.68, crownR * localScale);
-          // Hard-clamp strictly inside lot boundaries [-W/2 + r + 0.14, W/2 - r - 0.14] x [-D/2 + r + 0.14, D/2 - r - 0.14]
-          const tx = Math.max(-W / 2 + r + 0.14, Math.min(W / 2 - r - 0.14, rawTx));
-          const tz = Math.max(-D / 2 + r + 0.14, Math.min(D / 2 - r - 0.14, rawTz));
-          const trunkH = 1.15 * localScale * gScale;
+          const r = Math.min(0.62, crownR * localScale);
+          // Hard-clamp strictly inside lot boundaries AND strictly behind the front fence (fenceInnerZ - r - 0.16)!
+          const tx = Math.max(-W / 2 + r + 0.18, Math.min(W / 2 - r - 0.18, rawTx));
+          const tz = Math.max(frontZ + r + 0.22, Math.min(fenceInnerZ - r - 0.18, rawTz));
+          const trunkH = 1.05 * localScale * gScale;
           const trunk = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.08 * localScale * gScale, 0.11 * localScale * gScale, trunkH, 8),
+            new THREE.CylinderGeometry(0.075 * localScale * gScale, 0.1 * localScale * gScale, trunkH, 8),
             trunkMat
           );
           trunk.position.set(tx, trunkH / 2, tz);
@@ -7309,24 +7329,43 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           treeGroup.add(trunk);
 
           const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), foliageMat);
-          crown.position.set(tx, trunkH + r * 0.68, tz);
+          crown.position.set(tx, trunkH + r * 0.65, tz);
           crown.castShadow = true;
           crown.userData.interiorObject = 'gardenTree';
           treeGroup.add(crown);
         };
 
-        // Place front yard trees strictly inside the front setback (never outside lot bounds!)
+        // Place front yard trees strictly inside the front setback & behind fence, on the side clear of any parked car!
         if (setback >= 1.6 && !config.hasPool) {
-          const frontYardZ = Math.min(D / 2 - crownR - 0.25, frontZ + Math.max(crownR + 0.32, setback * 0.52));
-          addYardTree(-W / 2 + crownR + 0.25, frontYardZ, 0.92);
-          if (W >= 4.8) {
-            addYardTree(W / 2 - crownR - 0.25, frontYardZ, 0.82);
+          const safeFrontZ = Math.min(fenceInnerZ - crownR - 0.22, frontZ + Math.max(crownR + 0.28, availYardD * 0.48));
+          if (hasParkedCar) {
+            // Only place 1 compact tree on the opposite side of the car so canopy NEVER touches the car roof!
+            const freeSideX = -carSideSignForTree * (W / 2 - crownR - 0.26);
+            addYardTree(freeSideX, safeFrontZ, 0.88);
+          } else {
+            addYardTree(-W / 2 + crownR + 0.26, safeFrontZ, 0.92);
+            if (W >= 4.8) {
+              addYardTree(W / 2 - crownR - 0.26, safeFrontZ, 0.82);
+            }
           }
         }
         // Only place a side-yard tree when there is real side setback inside the lot!
         const sideGap = (W - houseW) / 2;
-        if (sideGap >= crownR * 2 + 0.28) {
-          addYardTree(houseW / 2 + sideGap / 2, frontZ - 1.2, 0.88);
+        if (sideGap >= crownR * 2 + 0.32) {
+          const r = Math.min(0.58, crownR * 0.85);
+          const stx = Math.min(W / 2 - r - 0.18, houseW / 2 + sideGap / 2);
+          const stz = Math.max(-D / 2 + r + 0.2, Math.min(frontZ - r - 0.35, frontZ - 1.2));
+          const trunkH = 1.05 * gScale;
+          const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.07 * gScale, 0.095 * gScale, trunkH, 8), trunkMat);
+          trunk.position.set(stx, trunkH / 2, stz);
+          trunk.castShadow = true;
+          trunk.userData.interiorObject = 'gardenTree';
+          treeGroup.add(trunk);
+          const crown = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), foliageMat);
+          crown.position.set(stx, trunkH + r * 0.65, stz);
+          crown.castShadow = true;
+          crown.userData.interiorObject = 'gardenTree';
+          treeGroup.add(crown);
         }
         if (treeGroup.children.length > 0) {
           houseGroup.add(treeGroup);
@@ -9872,11 +9911,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       selectedPlacedItem.kind === 'shower-glass' ||
                       selectedPlacedItem.kind === 'elevator' ||
                       selectedPlacedItem.kind === 'altar-cabinet' ||
-                      selectedPlacedItem.kind === 'wine-cabinet') && (
+                      selectedPlacedItem.kind === 'wine-cabinet' ||
+                      selectedPlacedItem.kind === 'plant-pot') && (
                       <label className="block">
                         <div className="flex justify-between text-[10px] text-stone-300 mb-0.5">
                           <span>
-                            {selectedPlacedItem.kind === 'fridge'
+                            {selectedPlacedItem.kind === 'plant-pot'
+                              ? 'Kích thước chậu cây (gọn trong phòng)'
+                              : selectedPlacedItem.kind === 'fridge'
                               ? 'Cỡ tủ lạnh (Mini ↔ 2 cánh lớn)'
                               : selectedPlacedItem.kind === 'bathtub'
                               ? `Kích thước bồn tắm (${(1.85 * (selectedPlacedItem.scaleW || 1)).toFixed(1)}m × ${(0.88 * Math.min(1.45, 0.75 + (selectedPlacedItem.scaleW || 1) * 0.25)).toFixed(1)}m)`
@@ -9918,11 +9960,25 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                         </div>
                         <input
                           type="range"
-                          min={selectedPlacedItem.kind === 'bathtub' || selectedPlacedItem.kind === 'toilet' || selectedPlacedItem.kind === 'elevator' ? 0.75 : 0.45}
-                          max={selectedPlacedItem.kind === 'bathtub' || selectedPlacedItem.kind === 'toilet' || selectedPlacedItem.kind === 'elevator' ? 1.85 : 3.0}
+                          min={
+                            selectedPlacedItem.kind === 'plant-pot'
+                              ? 0.5
+                              : selectedPlacedItem.kind === 'bathtub' || selectedPlacedItem.kind === 'toilet' || selectedPlacedItem.kind === 'elevator'
+                              ? 0.75
+                              : 0.45
+                          }
+                          max={
+                            selectedPlacedItem.kind === 'plant-pot'
+                              ? 1.5
+                              : selectedPlacedItem.kind === 'bathtub' || selectedPlacedItem.kind === 'toilet' || selectedPlacedItem.kind === 'elevator'
+                              ? 1.85
+                              : 3.0
+                          }
                           step={0.05}
-                          value={selectedPlacedItem.scaleW || 1}
-                          onChange={(e) => updateSelectedPlacedItem({ scaleW: parseFloat(e.target.value) })}
+                          value={Math.round((selectedPlacedItem.scaleW || 1) * 100) / 100}
+                          onChange={(e) =>
+                            updateSelectedPlacedItem({ scaleW: Math.round(parseFloat(e.target.value) * 100) / 100 })
+                          }
                           className="w-full accent-amber-400 cursor-pointer"
                         />
                       </label>

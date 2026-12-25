@@ -748,16 +748,40 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 fill="#EFECE6"
                 opacity={0.75}
               />
-              <text
-                x={toX(0)}
-                y={toY(houseFrontZ + (D / 2 - houseFrontZ) / 2) + 4}
-                textAnchor="middle"
-                fontSize="11"
-                fontWeight="600"
-                fill="#78716C"
-              >
-                Sân trước ({setback}m)
-              </text>
+              {(() => {
+                // Position "Sân trước" label cleanly away from the parked car/garage box so it NEVER gets clipped!
+                const hasCarBox = Boolean(config.hasGarage || config.hasCar);
+                const f1Door = layouts[0]?.doors?.find((d) => d.kind === 'main');
+                const carSideSign = (f1Door ? f1Door.x : 0) <= 0.1 ? 1 : -1;
+                const labelX = hasCarBox ? toX(-carSideSign * Math.max(0.85, W * 0.24)) : toX(0);
+                const labelY = hasCarBox
+                  ? toY(houseFrontZ + Math.min(0.45, Math.max(0.28, (D / 2 - houseFrontZ) * 0.22)))
+                  : toY(houseFrontZ + (D / 2 - houseFrontZ) / 2) + 4;
+                return (
+                  <g pointerEvents="none">
+                    <rect
+                      x={labelX - 52}
+                      y={labelY - 10}
+                      width={104}
+                      height={16}
+                      rx={4}
+                      fill="rgba(255,255,255,0.88)"
+                      stroke="#D6D3D1"
+                      strokeWidth={0.8}
+                    />
+                    <text
+                      x={labelX}
+                      y={labelY + 2}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fontWeight="700"
+                      fill="#57534E"
+                    >
+                      Sân trước ({setback}m)
+                    </text>
+                  </g>
+                );
+              })()}
 
               {/* Garage & Car top-down CAD symbol — parked on the side OPPOSITE the main entrance door */}
               {(config.hasGarage || config.hasCar) && (() => {
@@ -1615,9 +1639,29 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                         strokeDasharray={isWood ? '4 2' : undefined}
                       />
                     )}
-                    <text x={0} y={-6} textAnchor="middle" fontSize="8" fontWeight="700" fill="#44403C">
-                      {isBrick ? 'Vách gạch' : isGlass ? 'Vách kính' : isWood ? 'Lam gỗ' : 'Tường ngăn'} {realW.toFixed(1)}m
-                    </text>
+                    {(() => {
+                      // Avoid overlapping nearby skylight / lightwell boxes on 2D
+                      const nearSkylight = floorLayout.rooms.some(
+                        (rm) => rm.type === 'skylight' && Math.hypot(rm.cx - item.x, rm.cz - item.z) < 1.5
+                      );
+                      const lblY = nearSkylight ? 13 : -7;
+                      const wallLbl = `${isBrick ? 'Vách gạch' : isGlass ? 'Vách kính' : isWood ? 'Lam gỗ' : 'Tường'} ${realW.toFixed(1)}m`;
+                      return (
+                        <g>
+                          <rect
+                            x={-34}
+                            y={lblY - 8.5}
+                            width={68}
+                            height={11.5}
+                            rx={3}
+                            fill="rgba(255,255,255,0.9)"
+                          />
+                          <text x={0} y={lblY} textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#44403C">
+                            {wallLbl}
+                          </text>
+                        </g>
+                      );
+                    })()}
                   </g>
                 );
               })}

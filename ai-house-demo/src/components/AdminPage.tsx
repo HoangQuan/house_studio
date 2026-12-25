@@ -124,6 +124,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   // Edit modals state
   const [editingTpl, setEditingTpl] = useState<Partial<AdminTemplateItem> | null>(null);
   const [editingCat, setEditingCat] = useState<Partial<AdminCatalogItem> | null>(null);
+  const [repeatInputText, setRepeatInputText] = useState<string>('');
   const [editingPrice, setEditingPrice] = useState<Partial<PricingMaterialItem> | null>(null);
   const [uploadingImageFor, setUploadingImageFor] = useState<'template' | 'catalog' | 'catalog-texture' | null>(null);
   const [uploadingModel, setUploadingModel] = useState(false);
@@ -853,6 +854,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           if (meta.texture_repeat_m != null && !Number.isNaN(Number(meta.texture_repeat_m))) {
                             meta.texture_repeat_m = Math.round(Number(meta.texture_repeat_m) * 100) / 100;
                           }
+                          setRepeatInputText(
+                            meta.texture_repeat_m != null ? String(meta.texture_repeat_m) : ''
+                          );
                           setEditingCat({ ...c, metadata_json: meta });
                         }}
                         className="p-1.5 rounded-lg bg-stone-100 hover:bg-amber-100 text-stone-700 cursor-pointer"
@@ -1937,29 +1941,43 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-sky-950 pt-0.5">
                   <span className="font-semibold shrink-0">Kích thước phủ thật của 1 ảnh đơn vị (`texture_repeat_m`):</span>
                   <input
-                    type="number"
-                    step="0.1"
-                    min="0.2"
-                    max="6"
-                    value={
-                      editingCat.metadata_json?.texture_repeat_m != null &&
-                      !Number.isNaN(Number(editingCat.metadata_json.texture_repeat_m))
-                        ? String(Number(Number(editingCat.metadata_json.texture_repeat_m).toFixed(2)))
-                        : ''
-                    }
-                    onChange={(e) =>
+                    type="text"
+                    inputMode="decimal"
+                    value={repeatInputText}
+                    onChange={(e) => {
+                      // Accept BOTH dot (10.25) and comma (10,25) decimal separators regardless of vi-VN browser locale!
+                      const raw = e.target.value.replace(/[^0-9.,]/g, '');
+                      setRepeatInputText(raw);
+                      const normalized = raw.replace(',', '.');
+                      const parsed = Number(normalized);
                       setEditingCat({
                         ...editingCat,
                         metadata_json: {
                           ...(editingCat.metadata_json || {}),
-                          texture_repeat_m: e.target.value
-                            ? Math.round(Number(e.target.value) * 100) / 100
-                            : undefined,
+                          texture_repeat_m:
+                            normalized && !Number.isNaN(parsed) && parsed > 0
+                              ? Math.round(parsed * 100) / 100
+                              : undefined,
                         },
-                      })
-                    }
-                    placeholder="VD: 1.2"
-                    className="w-24 px-2.5 py-1 rounded-lg border border-sky-300 bg-white font-mono font-bold"
+                      });
+                    }}
+                    onBlur={() => {
+                      const normalized = repeatInputText.replace(',', '.');
+                      const parsed = Number(normalized);
+                      if (normalized && !Number.isNaN(parsed) && parsed > 0) {
+                        const rounded = Math.round(parsed * 100) / 100;
+                        setRepeatInputText(String(rounded));
+                        setEditingCat({
+                          ...editingCat,
+                          metadata_json: {
+                            ...(editingCat.metadata_json || {}),
+                            texture_repeat_m: rounded,
+                          },
+                        });
+                      }
+                    }}
+                    placeholder="VD: 1.2 hoặc 1,2"
+                    className="w-28 px-2.5 py-1 rounded-lg border border-sky-300 bg-white font-mono font-bold"
                   />
                   <span className="text-[10px] text-sky-800">
                     mét × mét (VD: 0.8 gạch thẻ · 1.0 lam gỗ · 1.2 gạch đỏ/đá 60×60 · 1.5 lá · 1.8 sàn gỗ)
