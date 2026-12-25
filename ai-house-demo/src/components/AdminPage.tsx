@@ -649,7 +649,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             {tab === 'catalog' && (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  setMetaJsonDraft('{}');
+                  setMetaJsonError(null);
                   setEditingCat({
                     slug: '',
                     asset_type: 'furniture',
@@ -663,8 +665,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     metadata_json: {},
                     sort_order: catalog.length + 1,
                     is_active: true,
-                  })
-                }
+                  });
+                }}
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> Thêm vật phẩm
@@ -1549,10 +1551,25 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         <div className="fixed inset-0 z-50 bg-stone-950/60 flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveCatalog}
-            className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-3 shadow-2xl text-xs"
+            className={`bg-white rounded-2xl w-full ${
+              editingCat.asset_type === 'roof' || editingCat.asset_type === 'tum' ? 'max-w-2xl' : 'max-w-lg'
+            } p-6 space-y-3 shadow-2xl text-xs`}
           >
-            <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-              <h3 className="font-bold text-sm">{editingCat.id ? 'Chỉnh sửa vật phẩm / vật liệu' : 'Thêm vật phẩm / vật liệu mới'}</h3>
+            <div className="flex items-center justify-between gap-2 border-b border-stone-100 pb-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-bold text-sm">{editingCat.id ? 'Chỉnh sửa vật phẩm / vật liệu' : 'Thêm vật phẩm / vật liệu mới'}</h3>
+                {(editingCat.asset_type === 'roof' || editingCat.asset_type === 'tum') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      document.getElementById('admin-parametric-blocks-editor')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold border border-amber-300 cursor-pointer transition-colors"
+                  >
+                    ⚙️ Tới trình sửa Parametric Blocks JSON ↓
+                  </button>
+                )}
+              </div>
               <button type="button" onClick={() => setEditingCat(null)} className="cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -2251,7 +2268,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               {(editingCat.asset_type === 'tum' || editingCat.asset_type === 'roof') && (() => {
                 const blkCheck = validateRoofTumBlocks(editingCat.metadata_json?.blocks);
                 return (
-                <div className="block col-span-2 p-3 rounded-xl bg-stone-50 border border-stone-200 space-y-2">
+                <div id="admin-parametric-blocks-editor" className="block col-span-2 p-3 rounded-xl bg-stone-50 border-2 border-amber-300 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-stone-800 text-[11px]">
                       ⚙️ Cấu trúc tự do bằng Parametric Blocks JSON (<code>metadata_json</code>)
