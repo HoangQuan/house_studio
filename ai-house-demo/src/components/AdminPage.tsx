@@ -125,7 +125,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [editingTpl, setEditingTpl] = useState<Partial<AdminTemplateItem> | null>(null);
   const [editingCat, setEditingCat] = useState<Partial<AdminCatalogItem> | null>(null);
   const [editingPrice, setEditingPrice] = useState<Partial<PricingMaterialItem> | null>(null);
-  const [uploadingImageFor, setUploadingImageFor] = useState<'template' | 'catalog' | null>(null);
+  const [uploadingImageFor, setUploadingImageFor] = useState<'template' | 'catalog' | 'catalog-texture' | null>(null);
   const [uploadingModel, setUploadingModel] = useState(false);
   const [showNewUserModal, setShowNewUserModal] = useState(false);
   const [editingUser, setEditingUser] = useState<{
@@ -217,7 +217,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     );
   }
 
-  const handleUploadThumbnail = async (file: File | undefined, target: 'template' | 'catalog') => {
+  const handleUploadThumbnail = async (file: File | undefined, target: 'template' | 'catalog' | 'catalog-texture') => {
     if (!file) return;
     setUploadingImageFor(target);
     setError(null);
@@ -225,6 +225,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       const res = await adminUploadImage(file, target === 'template' ? 'templates' : 'catalog');
       if (target === 'template') {
         setEditingTpl((prev) => (prev ? { ...prev, thumbnail_url: res.url } : prev));
+      } else if (target === 'catalog-texture') {
+        setEditingCat((prev) =>
+          prev
+            ? {
+                ...prev,
+                metadata_json: {
+                  ...(prev.metadata_json || {}),
+                  texture_url: res.url,
+                },
+              }
+            : prev
+        );
       } else {
         setEditingCat((prev) => (prev ? { ...prev, thumbnail_url: res.url } : prev));
       }
@@ -740,6 +752,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   .map((c) => {
                     const tier = getCatalogTier(c.metadata_json);
                     const hasGlb = Boolean(c.metadata_json?.model_url);
+                    const hasTextureUrl = Boolean(c.metadata_json?.texture_url);
                     const hasRasterPhoto = /\.(jpe?g|png|webp)(\?.*)?$/i.test(c.thumbnail_url || '');
                     return (
                   <tr key={c.id} className="hover:bg-stone-50/70">
@@ -757,7 +770,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               3D .GLB
                             </span>
                           )}
-                          {!hasGlb && hasRasterPhoto && (
+                          {hasTextureUrl && (
+                            <span className="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 text-[9px] font-bold">
+                              Texture PBR{c.metadata_json?.texture_repeat_m ? ` · ${c.metadata_json.texture_repeat_m}m` : ''}
+                            </span>
+                          )}
+                          {!hasGlb && !hasTextureUrl && hasRasterPhoto && (
                             <span className="px-1.5 py-0.2 rounded bg-sky-100 text-sky-800 text-[9px] font-bold">
                               Ảnh thật PBR
                             </span>
@@ -1847,8 +1865,88 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 </p>
               </div>
               ) : (
-              <div className="block col-span-2 p-3 rounded-xl bg-sky-50/80 border border-sky-200 text-[11px] text-sky-950 leading-relaxed">
-                <strong>🎨 Loại vật liệu bề mặt / kết cấu — KHÔNG cần file .GLB:</strong> Chỉ cần tải ảnh chụp thật dạng <code>.jpg</code> / <code>.png</code> / <code>.webp</code> (nên dùng ảnh chụp thẳng góc Seamless Texture) vào ô <em>URL Ảnh xem trước</em> ở trên. Hệ thống 3D sẽ tự động lặp vân và tạo độ nổi khối PBR trên tường/sàn!
+              <div className="block col-span-2 p-3 rounded-xl bg-sky-50/80 border border-sky-200 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-sky-950">🎨 Ảnh Texture đơn vị 3D (`texture_url` — tùy chọn)</span>
+                  {Boolean(editingCat.metadata_json?.texture_url) && (
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold">
+                      ✓ Đã gắn Texture riêng
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2.5">
+                  {editingCat.metadata_json?.texture_url ? (
+                    <img
+                      src={String(editingCat.metadata_json.texture_url)}
+                      alt="Texture preview"
+                      className="w-12 h-12 rounded-lg object-cover border border-sky-300 bg-white shrink-0"
+                    />
+                  ) : (
+                    <div className="w-12 h-12 rounded-lg border border-dashed border-sky-300 bg-white flex items-center justify-center text-[9px] text-sky-500 text-center px-1 shrink-0">
+                      Dùng ảnh đại diện
+                    </div>
+                  )}
+                  <input
+                    value={String(editingCat.metadata_json?.texture_url || '')}
+                    onChange={(e) =>
+                      setEditingCat({
+                        ...editingCat,
+                        metadata_json: {
+                          ...(editingCat.metadata_json || {}),
+                          texture_url: e.target.value.trim() || undefined,
+                        },
+                      })
+                    }
+                    placeholder="Để trống = dùng Ảnh đại diện; hoặc tải ảnh vân phẳng Seamless (.jpg/.webp)"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-sky-300 bg-white font-mono text-[11px]"
+                  />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold cursor-pointer shrink-0 transition-colors">
+                    {uploadingImageFor === 'catalog-texture' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>{uploadingImageFor === 'catalog-texture' ? 'Đang tải...' : 'Tải Texture'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      disabled={uploadingImageFor === 'catalog-texture'}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        handleUploadThumbnail(f, 'catalog-texture');
+                      }}
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-sky-950 pt-0.5">
+                  <span className="font-semibold shrink-0">Kích thước phủ thật của 1 ảnh đơn vị (`texture_repeat_m`):</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.2"
+                    max="6"
+                    value={String(editingCat.metadata_json?.texture_repeat_m ?? '')}
+                    onChange={(e) =>
+                      setEditingCat({
+                        ...editingCat,
+                        metadata_json: {
+                          ...(editingCat.metadata_json || {}),
+                          texture_repeat_m: e.target.value ? Number(e.target.value) : undefined,
+                        },
+                      })
+                    }
+                    placeholder="VD: 1.2"
+                    className="w-24 px-2.5 py-1 rounded-lg border border-sky-300 bg-white font-mono font-bold"
+                  />
+                  <span className="text-[10px] text-sky-800">
+                    mét × mét (VD: 0.8 gạch thẻ · 1.0 lam gỗ · 1.2 gạch đỏ/đá 60×60 · 1.5 lá · 1.8 sàn gỗ)
+                  </span>
+                </div>
+                <p className="text-[10px] text-sky-900/90 leading-relaxed">
+                  💡 <strong>3 trường tách biệt:</strong> (1) <em>Ảnh đại diện</em> dùng để khách chọn món; (2) <em>Ảnh Texture đơn vị</em> nhìn thẳng lặp liền mạch (không dính phòng/nội thất); (3) <em>Số mét phủ thật</em> để engine tự tính số lần lặp = kích thước tường/sàn ÷ <code>texture_repeat_m</code>, giữ đúng kích thước viên gạch/đá dù tường to hay nhỏ.
+                </p>
               </div>
               )}
             </div>

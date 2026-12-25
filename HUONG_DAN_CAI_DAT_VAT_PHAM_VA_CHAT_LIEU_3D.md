@@ -38,13 +38,11 @@ Vào **Quản trị (`/admin`) → Tab "Vật phẩm & Vật liệu" → Bấm n
    - `🟢 Miễn phí`: Mọi khách dùng thử đều dùng được.
    - `🔒 Đăng nhập`: Khách phải đăng nhập (miễn phí) mới áp dụng được.
    - `👑 Trả phí PRO`: Chỉ tài khoản gói PRO/VIP (và Admin) mới dùng được.
-5. **Tải ảnh lên (`thumbnail_url`)**:
-   - Bấm **Tải ảnh lên** và chọn ảnh `.jpg`, `.png` hoặc `.webp`.
-   - **Mẹo chọn ảnh đẹp nhất cho 3D:**
-     - Nên chọn **ảnh bề mặt chụp thẳng góc (Seamless Texture)** — không chụp nghiêng, không dính đồ đạc/cửa sổ xung quanh để khi lặp vân trên tường hoặc sàn lớn không bị lộ đường nối.
-     - Độ phân giải khuyến nghị: `512×512` đến `1024×1024` px, dung lượng dưới `300 KB` (dạng `.webp` hoặc `.jpg`) để 3D load tức thì.
-     - *(Lưu ý: Ảnh `.svg` chỉ dùng làm icon minh họa cho vật liệu thường, hệ thống sẽ không ốp `.svg` làm texture PBR).*
-6. Bỏ trống phần `.GLB` → Bấm **Lưu vật phẩm**.
+5. **Tải Ảnh đại diện (`thumbnail_url`) & Ảnh Texture đơn vị (`texture_url`)**:
+   - **Ảnh đại diện (`thumbnail_url`)**: Dùng để hiển thị bắt mắt trong danh sách Thư viện (có thể là ảnh phối cảnh đẹp của bức tường/sàn).
+   - **Ảnh Texture đơn vị 3D (`texture_url` — Seamless Texture)**: Nên là **ảnh bề mặt chụp thẳng góc, không dính góc phòng/đồ đạc** để khi 3D lặp vân trên tường/sàn lớn hoàn toàn liền mạch, sắc nét (`512×512`–`1024×1024` px, `< 300 KB`).
+   - Nếu bỏ trống `texture_url`, hệ thống sẽ tự lấy `thumbnail_url` (khi là ảnh `.jpg`/`.png`/`.webp`, bỏ qua `.svg`) làm texture PBR.
+6. Bấm **Lưu vật phẩm**.
 
 ---
 

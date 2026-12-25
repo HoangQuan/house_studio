@@ -136,6 +136,28 @@ const _realTexLoader = new THREE.TextureLoader();
 _realTexLoader.setCrossOrigin('anonymous');
 const _realPhotoTexCache = new Map<string, THREE.Texture>();
 
+// Built-in seamless 2x2-verified unit textures (from ngoi-nha-so-texture-don-vi-v1.zip) with real-world meter coverage (`repeatM`)
+const DEFAULT_UNIT_TEXTURES: Record<string, { url: string; repeatM: number }> = {
+  'partition-brick': { url: '/static/textures/unit/brick-red-unit-v1.jpg', repeatM: 1.2 },
+  'item-partition-brick': { url: '/static/textures/unit/brick-red-unit-v1.jpg', repeatM: 1.2 },
+  'vertical-wood': { url: '/static/textures/unit/wood-slat-oak-unit-v1.jpg', repeatM: 1.0 },
+  'wp-vertical-wood': { url: '/static/textures/unit/wood-slat-oak-unit-v1.jpg', repeatM: 1.0 },
+  botanical: { url: '/static/textures/unit/wallpaper-botanical-unit-v1.jpg', repeatM: 1.5 },
+  'wp-botanical': { url: '/static/textures/unit/wallpaper-botanical-unit-v1.jpg', repeatM: 1.5 },
+  'brick-white': { url: '/static/textures/unit/brick-white-unit-v1.jpg', repeatM: 0.8 },
+  'wp-brick-white': { url: '/static/textures/unit/brick-white-unit-v1.jpg', repeatM: 0.8 },
+  'marble-white': { url: '/static/textures/unit/tile-marble-white-unit-v1.jpg', repeatM: 1.2 },
+  'tile-marble-white': { url: '/static/textures/unit/tile-marble-white-unit-v1.jpg', repeatM: 1.2 },
+  'marble-grey': { url: '/static/textures/unit/tile-marble-grey-unit-v1.jpg', repeatM: 1.2 },
+  'tile-marble-grey': { url: '/static/textures/unit/tile-marble-grey-unit-v1.jpg', repeatM: 1.2 },
+  'ceramic-cream': { url: '/static/textures/unit/tile-ceramic-cream-unit-v1.jpg', repeatM: 1.2 },
+  'tile-ceramic-cream': { url: '/static/textures/unit/tile-ceramic-cream-unit-v1.jpg', repeatM: 1.2 },
+  terrazzo: { url: '/static/textures/unit/tile-terrazzo-unit-v1.jpg', repeatM: 1.2 },
+  'tile-terrazzo': { url: '/static/textures/unit/tile-terrazzo-unit-v1.jpg', repeatM: 1.2 },
+  'wood-oak': { url: '/static/textures/unit/floor-oak-unit-v1.jpg', repeatM: 1.8 },
+  'tile-wood-oak': { url: '/static/textures/unit/floor-oak-unit-v1.jpg', repeatM: 1.8 },
+};
+
 function isRasterPhotoUrl(url?: string | null): boolean {
   return Boolean(url && /\.(jpe?g|png|webp)(\?.*)?$/i.test(url.trim()));
 }
@@ -613,6 +635,47 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         if (liveCatalogThumbs[k]) return liveCatalogThumbs[k];
       }
       return fallback;
+    };
+
+    /**
+     * Resolves the seamless PBR unit texture URL & real-world meter coverage (`repeatM`) for 3D materials:
+     * 1. Priority: dedicated seamless `metadata_json.texture_url` + `metadata_json.texture_repeat_m` from Admin
+     * 2. Priority: verified built-in seamless unit textures (`DEFAULT_UNIT_TEXTURES`) — NEVER stretches full-room thumbnails!
+     * 3. Fallback: raster `thumbnail_url` (.jpg/.png/.webp) only for custom Admin materials without a dedicated texture_url
+     */
+    const resolveSurfaceTexture = (keys: string[], defaultRepeatM = 1.2): { url: string; repeatM: number } | undefined => {
+      let adminRepeatM: number | undefined;
+      for (const k of keys) {
+        const asset = liveCatalogAssets.find((a) => a.slug === k || a.kind === k);
+        if (
+          typeof asset?.metadata_json?.texture_repeat_m === 'number' &&
+          asset.metadata_json.texture_repeat_m >= 0.2
+        ) {
+          adminRepeatM = asset.metadata_json.texture_repeat_m;
+        }
+        const texUrl =
+          typeof asset?.metadata_json?.texture_url === 'string' && asset.metadata_json.texture_url.trim()
+            ? asset.metadata_json.texture_url.trim()
+            : undefined;
+        if (isRasterPhotoUrl(texUrl) && texUrl) {
+          return { url: texUrl, repeatM: adminRepeatM ?? DEFAULT_UNIT_TEXTURES[k]?.repeatM ?? defaultRepeatM };
+        }
+      }
+      for (const k of keys) {
+        if (DEFAULT_UNIT_TEXTURES[k]) {
+          return {
+            url: DEFAULT_UNIT_TEXTURES[k].url,
+            repeatM: adminRepeatM ?? DEFAULT_UNIT_TEXTURES[k].repeatM,
+          };
+        }
+      }
+      for (const k of keys) {
+        const thumb = liveCatalogThumbs[k];
+        if (isRasterPhotoUrl(thumb) && thumb) {
+          return { url: thumb, repeatM: adminRepeatM ?? defaultRepeatM };
+        }
+      }
+      return undefined;
     };
     const [catalogTab, setCatalogTab] = useState<'furniture' | 'materials'>('furniture');
     const [catalogCategory, setCatalogCategory] = useState<'all' | 'bathroom' | 'bedroom' | 'door' | 'living'>('all');
@@ -1736,13 +1799,19 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       });
 
       // Apply decorative Wallpaper / Wall Cladding texture to interior walls when selected
-      // Priority: Real PBR raster photo uploaded by Admin in DB (`wp-${wallpaper}`) -> procedural Canvas2D fallback
-      const wpRealThumb =
+      // Repeat count = real surface meters / texture_repeat_m (never stretches 1 tile across entire wall!)
+      const wpRealTex =
         interiorCfg.wallpaper && interiorCfg.wallpaper !== 'none'
-          ? liveCatalogThumbs[`wp-${interiorCfg.wallpaper}`] || liveCatalogThumbs[interiorCfg.wallpaper]
+          ? resolveSurfaceTexture([`wp-${interiorCfg.wallpaper}`, interiorCfg.wallpaper], 1.2)
           : undefined;
-      if (isRasterPhotoUrl(wpRealThumb) && wpRealThumb) {
-        const realWpTex = loadRealPhotoTexture(wpRealThumb, 2.5, 1.5);
+      if (wpRealTex) {
+        const wallSpanW = Math.max(3.0, houseW * 0.85);
+        const wallSpanH = Math.max(2.6, config.floorHeight || 3.4);
+        const realWpTex = loadRealPhotoTexture(
+          wpRealTex.url,
+          wallSpanW / wpRealTex.repeatM,
+          wallSpanH / wpRealTex.repeatM
+        );
         interiorWallMat.map = realWpTex;
         interiorWallMat.bumpMap = realWpTex;
         interiorWallMat.bumpScale = 0.02;
@@ -1814,18 +1883,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           : glassMat;
       const doorHandleMat = new THREE.MeshStandardMaterial({ color: '#D4AF37', roughness: 0.25, metalness: 0.85 });
 
-      const tileRealThumb =
-        liveCatalogThumbs[`tile-${interiorCfg.floorTile}`] || liveCatalogThumbs[interiorCfg.floorTile];
-      const floorRepX = Math.max(2, Math.round(houseW / 1.4));
-      const floorRepY = Math.max(3, Math.round(houseD / 1.4));
-      const floorTex =
-        isRasterPhotoUrl(tileRealThumb) && tileRealThumb
-          ? loadRealPhotoTexture(tileRealThumb, floorRepX, floorRepY)
-          : createFloorTileTexture(interiorCfg.floorTile, floorRepX, floorRepY);
+      const tileRealTex = resolveSurfaceTexture([`tile-${interiorCfg.floorTile}`, interiorCfg.floorTile], 1.2);
+      const floorRepX = tileRealTex ? houseW / tileRealTex.repeatM : Math.max(2, Math.round(houseW / 1.4));
+      const floorRepY = tileRealTex ? houseD / tileRealTex.repeatM : Math.max(3, Math.round(houseD / 1.4));
+      const floorTex = tileRealTex
+        ? loadRealPhotoTexture(tileRealTex.url, floorRepX, floorRepY)
+        : createFloorTileTexture(interiorCfg.floorTile, floorRepX, floorRepY);
       const tileFloorMat = new THREE.MeshStandardMaterial({
         map: floorTex,
-        bumpMap: isRasterPhotoUrl(tileRealThumb) ? floorTex : undefined,
-        bumpScale: isRasterPhotoUrl(tileRealThumb) ? 0.015 : 0,
+        bumpMap: tileRealTex ? floorTex : undefined,
+        bumpScale: tileRealTex ? 0.015 : 0,
         roughness: interiorCfg.floorTile === 'wood-oak' ? 0.62 : 0.28,
         metalness: interiorCfg.floorTile === 'wood-oak' ? 0.04 : 0.12,
       });
@@ -3691,16 +3758,30 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 sl.userData.wallId = segId;
               }
             } else {
+              const segBrickTexInfo =
+                segMatType === 'brick'
+                  ? resolveSurfaceTexture(['item-partition-brick', 'partition-brick'], 1.2)
+                  : undefined;
+              const segBrickTex = segBrickTexInfo
+                ? loadRealPhotoTexture(segBrickTexInfo.url, sLen / segBrickTexInfo.repeatM, effH / segBrickTexInfo.repeatM)
+                : null;
               const matToUse =
                 segMatType === 'gypsum'
                   ? new THREE.MeshStandardMaterial({ color: '#F8F7F4', roughness: 0.92, metalness: 0.0 })
                   : segMatType === 'brick'
-                  ? new THREE.MeshStandardMaterial({ color: '#B35B3F', roughness: 0.88, metalness: 0.02 })
+                  ? new THREE.MeshStandardMaterial({
+                      color: segBrickTex ? '#FFFFFF' : '#B35B3F',
+                      map: segBrickTex || undefined,
+                      bumpMap: segBrickTex || undefined,
+                      bumpScale: segBrickTex ? 0.045 : 0,
+                      roughness: 0.86,
+                      metalness: 0.02,
+                    })
                   : interiorWallMat;
               const mesh = addBox(houseGroup, w, effH, d, scx, effMid, scz, matToUse, undefined, 'interiorWall');
               mesh.userData.wallId = segId;
               mesh.userData.wallRoomId = roomIdForResize;
-              if (segMatType === 'brick') {
+              if (segMatType === 'brick' && !segBrickTex) {
                 // Subtle mortar bands so brick wall reads clearly in 3D
                 const mortarMat = new THREE.MeshStandardMaterial({ color: '#D6CEC3', roughness: 0.95 });
                 const rows = Math.max(3, Math.floor(effH / 0.24));
@@ -6038,15 +6119,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             addCatBox(pW + 0.01, 0.1, 0.125, 0, 0.15, 0, baseMat);
             addCatBox(pW + 0.01, 0.035, 0.12, 0, 0.1 + pH - 0.018, 0, baseMat);
           } else if (item.kind === 'partition-brick') {
-            // Exposed Brick Partition Wall: use Admin's real PBR brick photo if uploaded, else procedural mortar courses
+            // Exposed Brick Partition Wall: repeat = wall meters / texture_repeat_m so bricks stay true physical size!
             const pW = Math.max(0.8, 1.8 * (item.scaleW || 1));
             const pH = isCutawayTop ? Math.min(wallDisplayH - 0.05, 2.35) : 2.6;
-            const brickPhotoUrl =
-              liveCatalogThumbs['item-partition-brick'] || liveCatalogThumbs['partition-brick'];
-            const hasRealBrickPhoto = isRasterPhotoUrl(brickPhotoUrl) && Boolean(brickPhotoUrl);
+            const brickTexInfo = resolveSurfaceTexture(['item-partition-brick', 'partition-brick'], 1.2);
+            const hasRealBrickPhoto = Boolean(brickTexInfo);
             const brickTex =
-              hasRealBrickPhoto && brickPhotoUrl
-                ? loadRealPhotoTexture(brickPhotoUrl, Math.max(1, pW / 1.6), Math.max(1, pH / 1.4))
+              brickTexInfo
+                ? loadRealPhotoTexture(brickTexInfo.url, pW / brickTexInfo.repeatM, pH / brickTexInfo.repeatM)
                 : null;
             const brickMat = new THREE.MeshStandardMaterial({
               color: hasRealBrickPhoto ? '#FFFFFF' : item.color || '#B35B3F',
@@ -8823,7 +8903,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                               ? 'Chiều rộng vách kính tắm'
                               : selectedPlacedItem.kind === 'wardrobe-glass'
                               ? 'Chiều rộng tủ quần áo'
-                              : 'Chiều rộng vách lam gỗ'}
+                              : selectedPlacedItem.kind === 'partition-brick'
+                              ? `Chiều rộng vách tường gạch (${(1.8 * (selectedPlacedItem.scaleW || 1)).toFixed(1)}m)`
+                              : selectedPlacedItem.kind === 'partition-glass'
+                              ? `Chiều rộng vách kính (${(1.8 * (selectedPlacedItem.scaleW || 1)).toFixed(1)}m)`
+                              : selectedPlacedItem.kind === 'partition-gypsum'
+                              ? `Chiều rộng vách thạch cao (${(1.8 * (selectedPlacedItem.scaleW || 1)).toFixed(1)}m)`
+                              : selectedPlacedItem.kind === 'railing-glass' ||
+                                selectedPlacedItem.kind === 'railing-iron' ||
+                                selectedPlacedItem.kind === 'railing-wood'
+                              ? `Chiều dài lan can (${(1.8 * (selectedPlacedItem.scaleW || 1)).toFixed(1)}m)`
+                              : `Chiều rộng vách lam gỗ (${(1.6 * (selectedPlacedItem.scaleW || 1)).toFixed(1)}m)`}
                           </span>
                           <span className="font-mono text-amber-300">
                             {Math.round((selectedPlacedItem.scaleW || 1) * 100)}%

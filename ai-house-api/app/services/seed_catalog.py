@@ -117,18 +117,49 @@ DEFAULT_CATALOG_ASSETS: List[Dict[str, Any]] = [
 ]
 
 
+DEFAULT_UNIT_TEXTURE_BACKFILL = {
+    "item-partition-brick": ("/static/textures/unit/brick-red-unit-v1.jpg", 1.2),
+    "wp-vertical-wood": ("/static/textures/unit/wood-slat-oak-unit-v1.jpg", 1.0),
+    "wp-botanical": ("/static/textures/unit/wallpaper-botanical-unit-v1.jpg", 1.5),
+    "wp-brick-white": ("/static/textures/unit/brick-white-unit-v1.jpg", 0.8),
+    "tile-marble-white": ("/static/textures/unit/tile-marble-white-unit-v1.jpg", 1.2),
+    "tile-marble-grey": ("/static/textures/unit/tile-marble-grey-unit-v1.jpg", 1.2),
+    "tile-ceramic-cream": ("/static/textures/unit/tile-ceramic-cream-unit-v1.jpg", 1.2),
+    "tile-terrazzo": ("/static/textures/unit/tile-terrazzo-unit-v1.jpg", 1.2),
+    "tile-wood-oak": ("/static/textures/unit/floor-oak-unit-v1.jpg", 1.8),
+}
+
+
 def seed_default_catalog(db: "Session", overwrite: bool = False) -> int:
     from app.models.catalog_asset import CatalogAsset
     inserted_or_updated = 0
     for item in DEFAULT_CATALOG_ASSETS:
+        unit_info = DEFAULT_UNIT_TEXTURE_BACKFILL.get(item["slug"])
         existing = db.query(CatalogAsset).filter(CatalogAsset.slug == item["slug"]).first()
         if not existing:
-            db.add(CatalogAsset(**item))
+            meta = dict(item.get("metadata_json") or {})
+            if unit_info:
+                meta.setdefault("texture_url", unit_info[0])
+                meta.setdefault("texture_repeat_m", unit_info[1])
+            db.add(CatalogAsset(**{**item, "metadata_json": meta}))
             inserted_or_updated += 1
         elif overwrite:
             for k, v in item.items():
                 setattr(existing, k, v)
             inserted_or_updated += 1
+        elif unit_info:
+            # Non-destructively backfill seamless unit texture & real-world repeat meters if Admin hasn't set them yet
+            meta = dict(existing.metadata_json or {})
+            changed = False
+            if not meta.get("texture_url"):
+                meta["texture_url"] = unit_info[0]
+                changed = True
+            if not meta.get("texture_repeat_m"):
+                meta["texture_repeat_m"] = unit_info[1]
+                changed = True
+            if changed:
+                existing.metadata_json = meta
+                inserted_or_updated += 1
     if inserted_or_updated:
         db.commit()
     return inserted_or_updated
