@@ -69,6 +69,76 @@ interface AdminPageProps {
 
 type AdminTab = 'templates' | 'catalog' | 'pricing' | 'designs' | 'users' | 'logs';
 
+// Locale-safe decimal input: accepts BOTH dot (10.25) and comma (10,25) without browser vi-VN resetting to 025!
+const DecimalInput: React.FC<{
+  value: number | undefined | null;
+  onChangeValue: (val: number | undefined) => void;
+  placeholder?: string;
+  className?: string;
+  required?: boolean;
+  maxDecimals?: number;
+}> = ({ value, onChangeValue, placeholder, className, required, maxDecimals = 2 }) => {
+  const factor = Math.pow(10, maxDecimals);
+  const fmt = (v: number | undefined | null) =>
+    v != null && !Number.isNaN(Number(v)) ? String(Math.round(Number(v) * factor) / factor) : '';
+  const [text, setText] = useState<string>(() => fmt(value));
+
+  useEffect(() => {
+    const parsedLocal = Number(text.replace(',', '.'));
+    const incoming = value != null && !Number.isNaN(Number(value)) ? Math.round(Number(value) * factor) / factor : undefined;
+    if (incoming === undefined && text.trim() === '') return;
+    if (incoming !== undefined && !Number.isNaN(parsedLocal) && Math.round(parsedLocal * factor) / factor === incoming) {
+      return;
+    }
+    setText(fmt(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      required={required}
+      value={text}
+      placeholder={placeholder}
+      className={className}
+      onChange={(e) => {
+        // Keep digits and at most one decimal separator (. or ,)
+        let raw = e.target.value.replace(/[^0-9.,]/g, '');
+        const firstSep = raw.search(/[.,]/);
+        if (firstSep >= 0) {
+          raw = raw.slice(0, firstSep + 1) + raw.slice(firstSep + 1).replace(/[.,]/g, '');
+        }
+        setText(raw);
+        if (!raw) {
+          onChangeValue(undefined);
+          return;
+        }
+        const normalized = raw.replace(',', '.');
+        if (normalized === '.' || normalized.endsWith('.')) return;
+        const parsed = Number(normalized);
+        if (!Number.isNaN(parsed)) {
+          onChangeValue(Math.round(parsed * factor) / factor);
+        }
+      }}
+      onBlur={() => {
+        const normalized = text.replace(',', '.');
+        if (!normalized || normalized === '.') {
+          setText('');
+          onChangeValue(undefined);
+          return;
+        }
+        const parsed = Number(normalized);
+        if (!Number.isNaN(parsed)) {
+          const rounded = Math.round(parsed * factor) / factor;
+          setText(String(rounded));
+          onChangeValue(rounded);
+        }
+      }}
+    />
+  );
+};
+
 export const AdminPage: React.FC<AdminPageProps> = ({
   currentUser,
   onBackHome,
@@ -1751,18 +1821,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 <div className="grid grid-cols-3 gap-2 text-[11px] text-emerald-900">
                   <label className="block">
                     <span className="text-[10px] font-semibold block mb-0.5">Chiều rộng chuẩn (m)</span>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min="0.2"
-                      max="6"
-                      value={String(editingCat.metadata_json?.target_width_m ?? '')}
-                      onChange={(e) =>
+                    <DecimalInput
+                      value={
+                        editingCat.metadata_json?.target_width_m != null
+                          ? Number(editingCat.metadata_json.target_width_m)
+                          : undefined
+                      }
+                      onChangeValue={(v) =>
                         setEditingCat({
                           ...editingCat,
                           metadata_json: {
                             ...(editingCat.metadata_json || {}),
-                            target_width_m: e.target.value ? Number(e.target.value) : undefined,
+                            target_width_m: v,
                           },
                         })
                       }
@@ -1772,18 +1842,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   </label>
                   <label className="block">
                     <span className="text-[10px] font-semibold block mb-0.5">Tỷ lệ nhỏ nhất</span>
-                    <input
-                      type="number"
-                      step="0.05"
-                      min="0.2"
-                      max="1"
-                      value={String(editingCat.metadata_json?.min_scale ?? 0.5)}
-                      onChange={(e) =>
+                    <DecimalInput
+                      value={
+                        editingCat.metadata_json?.min_scale != null
+                          ? Number(editingCat.metadata_json.min_scale)
+                          : 0.5
+                      }
+                      onChangeValue={(v) =>
                         setEditingCat({
                           ...editingCat,
                           metadata_json: {
                             ...(editingCat.metadata_json || {}),
-                            min_scale: e.target.value ? Number(e.target.value) : 0.5,
+                            min_scale: v ?? 0.5,
                           },
                         })
                       }
@@ -1792,18 +1862,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   </label>
                   <label className="block">
                     <span className="text-[10px] font-semibold block mb-0.5">Tỷ lệ lớn nhất</span>
-                    <input
-                      type="number"
-                      step="0.05"
-                      min="1"
-                      max="4"
-                      value={String(editingCat.metadata_json?.max_scale ?? 2.2)}
-                      onChange={(e) =>
+                    <DecimalInput
+                      value={
+                        editingCat.metadata_json?.max_scale != null
+                          ? Number(editingCat.metadata_json.max_scale)
+                          : 2.2
+                      }
+                      onChangeValue={(v) =>
                         setEditingCat({
                           ...editingCat,
                           metadata_json: {
                             ...(editingCat.metadata_json || {}),
-                            max_scale: e.target.value ? Number(e.target.value) : 2.2,
+                            max_scale: v ?? 2.2,
                           },
                         })
                       }
@@ -2051,13 +2121,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               </label>
               <label className="block">
                 <span className="font-semibold text-stone-600">Đơn giá / Giá trị số</span>
-                <input
+                <DecimalInput
                   required
-                  type="number"
-                  step="any"
-                  min={0}
                   value={editingPrice.unit_price ?? 0}
-                  onChange={(e) => setEditingPrice({ ...editingPrice, unit_price: Number(e.target.value) })}
+                  onChangeValue={(v) => setEditingPrice({ ...editingPrice, unit_price: v ?? 0 })}
+                  placeholder="VD: 10.25 hoặc 10,25"
                   className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono font-bold"
                 />
               </label>

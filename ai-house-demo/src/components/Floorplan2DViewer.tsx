@@ -996,8 +996,47 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 {/* CAD Furniture */}
                 {renderFurniture(room)}
 
-                {/* Crisp Room Name + Metric Dimensions (auto-scaled so labels NEVER overlap!) */}
+                {/* Crisp Room Name + Metric Dimensions (auto-scaled; narrow skylight uses clean outside callout so text & dims NEVER get clipped by walls!) */}
                 {(() => {
+                  const isNarrowSkylight = room.type === 'skylight' && (rw < 64 || rd < 48);
+                  if (isNarrowSkylight) {
+                    const cxPx = rx + rw / 2;
+                    const cyPx = ry + rd / 2;
+                    const rightEdgePx = toX(floorLayout.bounds.maxX);
+                    const boxX = rightEdgePx + 10;
+                    const boxW = 74;
+                    const boxH = 28;
+                    return (
+                      <g pointerEvents="none">
+                        <line
+                          x1={cxPx}
+                          y1={cyPx}
+                          x2={boxX}
+                          y2={cyPx}
+                          stroke="#15803D"
+                          strokeWidth={1.1}
+                          strokeDasharray="3 2"
+                        />
+                        <circle cx={cxPx} cy={cyPx} r={2.2} fill="#15803D" />
+                        <rect
+                          x={boxX}
+                          y={cyPx - boxH / 2}
+                          width={boxW}
+                          height={boxH}
+                          rx={5}
+                          fill="#F0FDF4"
+                          stroke="#16A34A"
+                          strokeWidth={1}
+                        />
+                        <text x={boxX + boxW / 2} y={cyPx - 2} textAnchor="middle" fontSize="8.5" fontWeight="800" fill="#14532D">
+                          Giếng trời
+                        </text>
+                        <text x={boxX + boxW / 2} y={cyPx + 9} textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#15803D">
+                          {room.width}×{room.depth}m
+                        </text>
+                      </g>
+                    );
+                  }
                   const cleanName = room.label.replace(' (Master)', '');
                   const pillW = Math.max(54, Math.min(rw - 8, 168));
                   const pillH = rd < 70 ? 30 : 40;
@@ -1640,21 +1679,25 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                       />
                     )}
                     {(() => {
-                      // Avoid overlapping nearby skylight / lightwell boxes on 2D
-                      const nearSkylight = floorLayout.rooms.some(
-                        (rm) => rm.type === 'skylight' && Math.hypot(rm.cx - item.x, rm.cz - item.z) < 1.5
+                      // Place wall label with clean clearance above/below the dark wall bar (never overlapping WC1 wall bar or skylight!)
+                      const nearSkylightOrWc = floorLayout.rooms.some(
+                        (rm) =>
+                          (rm.type === 'skylight' || rm.type === 'bathroom') &&
+                          Math.hypot(rm.cx - item.x, rm.cz - item.z) < 1.8
                       );
-                      const lblY = nearSkylight ? 13 : -7;
+                      const lblY = nearSkylightOrWc ? 17 : -12;
                       const wallLbl = `${isBrick ? 'Vách gạch' : isGlass ? 'Vách kính' : isWood ? 'Lam gỗ' : 'Tường'} ${realW.toFixed(1)}m`;
                       return (
                         <g>
                           <rect
-                            x={-34}
+                            x={-35}
                             y={lblY - 8.5}
-                            width={68}
-                            height={11.5}
+                            width={70}
+                            height={12}
                             rx={3}
-                            fill="rgba(255,255,255,0.9)"
+                            fill="rgba(255,255,255,0.95)"
+                            stroke="#D6D3D1"
+                            strokeWidth={0.6}
                           />
                           <text x={0} y={lblY} textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#44403C">
                             {wallLbl}
