@@ -104,13 +104,14 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   const viewW = Math.max(W + 0.8, floorLayout.bounds.width + 0.8, polyBounds ? polyBounds.width + 0.6 : W + 0.8);
   const viewD = Math.max(D + 0.8, floorLayout.bounds.depth + 1.6, polyBounds ? polyBounds.depth + 0.6 : D + 0.8);
 
-  // Map Three.js world (x, z) -> SVG pixels
+  // Map Three.js world (x, z) -> SVG pixels (extra right padding so skylight callouts sit cleanly past the right dimension line!)
   const pxPerM = 48;
-  const padX = 52;
+  const padX = 56;
+  const padRight = 132;
   const padTop = 38;
   const padBottom = 44;
 
-  const svgW = viewW * pxPerM + padX * 2;
+  const svgW = viewW * pxPerM + padX + padRight;
   const svgH = viewD * pxPerM + padTop + padBottom;
 
   const toX = (wx: number) => padX + (wx + viewW / 2) * pxPerM;
@@ -923,11 +924,16 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                   x={toX(floorLayout.corridor.cx)}
                   y={toY(floorLayout.corridor.cz) + 3.5}
                   textAnchor="middle"
-                  fontSize={isNarrowHub ? '8.5' : '10'}
+                  fontSize={isNarrowHub ? '9' : '10'}
                   fontWeight="700"
                   fill="#78716C"
+                  transform={
+                    isNarrowHub
+                      ? `rotate(-90 ${toX(floorLayout.corridor.cx)} ${toY(floorLayout.corridor.cz)})`
+                      : undefined
+                  }
                 >
-                  {isNarrowHub ? `SẢNH (${corrW}m)` : `HÀNH LANG CHUNG (Rộng ${corrW}m)`}
+                  {isNarrowHub ? `HÀNH LANG / SẢNH (${corrW}m)` : `HÀNH LANG CHUNG (Rộng ${corrW}m)`}
                 </text>
               </g>
             );
@@ -1002,8 +1008,8 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                   if (isNarrowSkylight) {
                     const cxPx = rx + rw / 2;
                     const cyPx = ry + rd / 2;
-                    const rightEdgePx = toX(floorLayout.bounds.maxX);
-                    const boxX = rightEdgePx + 10;
+                    // Place skylight callout cleanly to the RIGHT of the "Khối nhà" vertical dimension line (+22..+36) so they NEVER cross!
+                    const boxX = Math.max(toX(W / 2), toX(floorLayout.bounds.maxX)) + 50;
                     const boxW = 74;
                     const boxH = 28;
                     return (
@@ -1679,13 +1685,21 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                       />
                     )}
                     {(() => {
-                      // Place wall label with clean clearance above/below the dark wall bar (never overlapping WC1 wall bar or skylight!)
-                      const nearSkylightOrWc = floorLayout.rooms.some(
+                      // Always place wall label on the side AWAY from any nearby WC/skylight center so it NEVER covers WC area text!
+                      const nearbySmall = floorLayout.rooms.find(
                         (rm) =>
-                          (rm.type === 'skylight' || rm.type === 'bathroom') &&
-                          Math.hypot(rm.cx - item.x, rm.cz - item.z) < 1.8
+                          (rm.type === 'bathroom' || rm.type === 'skylight') &&
+                          Math.hypot(rm.cx - item.x, rm.cz - item.z) < 2.2
                       );
-                      const lblY = nearSkylightOrWc ? 17 : -12;
+                      let lblY = -13;
+                      if (nearbySmall) {
+                        const rad = ((deg || 0) * Math.PI) / 180;
+                        const dxPx = toX(nearbySmall.cx) - cx;
+                        const dyPx = toY(nearbySmall.cz) - cy;
+                        // Project room center onto wall's local Y axis (perpendicular to wall)
+                        const localY = -dxPx * Math.sin(rad) + dyPx * Math.cos(rad);
+                        lblY = localY >= 0 ? -14 : 18;
+                      }
                       const wallLbl = `${isBrick ? 'Vách gạch' : isGlass ? 'Vách kính' : isWood ? 'Lam gỗ' : 'Tường'} ${realW.toFixed(1)}m`;
                       return (
                         <g>
@@ -1695,7 +1709,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                             width={70}
                             height={12}
                             rx={3}
-                            fill="rgba(255,255,255,0.95)"
+                            fill="rgba(255,255,255,0.96)"
                             stroke="#D6D3D1"
                             strokeWidth={0.6}
                           />
