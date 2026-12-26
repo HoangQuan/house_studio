@@ -17,6 +17,8 @@ import {
   Tv,
   Wind,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -481,22 +483,27 @@ function createRoomLabelSprite(title: string, dimensionText: string, scaleFactor
 
 function createDoorHotspotSprite(label: string, scaleFactor = 1): THREE.Sprite {
   const canvas = document.createElement('canvas');
-  canvas.width = 440;
-  canvas.height = 112;
+  canvas.width = 560;
+  canvas.height = 152;
   const ctx = canvas.getContext('2d');
 
   if (ctx) {
-    // Vibrant amber/gold pill button with white border
-    const grad = ctx.createLinearGradient(0, 0, 440, 112);
-    grad.addColorStop(0, '#F59E0B');
-    grad.addColorStop(1, '#D97706');
+    // High-contrast dark-stone + warm gold CTA pill (crystal clear in day/sunset/night lighting!)
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 6;
+
+    const grad = ctx.createLinearGradient(0, 12, 560, 132);
+    grad.addColorStop(0, '#1C1917');
+    grad.addColorStop(1, '#292524');
     ctx.fillStyle = grad;
 
-    const r = 46;
-    const x = 10;
-    const y = 10;
-    const w = 420;
-    const h = 92;
+    const r = 56;
+    const x = 18;
+    const y = 14;
+    const w = 524;
+    const h = 114;
     ctx.beginPath();
     ctx.moveTo(x + r, y);
     ctx.lineTo(x + w - r, y);
@@ -509,27 +516,32 @@ function createDoorHotspotSprite(label: string, scaleFactor = 1): THREE.Sprite {
     ctx.quadraticCurveTo(x, y, x + r, y);
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
 
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 5;
+    // Bold amber-gold outer border
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 7;
     ctx.stroke();
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = 'bold 34px Inter, -apple-system, sans-serif';
+    // Inner amber badge dot + razor-sharp white/gold text
+    ctx.fillStyle = '#FBBF24';
+    ctx.font = '800 46px Inter, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`🚪 ${label}`, 220, 58);
+    ctx.fillText(`🚪 ${label} →`, 280, 73);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
     depthTest: false,
+    toneMapped: false,
   });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.1 * scaleFactor, 0.54 * scaleFactor, 1);
+  sprite.scale.set(2.55 * scaleFactor, 0.7 * scaleFactor, 1);
   sprite.renderOrder = 1000;
   return sprite;
 }
@@ -1977,24 +1989,24 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       pulseMeshesRef.current = [];
       builtInObstaclesRef.current = [];
 
-      // Lighting preset + Architectural Studio vs Garden backdrop (calibrated exposure ~0.90 + warm key light for crisp contrast & rich wood/leather)
-      const isStudioBackdrop = config.studioBackdrop !== 'garden';
+      // Lighting preset + Rich Outdoor Landscape (default) vs Minimal Studio backdrop
+      const isStudioBackdrop = config.studioBackdrop === 'studio';
       const rendererInstance = rendererRef.current;
       if (config.lighting === 'day') {
-        const bgHex = isStudioBackdrop ? '#EDE8DF' : '#D8ECFA';
+        const bgHex = isStudioBackdrop ? '#E5DFD4' : '#BDDDF4';
         scene.background = new THREE.Color(bgHex);
-        scene.fog = new THREE.FogExp2(bgHex, isStudioBackdrop ? 0.0045 : 0.0085);
+        scene.fog = new THREE.FogExp2(bgHex, isStudioBackdrop ? 0.0045 : 0.0072);
         scene.environmentIntensity = cameraViewMode === 'inside' ? 0.56 : 0.48;
         if (rendererInstance) rendererInstance.toneMappingExposure = cameraViewMode === 'inside' ? 0.94 : 0.9;
         lights.ambient.intensity = cameraViewMode === 'inside' ? 0.08 : 0.04;
-        lights.hemi.intensity = cameraViewMode === 'inside' ? 0.34 : isStudioBackdrop ? 0.3 : 0.32;
-        lights.hemi.color.set(isStudioBackdrop ? '#fff8ee' : '#e4f0ff');
-        lights.hemi.groundColor.set(isStudioBackdrop ? '#b59e82' : '#8d7f6c');
+        lights.hemi.intensity = cameraViewMode === 'inside' ? 0.34 : isStudioBackdrop ? 0.3 : 0.34;
+        lights.hemi.color.set(isStudioBackdrop ? '#fff8ee' : '#dff0ff');
+        lights.hemi.groundColor.set(isStudioBackdrop ? '#b59e82' : '#6d8258');
         lights.sun.color.set('#ffe4c2');
-        lights.sun.intensity = cameraViewMode === 'inside' ? 1.05 : isStudioBackdrop ? 1.28 : 1.32;
+        lights.sun.intensity = cameraViewMode === 'inside' ? 1.05 : isStudioBackdrop ? 1.28 : 1.35;
         lights.sun.position.set(14, 21, 15);
       } else if (config.lighting === 'sunset') {
-        const bgHex = isStudioBackdrop ? '#EDE0D0' : '#F3C49B';
+        const bgHex = isStudioBackdrop ? '#EDE0D0' : '#F2B880';
         scene.background = new THREE.Color(bgHex);
         scene.fog = new THREE.FogExp2(bgHex, 0.008);
         scene.environmentIntensity = 0.44;
@@ -2389,10 +2401,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             config.lighting === 'night'
               ? isStudioBackdrop
                 ? '#1B2230'
-                : '#243025'
+                : '#1F2D21'
               : isStudioBackdrop
-              ? '#E6E2D8'
-              : '#8EA876',
+              ? '#DDD7CC'
+              : '#6F9A58',
           roughness: 0.96,
         })
       );
@@ -2464,27 +2476,72 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
       }
 
-      // Front road & sidewalk (soft studio gray in Studio mode, asphalt in Garden mode)
+      // Front road & sidewalk (soft studio gray in Studio mode, rich asphalt + white lane dashes + neighborhood greenery in default Garden mode!)
       addBox(
         envGroup,
-        60,
+        76,
         0.06,
-        5.2,
+        5.4,
         0,
         0.02,
-        D / 2 + 3.2,
-        new THREE.MeshStandardMaterial({ color: isStudioBackdrop ? '#D5D0C7' : '#45474A', roughness: 0.94 })
+        D / 2 + 3.3,
+        new THREE.MeshStandardMaterial({ color: isStudioBackdrop ? '#C8C2B8' : '#3C4047', roughness: 0.92 })
       );
       addBox(
         envGroup,
-        60,
+        76,
         0.1,
-        1.1,
+        1.15,
         0,
         0.04,
-        D / 2 + 0.55,
-        new THREE.MeshStandardMaterial({ color: isStudioBackdrop ? '#E2DDD4' : '#C8C3BA', roughness: 0.9 })
+        D / 2 + 0.58,
+        new THREE.MeshStandardMaterial({ color: isStudioBackdrop ? '#DCD6CC' : '#C9C4BA', roughness: 0.88 })
       );
+      if (!isStudioBackdrop) {
+        // Road center dashed markings + curb strip
+        const dashMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.85 });
+        for (let dx = -30; dx <= 30; dx += 4.2) {
+          addBox(envGroup, 2.0, 0.015, 0.14, dx, 0.055, D / 2 + 3.3, dashMat);
+        }
+        // Surrounding neighborhood trees & lush backdrop (placed strictly outside the lot so they frame the house with high contrast!)
+        const bgTrunkMat = new THREE.MeshStandardMaterial({ color: '#5C4332', roughness: 0.92 });
+        const bgLeafDark = new THREE.MeshStandardMaterial({ color: '#3B6E3A', roughness: 0.88 });
+        const bgLeafMid = new THREE.MeshStandardMaterial({ color: '#4F8546', roughness: 0.86 });
+        const addLandscapeTree = (tx: number, tz: number, sc: number, dark = false) => {
+          const tH = 1.9 * sc;
+          const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11 * sc, 0.16 * sc, tH, 8), bgTrunkMat);
+          trunk.position.set(tx, tH / 2, tz);
+          trunk.castShadow = true;
+          envGroup.add(trunk);
+          const crown1 = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(1.15 * sc, 1),
+            dark ? bgLeafDark : bgLeafMid
+          );
+          crown1.position.set(tx, tH + 0.85 * sc, tz);
+          crown1.castShadow = true;
+          crown1.receiveShadow = true;
+          envGroup.add(crown1);
+          const crown2 = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(0.78 * sc, 1),
+            dark ? bgLeafMid : bgLeafDark
+          );
+          crown2.position.set(tx + 0.45 * sc, tH + 1.35 * sc, tz - 0.25 * sc);
+          crown2.castShadow = true;
+          envGroup.add(crown2);
+        };
+
+        const sideOffset = W / 2 + 2.8;
+        // Street trees flanking sidewalk on left & right
+        addLandscapeTree(-sideOffset - 0.8, D / 2 - 0.3, 1.05, false);
+        addLandscapeTree(sideOffset + 0.8, D / 2 - 0.3, 1.12, true);
+        addLandscapeTree(-sideOffset - 5.2, D / 2 - 0.4, 0.95, true);
+        addLandscapeTree(sideOffset + 5.2, D / 2 - 0.4, 1.0, false);
+        // Side & rear garden park trees framing the white/cream house silhouette
+        addLandscapeTree(-sideOffset - 1.6, -D / 2 + 1.2, 1.25, true);
+        addLandscapeTree(sideOffset + 1.8, -D / 2 + 1.6, 1.18, false);
+        addLandscapeTree(-W * 0.35, -D / 2 - 4.2, 1.35, false);
+        addLandscapeTree(W * 0.4, -D / 2 - 4.8, 1.28, true);
+      }
 
       // ================= FOUNDATION (Dark Granite Plinth + 3-Step Tam Cap Entrance Stairs) =================
       const graniteMat = new THREE.MeshStandardMaterial({ color: '#4A4E54', roughness: 0.55, metalness: 0.15 });
@@ -3946,8 +4003,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
             // Clickable glowing doorway button right in front of the main door (Exterior mode)
             if (cameraViewMode === 'exterior') {
-              const doorBtn = createDoorHotspotSprite('Vào nhà', 0.85);
-              doorBtn.position.set(dCx, yBase + 0.72, frontZ + 0.95);
+              const doorBtn = createDoorHotspotSprite('Vào nhà', 1.25);
+              doorBtn.position.set(dCx, yBase + 1.12, frontZ + 1.15);
               doorBtn.userData.enterRoomId = 'f1-living';
               houseGroup.add(doorBtn);
 
@@ -11312,6 +11369,60 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             </div>
               </div>
             )}
+
+            {/* Floating Zoom In / Zoom Out Controls (+ / -) — always accessible on desktop, trackpad & mobile */}
+            <div
+              className={`absolute right-3 z-20 flex flex-col gap-1 bg-stone-900/85 backdrop-blur-md p-1 rounded-xl border border-white/15 shadow-lg ${
+                cameraViewMode === 'inside' ? 'bottom-44' : 'bottom-14'
+              }`}
+            >
+              <button
+                type="button"
+                title="Phóng to (+)"
+                aria-label="Phóng to"
+                onClick={() => {
+                  const cam = cameraRef.current;
+                  const ctrl = controlsRef.current;
+                  if (!cam || !ctrl) return;
+                  if (cameraModeRef.current === 'inside') {
+                    cam.fov = Math.max(42, cam.fov - 6);
+                    cam.updateProjectionMatrix();
+                  } else {
+                    const offset = cam.position.clone().sub(ctrl.target);
+                    const nextLen = Math.max(ctrl.minDistance, offset.length() * 0.78);
+                    offset.setLength(nextLen);
+                    cam.position.copy(ctrl.target).add(offset);
+                    ctrl.update();
+                  }
+                }}
+                className="p-2 rounded-lg bg-white/10 hover:bg-amber-500 active:bg-amber-600 text-white transition-colors cursor-pointer"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                title="Thu nhỏ (-)"
+                aria-label="Thu nhỏ"
+                onClick={() => {
+                  const cam = cameraRef.current;
+                  const ctrl = controlsRef.current;
+                  if (!cam || !ctrl) return;
+                  if (cameraModeRef.current === 'inside') {
+                    cam.fov = Math.min(82, cam.fov + 6);
+                    cam.updateProjectionMatrix();
+                  } else {
+                    const offset = cam.position.clone().sub(ctrl.target);
+                    const nextLen = Math.min(ctrl.maxDistance, offset.length() * 1.28);
+                    offset.setLength(nextLen);
+                    cam.position.copy(ctrl.target).add(offset);
+                    ctrl.update();
+                  }
+                }}
+                className="p-2 rounded-lg bg-white/10 hover:bg-amber-500 active:bg-amber-600 text-white transition-colors cursor-pointer"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+            </div>
 
             {/* On-screen First-Person Walkthrough D-Pad + Floor Up/Down */}
             {cameraViewMode === 'inside' && activeRoomObj && (

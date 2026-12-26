@@ -68,10 +68,12 @@ import {
 import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES, HouseTemplate } from './data/houseTemplates';
 import { analyzeInitialDesignPrompt, chatAndPatchHouse, generateLandComposite } from './services/geminiService';
 import {
+  fetchDesignFromBackend,
   fetchPublicPricingMaterials,
   fetchPublicTemplates,
   getSavedServerDesignId,
   PublicPricingMaterial,
+  renameDesignApi,
   syncDesignToBackend,
 } from './services/backendApi';
 import {
@@ -118,7 +120,7 @@ const INITIAL_CONFIG: HouseConfig = {
   bathrooms: 2,
   style: 'modern',
   facadeStyle: 'modern-box',
-  studioBackdrop: 'studio',
+  studioBackdrop: 'garden',
   roofType: 'flat',
   hasBalcony: true,
   hasWoodSlats: true,
@@ -470,6 +472,10 @@ export default function App() {
   const [showLibraryModal, setShowLibraryModal] = useState(false);
   const [showAiDraftReadyDialog, setShowAiDraftReadyDialog] = useState(false);
   const [saveNameInput, setSaveNameInput] = useState('');
+  const [isRenamingStudioTitle, setIsRenamingStudioTitle] = useState(false);
+  const [studioTitleDraft, setStudioTitleDraft] = useState('');
+  const [renamingLocalId, setRenamingLocalId] = useState<string | null>(null);
+  const [renamingLocalDraft, setRenamingLocalDraft] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [landPhoto, setLandPhoto] = useState<string>(() => createSampleLandPhotoDataUrl('townhouse'));
   const [hasCustomLandPhoto, setHasCustomLandPhoto] = useState<boolean>(false);
@@ -753,13 +759,109 @@ export default function App() {
     const updated = upsertSavedDesign(design);
     setSavedDesigns(updated);
     setCurrentDesignId(id);
+    setSaveNameInput(name);
     setShowSaveModal(false);
-    showToast(`Đã lưu "${name}" vào máy!`);
+
+    // Also sync to cloud backend so user's "Thiết kế của tôi" updates immediately!
+    try {
+      const synced = await syncDesignToBackend({
+        designId: asNewCopy ? null : serverDesignId,
+        userId: currentUser?.id || null,
+        authorName: currentUser?.full_name || null,
+        name,
+        status: 'saved',
+        isPublic: isPublicDesign,
+        source: 'manual',
+        revisionNote: asNewCopy ? `Lưu bản sao mới: ${name}` : `Cập nhật thiết kế: ${name}`,
+        config,
+        concept,
+        thumbnailUrl: thumbnail || undefined,
+        createRevision: true,
+      });
+      if (synced?.id) {
+        setServerDesignId(synced.id);
+      }
+    } catch {
+      // Local save already succeeded
+    }
+    showToast(asNewCopy ? `✓ Đã lưu thành bản mới "${name}"!` : `✓ Đã lưu cập nhật "${name}"!`);
+  };
+
+  const handleQuickRenameStudioTitle = async () => {
+    const nextName = studioTitleDraft.trim();
+    if (!nextName) {
+      setIsRenamingStudioTitle(false);
+      return;
+    }
+    setSaveNameInput(nextName);
+    setIsRenamingStudioTitle(false);
+    if (currentDesignId) {
+      const existing = savedDesigns.find((d) => d.id === currentDesignId);
+      if (existing) {
+        setSavedDesigns(upsertSavedDesign({ ...existing, name: nextName, savedAt: Date.now() }));
+      }
+    }
+    if (serverDesignId) {
+      await renameDesignApi(serverDesignId, nextName);
+    }
+    showToast(`✏️ Đã đổi tên thiết kế thành "${nextName}"`);
+  };
+
+  const handleRenameLocalDesign = (design: SavedDesign) => {
+    const nextName = renamingLocalDraft.trim();
+    if (!nextName) {
+      setRenamingLocalId(null);
+      return;
+    }
+    const updated = upsertSavedDesign({ ...design, name: nextName });
+    setSavedDesigns(updated);
+    if (currentDesignId === design.id) {
+      setSaveNameInput(nextName);
+    }
+    setRenamingLocalId(null);
+    showToast(`✏️ Đã đổi tên thành "${nextName}"`);
+  };
+
+  const openOwnDesignForEdit = async (
+    designId: string,
+    preloaded?: { config: HouseConfig; concept: ArchitecturalConcept | null; title: string; isPublic?: boolean }
+  ) => {
+    let cfg = preloaded?.config;
+    let cnc = preloaded?.concept ?? null;
+    let name = preloaded?.title || '';
+    let pub = preloaded?.isPublic;
+
+    if (!cfg) {
+      const fetched = await fetchDesignFromBackend(designId);
+      if (!fetched) {
+        showToast('Không tải được dữ liệu thiết kế để chỉnh sửa.');
+        return;
+      }
+      cfg = { ...INITIAL_CONFIG, ...fetched.config_json };
+      cnc = fetched.concept_json || null;
+      name = fetched.name;
+      pub = Boolean(fetched.is_public);
+    }
+
+    setAdminEditingTemplate(null);
+    setConfig(cfg);
+    setConcept(cnc);
+    setServerDesignId(designId);
+    setSaveNameInput(name);
+    if (pub !== undefined) setIsPublicDesign(pub);
+    setCompositeImage('');
+    setStep(2);
+    setViewMode('3d');
+    setCameraViewMode('cutaway');
+    setCutawayFloor(1);
+    navigate('/studio');
+    showToast(`✏️ Đang chỉnh sửa "${name}" — bấm Lưu để cập nhật thiết kế này!`);
   };
 
   const handleLoadDesign = (design: SavedDesign) => {
     setConfig({ ...INITIAL_CONFIG, ...design.config });
     setCurrentDesignId(design.id);
+    setSaveNameInput(design.name);
     if (design.messages && design.messages.length > 0) {
       setMessages(design.messages);
     }
@@ -1292,6 +1394,7 @@ export default function App() {
             navigate('/studio');
           }}
           onOpenDesign={(designKey) => navigate(`/design/${designKey}`)}
+          onEditDesign={(designId) => openOwnDesignForEdit(designId)}
         />
         {showLoginModal && (
           <LoginModal
@@ -1344,7 +1447,18 @@ export default function App() {
           onOpenLogin={() => setShowLoginModal(true)}
           onBackHome={() => navigate('/')}
           onAdminEditTemplate={openTemplateForAdminEdit}
+          onEditOwnDesign={(designId, ownCfg, ownConcept, ownTitle, ownPublic) =>
+            openOwnDesignForEdit(designId, {
+              config: ownCfg,
+              concept: ownConcept,
+              title: ownTitle,
+              isPublic: ownPublic,
+            })
+          }
           onCloneToStudio={(clonedCfg, clonedConcept, clonedTitle) => {
+            setServerDesignId(null);
+            setCurrentDesignId(null);
+            setSaveNameInput(`${clonedTitle} (Bản tùy chỉnh)`);
             setConfig(clonedCfg);
             setConcept(clonedConcept);
             setStep(2);
@@ -1409,6 +1523,61 @@ export default function App() {
               <Sparkles className="w-3 h-3" />
               <span>{apiKey ? 'AI Kiến trúc sư' : 'Chế độ Demo'}</span>
             </span>
+
+            {/* Inline Editable Design Name Pill in Studio Header */}
+            {isRenamingStudioTitle ? (
+              <div className="hidden md:flex items-center gap-1">
+                <input
+                  type="text"
+                  value={studioTitleDraft}
+                  onChange={(e) => setStudioTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleQuickRenameStudioTitle();
+                    } else if (e.key === 'Escape') {
+                      setIsRenamingStudioTitle(false);
+                    }
+                  }}
+                  autoFocus
+                  maxLength={160}
+                  placeholder="Nhập tên thiết kế..."
+                  className="w-44 lg:w-56 px-2.5 py-1 rounded-lg border-2 border-amber-400 bg-white text-xs font-bold text-stone-900 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleQuickRenameStudioTitle}
+                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Lưu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsRenamingStudioTitle(false)}
+                  className="p-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setStudioTitleDraft(
+                    saveNameInput ||
+                      `Nhà ${config.floors} tầng ${config.landWidth}×${config.landDepth}m`
+                  );
+                  setIsRenamingStudioTitle(true);
+                }}
+                title="Bấm để đặt lại tên thiết kế"
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-50/80 hover:bg-amber-100 border border-amber-200 text-xs font-bold text-stone-800 max-w-[200px] lg:max-w-[240px] cursor-pointer transition-colors"
+              >
+                <span className="truncate">
+                  {saveNameInput || `Nhà ${config.floors} tầng ${config.landWidth}×${config.landDepth}m`}
+                </span>
+                <span className="text-[10px] text-amber-700 shrink-0">✏️</span>
+              </button>
+            )}
           </div>
 
           {/* Right Action Buttons: Undo / Redo / Admin / Visibility / Share / Save / Library */}
@@ -3594,7 +3763,7 @@ export default function App() {
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2">
-              {currentDesignId && (
+              {(currentDesignId || serverDesignId) && (
                 <button
                   onClick={() => handleConfirmSave(true)}
                   className="px-3.5 py-2 rounded-xl border border-stone-300 hover:bg-stone-50 text-stone-700 text-xs font-semibold cursor-pointer"
@@ -3606,7 +3775,7 @@ export default function App() {
                 onClick={() => handleConfirmSave(false)}
                 className="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold cursor-pointer"
               >
-                {currentDesignId ? 'Cập nhật bản hiện tại' : 'Lưu ngay'}
+                {currentDesignId || serverDesignId ? 'Cập nhật thiết kế này' : 'Lưu ngay'}
               </button>
             </div>
           </div>
@@ -3681,7 +3850,42 @@ export default function App() {
 
                       <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
                         <div>
-                          <div className="font-semibold text-xs text-stone-900 line-clamp-1">{d.name}</div>
+                          {renamingLocalId === d.id ? (
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                value={renamingLocalDraft}
+                                onChange={(e) => setRenamingLocalDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleRenameLocalDesign(d);
+                                  } else if (e.key === 'Escape') {
+                                    setRenamingLocalId(null);
+                                  }
+                                }}
+                                autoFocus
+                                maxLength={160}
+                                className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-amber-400 text-xs font-bold text-stone-900 bg-white focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRenameLocalDesign(d)}
+                                className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                Lưu
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRenamingLocalId(null)}
+                                className="px-1.5 py-1 rounded-lg bg-stone-200 text-stone-700 text-[10px] cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="font-semibold text-xs text-stone-900 line-clamp-1">{d.name}</div>
+                          )}
                           <div className="text-[11px] text-stone-500 mt-0.5">
                             {d.config.landWidth}m × {d.config.landDepth}m • {d.config.floors} tầng •{' '}
                             {new Date(d.savedAt).toLocaleString('vi-VN', {
@@ -3698,7 +3902,18 @@ export default function App() {
                             onClick={() => handleLoadDesign(d)}
                             className="flex-1 py-1.5 px-2.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold cursor-pointer"
                           >
-                            Mở lại
+                            Mở sửa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingLocalId(d.id);
+                              setRenamingLocalDraft(d.name);
+                            }}
+                            title="Đổi tên thiết kế"
+                            className="py-1.5 px-2 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold cursor-pointer"
+                          >
+                            ✏️
                           </button>
                           <button
                             onClick={() => exportDesignAsJson(d)}

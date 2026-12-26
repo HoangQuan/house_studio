@@ -7,6 +7,7 @@ from typing import List, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_optional_current_user
@@ -214,6 +215,40 @@ def update_design_visibility(
             is_public=bool(design.is_public),
         )
 
+    return design
+
+
+class DesignRenameRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=160)
+
+
+@router.patch("/{design_id}/rename", response_model=HouseDesignOut)
+def rename_design(
+    design_id: UUID,
+    payload: DesignRenameRequest,
+    session_id: Optional[str] = Query(None),
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
+    """Đổi tên thiết kế (chủ sở hữu theo tài khoản hoặc session_id, hoặc Admin)."""
+    design = db.query(HouseDesign).filter(HouseDesign.id == design_id).first()
+    if not design:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết kế")
+
+    is_admin = bool(current_user and str(current_user.role or "").lower() in ("admin", "company_admin"))
+    is_user_owner = bool(current_user and design.user_id and design.user_id == current_user.id)
+    is_session_owner = bool(session_id and design.guest_session_id and design.guest_session_id == session_id)
+    if not (is_admin or is_user_owner or is_session_owner):
+        raise HTTPException(status_code=403, detail="Bạn không có quyền đổi tên thiết kế này")
+
+    cleaned = payload.name.strip()[:160]
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="Tên thiết kế không được để trống")
+
+    design.name = cleaned
+    design.updated_at = datetime.datetime.utcnow()
+    db.commit()
+    db.refresh(design)
     return design
 
 

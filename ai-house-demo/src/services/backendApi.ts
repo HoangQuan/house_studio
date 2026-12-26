@@ -275,6 +275,8 @@ export async function syncDesignToBackend(params: {
 
 export interface ServerDesignDetail {
   id: string;
+  user_id?: string | null;
+  guest_session_id?: string | null;
   name: string;
   author_name?: string | null;
   status: string;
@@ -312,6 +314,24 @@ export async function updateDesignVisibilityApi(designId: string, isPublic: bool
       method: 'PATCH',
       headers: authHeaders(),
     });
+    if (!res.ok) return null;
+    return (await res.json()) as ServerDesignDetail;
+  } catch {
+    return null;
+  }
+}
+
+export async function renameDesignApi(designId: string, name: string): Promise<ServerDesignDetail | null> {
+  try {
+    const sid = getGuestSessionId();
+    const res = await fetch(
+      `${API_BASE}/api/v1/designs/${encodeURIComponent(designId)}/rename?session_id=${encodeURIComponent(sid)}`,
+      {
+        method: 'PATCH',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim() }),
+      }
+    );
     if (!res.ok) return null;
     return (await res.json()) as ServerDesignDetail;
   } catch {

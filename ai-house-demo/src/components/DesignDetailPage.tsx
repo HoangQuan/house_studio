@@ -42,9 +42,11 @@ import {
   fetchDesignFromBackend,
   fetchPublicPricingMaterials,
   fetchPublicTemplates,
+  getGuestSessionId,
   postDesignCommentApi,
   PublicPricingMaterial,
   recordDesignView,
+  renameDesignApi,
   syncDesignToBackend,
   toggleDesignLikeApi,
 } from '../services/backendApi';
@@ -63,6 +65,13 @@ interface DesignDetailPageProps {
   onOpenLogin: () => void;
   onBackHome: () => void;
   onCloneToStudio: (config: HouseConfig, concept: ArchitecturalConcept | null, title: string) => void;
+  onEditOwnDesign?: (
+    designId: string,
+    config: HouseConfig,
+    concept: ArchitecturalConcept | null,
+    title: string,
+    isPublic?: boolean
+  ) => void;
   onAdminEditTemplate?: (tpl: AdminTemplateItem) => void;
 }
 
@@ -89,11 +98,21 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
   onOpenLogin,
   onBackHome,
   onCloneToStudio,
+  onEditOwnDesign,
   onAdminEditTemplate,
 }) => {
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [title, setTitle] = useState('Thiết kế nhà 3D');
+  const [serverDesignMeta, setServerDesignMeta] = useState<{
+    id: string;
+    user_id?: string | null;
+    session_id?: string | null;
+    is_public?: boolean;
+  } | null>(null);
+  const [isRenamingTitle, setIsRenamingTitle] = useState(false);
+  const [renameTitleDraft, setRenameTitleDraft] = useState('');
+  const [savingTitleRename, setSavingTitleRename] = useState(false);
   const [config, setConfig] = useState<HouseConfig>(baseInitialConfig);
   const [concept, setConcept] = useState<ArchitecturalConcept | null>(null);
   const [compositeUrl, setCompositeUrl] = useState<string | null>(null);
@@ -123,6 +142,30 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
   const isTemplateDesign = designSlugOrId.startsWith('tpl-');
   const templateSlug = isTemplateDesign ? designSlugOrId.slice(4) : null;
   const isAdmin = currentUser?.role === 'ADMIN' || currentUser?.role === 'COMPANY_ADMIN';
+  const isOwnDesign = Boolean(
+    !isTemplateDesign &&
+      serverDesignMeta &&
+      (isAdmin ||
+        (currentUser && serverDesignMeta.user_id && serverDesignMeta.user_id === currentUser.id) ||
+        (!serverDesignMeta.user_id && serverDesignMeta.session_id && serverDesignMeta.session_id === getGuestSessionId()))
+  );
+
+  const handleSaveTitleRename = async () => {
+    if (!serverDesignMeta || !renameTitleDraft.trim() || savingTitleRename) return;
+    setSavingTitleRename(true);
+    try {
+      const updated = await renameDesignApi(serverDesignMeta.id, renameTitleDraft.trim());
+      if (updated) {
+        setTitle(updated.name);
+        setIsRenamingTitle(false);
+        setSocialNotice(`✅ Đã đổi tên thiết kế thành "${updated.name}"!`);
+      } else {
+        setSocialNotice('Không thể đổi tên thiết kế (kiểm tra quyền sở hữu).');
+      }
+    } finally {
+      setSavingTitleRename(false);
+    }
+  };
 
   const handleAdminOverwriteTemplate = async () => {
     if (!isAdmin || !templateSlug || savingAdminOverwrite) return;
@@ -261,7 +304,7 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
           const merged: HouseConfig = {
             ...baseInitialConfig,
             ...tpl.preset,
-            studioBackdrop: 'studio',
+            studioBackdrop: 'garden',
             userNotes: tpl.samplePrompt,
             paint: {
               ...DEFAULT_PAINT_CONFIG,
@@ -307,6 +350,12 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
       // 3. Check PostgreSQL backend GET /api/v1/designs/{id}
       const serverDesign = await fetchDesignFromBackend(designSlugOrId);
       if (serverDesign && !cancelled) {
+        setServerDesignMeta({
+          id: serverDesign.id,
+          user_id: serverDesign.user_id,
+          session_id: serverDesign.guest_session_id,
+          is_public: serverDesign.is_public,
+        });
         setTitle(serverDesign.name);
         setConfig({ ...baseInitialConfig, ...serverDesign.config_json });
         setConcept(serverDesign.concept_json || null);
@@ -624,14 +673,28 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
               </button>
             )}
 
+            {isOwnDesign && serverDesignMeta && onEditOwnDesign && (
+              <button
+                type="button"
+                onClick={() =>
+                  onEditOwnDesign(serverDesignMeta.id, config, concept, title, serverDesignMeta.is_public)
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 text-xs font-extrabold shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Chỉnh sửa thiết kế này</span>
+                <span className="sm:hidden">Sửa thiết kế</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onCloneToStudio(config, concept, title)}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold transition-colors cursor-pointer"
             >
               <Wand2 className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden sm:inline">Tùy chỉnh mẫu này với AI</span>
-              <span className="sm:hidden">Sửa với AI</span>
+              <span className="hidden sm:inline">{isOwnDesign ? 'Tạo bản sao mới' : 'Tùy chỉnh mẫu này với AI'}</span>
+              <span className="sm:hidden">{isOwnDesign ? 'Bản sao' : 'Sửa với AI'}</span>
             </button>
           </div>
         </div>
@@ -649,7 +712,57 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
             <span>/</span>
             <span className="text-stone-900 font-medium truncate">{title}</span>
           </nav>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-stone-900">{title}</h1>
+          {isRenamingTitle ? (
+            <div className="flex flex-wrap items-center gap-2 max-w-2xl">
+              <input
+                type="text"
+                value={renameTitleDraft}
+                onChange={(e) => setRenameTitleDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSaveTitleRename();
+                  } else if (e.key === 'Escape') {
+                    setIsRenamingTitle(false);
+                  }
+                }}
+                autoFocus
+                maxLength={160}
+                className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border-2 border-amber-400 bg-white text-lg font-extrabold text-stone-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={savingTitleRename}
+                onClick={handleSaveTitleRename}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                {savingTitleRename ? 'Đang lưu...' : '✓ Lưu tên'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsRenamingTitle(false)}
+                className="px-3 py-2 rounded-xl bg-stone-200 hover:bg-stone-300 text-stone-700 text-xs font-semibold cursor-pointer"
+              >
+                Hủy
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-stone-900">{title}</h1>
+              {isOwnDesign && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenameTitleDraft(title);
+                    setIsRenamingTitle(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-bold cursor-pointer transition-colors"
+                >
+                  ✏️ Đổi tên
+                </button>
+              )}
+            </div>
+          )}
           {concept?.tagline && <p className="text-sm text-stone-600 max-w-3xl">{concept.tagline}</p>}
 
           {/* Views, Likes, Comments & Multi-Platform Quick Share Bar */}
