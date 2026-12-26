@@ -414,6 +414,7 @@ def _deduplicate_surface_catalog_assets(db: "Session") -> int:
 
 
 def seed_default_users(db: "Session") -> int:
+    from sqlalchemy import or_
     from app.core.security import get_password_hash
     from app.models.user import User
 
@@ -424,7 +425,13 @@ def seed_default_users(db: "Session") -> int:
     ]
     inserted = 0
     for role, full_name, username, email, raw_pw, company_name, plan in defaults:
-        exists = db.query(User).filter(User.email == email).first()
+        exists = (
+            db.query(User)
+            .filter(or_(User.email == email, User.username == username))
+            .first()
+        )
+        if not exists and role == "ADMIN":
+            exists = db.query(User).filter(User.role == "ADMIN").first()
         if not exists:
             db.add(
                 User(
@@ -440,7 +447,11 @@ def seed_default_users(db: "Session") -> int:
             )
             inserted += 1
     if inserted:
-        db.commit()
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            return 0
     return inserted
 
 
