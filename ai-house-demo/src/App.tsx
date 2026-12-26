@@ -408,7 +408,7 @@ export default function App() {
     future: HouseConfig[];
   }>(() => {
     const draft = loadAutoDraft();
-    const initial = draft ? { ...INITIAL_CONFIG, ...draft } : INITIAL_CONFIG;
+    const initial = draft ? { ...INITIAL_CONFIG, ...draft, studioBackdrop: 'garden' as const } : INITIAL_CONFIG;
     return { past: [], present: initial, future: [] };
   });
 
@@ -837,7 +837,7 @@ export default function App() {
         showToast('Không tải được dữ liệu thiết kế để chỉnh sửa.');
         return;
       }
-      cfg = { ...INITIAL_CONFIG, ...fetched.config_json };
+      cfg = { ...INITIAL_CONFIG, ...fetched.config_json, studioBackdrop: 'garden' };
       cnc = fetched.concept_json || null;
       name = fetched.name;
       pub = Boolean(fetched.is_public);
@@ -859,7 +859,7 @@ export default function App() {
   };
 
   const handleLoadDesign = (design: SavedDesign) => {
-    setConfig({ ...INITIAL_CONFIG, ...design.config });
+    setConfig({ ...INITIAL_CONFIG, ...design.config, studioBackdrop: 'garden' });
     setCurrentDesignId(design.id);
     setSaveNameInput(design.name);
     if (design.messages && design.messages.length > 0) {

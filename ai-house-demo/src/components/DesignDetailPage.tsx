@@ -339,7 +339,7 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
       if (localSaved) {
         if (!cancelled) {
           setTitle(localSaved.name);
-          setConfig({ ...baseInitialConfig, ...localSaved.config });
+          setConfig({ ...baseInitialConfig, ...localSaved.config, studioBackdrop: 'garden' });
           setConcept(null);
           if (localSaved.thumbnail) setThumbnailUrl(localSaved.thumbnail);
           setLoading(false);
@@ -357,7 +357,7 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
           is_public: serverDesign.is_public,
         });
         setTitle(serverDesign.name);
-        setConfig({ ...baseInitialConfig, ...serverDesign.config_json });
+        setConfig({ ...baseInitialConfig, ...serverDesign.config_json, studioBackdrop: 'garden' });
         setConcept(serverDesign.concept_json || null);
         if (serverDesign.composite_image_url) setCompositeUrl(serverDesign.composite_image_url);
         if (serverDesign.thumbnail_url) setThumbnailUrl(serverDesign.thumbnail_url);
