@@ -472,6 +472,17 @@ export async function changeMyPasswordApi(
   });
 }
 
+export async function adminGetAIQuota(): Promise<{ daily_limit: number }> {
+  return apiFetch<{ daily_limit: number }>('/api/v1/admin/ai-quota');
+}
+
+export async function adminUpdateAIQuota(daily_limit: number): Promise<{ daily_limit: number }> {
+  return apiFetch<{ daily_limit: number }>('/api/v1/admin/ai-quota', {
+    method: 'PUT',
+    body: JSON.stringify({ daily_limit }),
+  });
+}
+
 export async function fetchMyProfileDesignsApi(): Promise<{
   my_designs: ProfileDesignItem[];
   liked_designs: ProfileDesignItem[];

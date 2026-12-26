@@ -377,12 +377,24 @@ export interface HouseConfig {
   userNotes: string;
 }
 
+export interface FurnitureAction {
+  action: 'add' | 'remove';
+  kind: CatalogItemKind | (string & {});
+  floor?: number; // 1, 1.5 (tầng lửng), 2, 3...
+  roomMatch?: string; // VD: "phòng ăn", "bếp", "phòng khách", "phòng ngủ 1", "sân thượng", "WC"
+  wallSide?: 'left' | 'right' | 'back' | 'front' | 'center';
+  label?: string;
+  color?: string;
+  count?: number;
+}
+
 export type HouseConfigPatch = Partial<Omit<HouseConfig, 'paint' | 'interior'>> & {
   paint?: Partial<{
     [K in PaintZone]: string | PaintSwatch; // hex or full swatch
   }>;
   interior?: Partial<InteriorDesignConfig>;
   roomActions?: RoomAction[];
+  furnitureActions?: FurnitureAction[];
 };
 
 export interface ChatMessage {

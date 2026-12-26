@@ -38,6 +38,7 @@ import {
   adminDeletePricingMaterial,
   adminDeleteTemplate,
   AdminDesignItem,
+  adminGetAIQuota,
   adminGetStats,
   adminListCatalog,
   adminListDesigns,
@@ -47,6 +48,7 @@ import {
   adminListUsers,
   AdminStats,
   AdminTemplateItem,
+  adminUpdateAIQuota,
   adminUpdateCatalogAsset,
   adminUpdateDesign,
   adminUpdatePricingMaterial,
@@ -194,6 +196,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   };
   const [roleFilter, setRoleFilter] = useState('all');
   const [logStageFilter, setLogStageFilter] = useState('all');
+  const [aiDailyLimit, setAiDailyLimit] = useState<number>(-1);
+  const [aiDailyLimitInput, setAiDailyLimitInput] = useState<string>('-1');
+  const [savingAiQuota, setSavingAiQuota] = useState(false);
+  const [aiQuotaSavedMsg, setAiQuotaSavedMsg] = useState<string | null>(null);
 
   // Edit modals state
   const [editingTpl, setEditingTpl] = useState<Partial<AdminTemplateItem> | null>(null);
@@ -250,7 +256,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       } else if (tab === 'users') {
         setUsers(await adminListUsers(roleFilter, searchQ));
       } else if (tab === 'logs') {
-        setLogs(await adminListLogs(logStageFilter));
+        const [logRows, quotaRes] = await Promise.all([
+          adminListLogs(logStageFilter),
+          adminGetAIQuota().catch(() => ({ daily_limit: -1 })),
+        ]);
+        setLogs(logRows);
+        setAiDailyLimit(quotaRes.daily_limit);
+        setAiDailyLimitInput(String(quotaRes.daily_limit));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không tải được dữ liệu quản trị (kiểm tra backend ai-house-api).');
@@ -1309,8 +1321,96 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           </div>
         )}
 
-        {/* ==================== TAB 4: AI CALL LOGS ==================== */}
+        {/* ==================== TAB 4: AI CALL LOGS & DAILY QUOTA CONFIG ==================== */}
         {tab === 'logs' && (
+          <div className="space-y-4">
+            {/* Daily AI Quota Settings Card */}
+            <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-extrabold text-stone-900">⚙️ Giới hạn lượt gọi AI / ngày</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      aiDailyLimit < 0
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : aiDailyLimit === 0
+                        ? 'bg-red-100 text-red-700'
+                        : 'bg-amber-100 text-amber-900'
+                    }`}
+                  >
+                    {aiDailyLimit < 0
+                      ? '∞ Không giới hạn'
+                      : aiDailyLimit === 0
+                      ? '⛔ Đang tạm khóa AI'
+                      : `🔒 Tối đa ${aiDailyLimit} lượt / ngày / người`}
+                  </span>
+                </div>
+                <p className="text-[11px] text-stone-500">
+                  Nhập <strong>-1</strong> để không giới hạn, <strong>0</strong> để tạm khóa, hoặc số nguyên dương (tính theo ngày giờ Việt Nam, tự reset lúc 00:00; tài khoản Admin được miễn giới hạn).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1">
+                  {[-1, 5, 10, 20, 50].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setAiDailyLimitInput(String(preset))}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                        aiDailyLimitInput === String(preset)
+                          ? 'bg-stone-900 text-white border-stone-900'
+                          : 'bg-stone-50 hover:bg-stone-100 text-stone-700 border-stone-200'
+                      }`}
+                    >
+                      {preset === -1 ? '∞ (-1)' : preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min={-1}
+                  max={100000}
+                  value={aiDailyLimitInput}
+                  onChange={(e) => setAiDailyLimitInput(e.target.value)}
+                  className="w-24 px-2.5 py-1.5 rounded-xl border border-stone-300 text-xs font-mono font-bold text-stone-900 text-center"
+                />
+                <button
+                  type="button"
+                  disabled={savingAiQuota}
+                  onClick={async () => {
+                    const parsed = parseInt(aiDailyLimitInput, 10);
+                    if (Number.isNaN(parsed) || parsed < -1) {
+                      setError('Vui lòng nhập số nguyên >= -1 (-1 là không giới hạn).');
+                      return;
+                    }
+                    setSavingAiQuota(true);
+                    setAiQuotaSavedMsg(null);
+                    try {
+                      const res = await adminUpdateAIQuota(parsed);
+                      setAiDailyLimit(res.daily_limit);
+                      setAiDailyLimitInput(String(res.daily_limit));
+                      setAiQuotaSavedMsg(
+                        res.daily_limit < 0
+                          ? '✓ Đã lưu: Không giới hạn lượt gọi AI'
+                          : `✓ Đã lưu: Tối đa ${res.daily_limit} lượt AI/ngày`
+                      );
+                      setTimeout(() => setAiQuotaSavedMsg(null), 4000);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Lưu cấu hình hạn mức AI thất bại.');
+                    } finally {
+                      setSavingAiQuota(false);
+                    }
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-stone-950 text-xs font-extrabold cursor-pointer transition-colors"
+                >
+                  {savingAiQuota ? 'Đang lưu...' : 'Lưu cấu hình'}
+                </button>
+                {aiQuotaSavedMsg && (
+                  <span className="text-[11px] font-bold text-emerald-700">{aiQuotaSavedMsg}</span>
+                )}
+              </div>
+            </div>
+
           <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
             <table className="w-full text-left text-xs">
               <thead className="bg-stone-50 border-b border-stone-200 text-stone-500 uppercase text-[10px]">
@@ -1411,6 +1511,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 )}
               </tbody>
             </table>
+          </div>
           </div>
         )}
       </main>

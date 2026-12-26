@@ -4,6 +4,7 @@ import re
 from typing import List, Optional
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -463,7 +464,7 @@ def admin_list_pricing_materials(
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    query = db.query(PricingMaterial)
+    query = db.query(PricingMaterial).filter(PricingMaterial.category != "system")
     if category and category != "all":
         query = query.filter(PricingMaterial.category == category)
     if q and q.strip():
@@ -520,6 +521,47 @@ def admin_delete_pricing_material(
     db.delete(row)
     db.commit()
     return {"ok": True}
+
+
+class AdminAIQuotaUpdateRequest(BaseModel):
+    daily_limit: int = Field(..., ge=-1, le=100000)
+
+
+@router.get("/ai-quota")
+def admin_get_ai_quota(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.query(PricingMaterial).filter(PricingMaterial.code == "ai_daily_limit").first()
+    limit_val = int(round(row.unit_price)) if row is not None else -1
+    return {"daily_limit": limit_val}
+
+
+@router.put("/ai-quota")
+def admin_update_ai_quota(
+    payload: AdminAIQuotaUpdateRequest,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    row = db.query(PricingMaterial).filter(PricingMaterial.code == "ai_daily_limit").first()
+    if row is None:
+        row = PricingMaterial(
+            code="ai_daily_limit",
+            name="Giới hạn lượt gọi AI mỗi ngày (-1 = không giới hạn)",
+            category="system",
+            unit="lượt/ngày",
+            unit_price=float(payload.daily_limit),
+            description="Số lượt gọi AI Ngôi Nhà Số tối đa mỗi người dùng/ngày theo giờ Việt Nam (-1 = không giới hạn).",
+            sort_order=999,
+            is_active=True,
+        )
+        db.add(row)
+    else:
+        row.unit_price = float(payload.daily_limit)
+        row.updated_at = datetime.datetime.utcnow()
+    db.commit()
+    db.refresh(row)
+    return {"daily_limit": int(round(row.unit_price))}
 
 
 # ==================== DESIGNS MANAGEMENT (USER & GUEST DESIGNS) ====================

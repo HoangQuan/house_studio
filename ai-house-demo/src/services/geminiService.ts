@@ -5,9 +5,12 @@ import {
   callBackendAIComposite,
   fetchPublicCatalogAssets,
   getSavedServerDesignId,
+  PublicCatalogAssetRow,
 } from './backendApi';
 import {
   ArchitecturalConcept,
+  CatalogItemKind,
+  FurnitureAction,
   HouseConfig,
   HouseConfigPatch,
   PaintSwatch,
@@ -18,15 +21,26 @@ import {
 import { computeBuildingLayout, recommendedFloorsForBedrooms } from '../utils/roomLayout';
 
 // Helper: load live Roof & Tum catalog items from Admin DB to inject directly into AI prompts!
-async function buildDynamicRoofTumPromptBlock(): Promise<string> {
+async function loadDynamicCatalogForAI(): Promise<{
+  promptBlock: string;
+  furnitures: PublicCatalogAssetRow[];
+}> {
   try {
     const assets = await fetchPublicCatalogAssets();
     const roofs = assets.filter((a) => a.asset_type === 'roof' && a.kind);
     const tums = assets.filter((a) => a.asset_type === 'tum' && a.kind);
-    if (roofs.length === 0 && tums.length === 0) return '';
+    const seenFurn = new Set<string>();
+    const furnitures = assets.filter((a) => {
+      if (a.asset_type !== 'furniture' || !a.kind || seenFurn.has(a.kind)) return false;
+      seenFurn.add(a.kind);
+      return true;
+    });
+    if (roofs.length === 0 && tums.length === 0 && furnitures.length === 0) {
+      return { promptBlock: '', furnitures: [] };
+    }
 
     const lines: string[] = [
-      '\nDANH SÁCH MÁI NHÀ & TẦNG TUM TỪ CƠ SỞ DỮ LIỆU ADMIN (ƯU TIÊN CHỌN ĐÚNG MÃ PHÙ HỢP VỚI YÊU CẦU CHỦ NHÀ):',
+      '\nDANH SÁCH MÁI NHÀ, TẦNG TUM & ĐỒ NỘI THẤT TRỰC TIẾP TỪ CƠ SỞ DỮ LIỆU ADMIN (LUÔN DÙNG ĐÚNG MÃ "kind" TỪ DANH SÁCH NÀY):',
     ];
     if (roofs.length > 0) {
       lines.push('- Loại Mái nhà (trường "roofType"):');
@@ -41,10 +55,21 @@ async function buildDynamicRoofTumPromptBlock(): Promise<string> {
         lines.push(`  • "${t.kind}": ${t.name}${t.description ? ` — ${t.description}` : ''}`);
       });
     }
-    return lines.join('\n');
+    if (furnitures.length > 0) {
+      lines.push('- Đồ nội thất & Vật phẩm 3D (dùng trong mảng "furnitureActions" -> trường "kind"):');
+      furnitures.forEach((f) => {
+        lines.push(`  • "${f.kind}": ${f.name} [${f.category}]`);
+      });
+    }
+    return { promptBlock: lines.join('\n'), furnitures };
   } catch {
-    return '';
+    return { promptBlock: '', furnitures: [] };
   }
+}
+
+async function buildDynamicRoofTumPromptBlock(): Promise<string> {
+  const { promptBlock } = await loadDynamicCatalogForAI();
+  return promptBlock;
 }
 
 // Chính sách phạm vi hỗ trợ (tham khảo chuẩn LMS-ICI scope_policy_block)
@@ -856,6 +881,16 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
         },
       };
     }
+    if (backendRes.quota_exceeded) {
+      return {
+        patch: {},
+        appliedChanges: [],
+        concept: buildFallbackConcept(),
+        errorNotice:
+          backendRes.error_notice ||
+          'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
+      };
+    }
     return {
       patch: localParsed.patch,
       appliedChanges: localParsed.appliedChanges,
@@ -1063,6 +1098,12 @@ QUAN TRỌNG:
     { "action": "add", "floor": 3, "type": "study", "label": "Phòng đọc sách", "weight": 1.0 },
     { "action": "remove", "floor": 2, "labelMatch": "Phòng ngủ 2" }
   ]
+- Nếu người dùng muốn THÊM / ĐẶT / TREO / BỎ / XÓA ĐỒ NỘI THẤT vào một phòng hoặc tầng cụ thể (VD: "thêm tivi vào tầng 1 ở phòng ăn, tivi treo tường", "đặt máy giặt và giàn phơi trên sân thượng tầng 3", "thêm bàn làm việc ở phòng ngủ 1 tầng 2", "xóa bồn tắm tầng 1") -> PHẢI dùng mảng "furnitureActions" trong patch và chọn đúng mã "kind" từ DANH SÁCH ĐỒ NỘI THẤT TỪ CƠ SỞ DỮ LIỆU ADMIN đính kèm bên dưới!
+  Ví dụ furnitureActions:
+  [
+    { "action": "add", "kind": "tv-wall", "floor": 1, "roomMatch": "phòng ăn", "wallSide": "left", "label": "Tivi treo tường" },
+    { "action": "add", "kind": "washing-machine", "floor": 3, "roomMatch": "sân thượng", "label": "Máy giặt" }
+  ]
 - Nếu người dùng nhắc chưa thấy Tivi hoặc Bếp nấu -> dùng "set_floor_rooms" đảm bảo Tầng 1 có phòng type "living" (có Tivi) và "kitchen" (có Bếp nấu), đồng thời đặt interior: { tvOn: true, hiddenObjects: [] } để đảm bảo không bị ẩn!
 - Nếu người dùng yêu cầu số phòng ngủ (VD: 5 phòng ngủ) hoặc số nhà vệ sinh (VD: 3 nhà vệ sinh / 3 WC) -> đặt bedrooms và bathrooms chính xác, đồng thời tăng floors (tối đa 5) nếu số tầng hiện tại chưa đủ chứa hết số phòng ngủ đó.
 - Nếu người dùng mô tả văng tầng / đua sàn / lùi tầng (VD: "tầng 2 văng mặt trước 1.2m", "tầng 2 đua hai bên 0.8m", "tầng 3 lùi lại 3m làm sân thượng") -> PHẢI ghi vào "floorOverrides" (key là số tầng "1".."5", mỗi tầng có { frontDelta, backDelta, leftDelta, rightDelta } với số dương = văng ra, số âm = lùi vào)!
@@ -1097,6 +1138,8 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
     // openPlanLiving (boolean), layoutPattern ("mid-stair"|"rear-stair"|"side-villa"), stairPosition ("left"|"center"|"right"),
     // stairMaterial ("concrete"|"wood"|"stone"|"glass"|"steel"), stairRailing ("glass"|"wood"|"metal"|"none"),
     // floorOverrides: { "2": { frontDelta: 1.2, backDelta: 0.6, leftDelta: 0, rightDelta: 0 } },
+    // roomActions: [ ... ],
+    // furnitureActions: [{ action: "add" | "remove", kind: "tv-wall" | "sofa-set" | "washing-machine" | ..., floor: 1, roomMatch: "phòng ăn", wallSide: "left" | "right" | "back" | "front" | "center", label: "..." }],
     // windowStyle ("large"|"classic"|"minimal"), sideWindowCount (0-4), frontExtraWindows (boolean),
     // lighting ("day"|"sunset"|"night"),
     // paint: { mainWall?: "#HEX", accentWall?: "#HEX", trim?: "#HEX", roof?: "#HEX", gate?: "#HEX" }
@@ -1132,9 +1175,122 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
   };
   const deterministicInterior = extractExplicitInteriorPatch(userMessage);
 
+  // Dynamic DB-driven parser for explicit furniture placement/removal requests (matches ALL live items in PostgreSQL catalog_assets!)
+  const extractExplicitFurnitureActions = (
+    msg: string,
+    cfg: HouseConfig,
+    dbFurnitures: PublicCatalogAssetRow[]
+  ): FurnitureAction[] => {
+    const normalizeText = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/ti\s*vi|\btv\b/g, 'tivi')
+        .replace(/máy lạnh/g, 'điều hòa')
+        .replace(/bể nước/g, 'bồn nước')
+        .replace(/sào phơi/g, 'giàn phơi')
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const lower = normalizeText(msg);
+    const isRemove = /\b(xóa|xoá|bỏ|gỡ|bỏ đi|xóa bỏ)\b/.test(lower);
+    const isAdd = /\b(thêm|đặt|gắn|treo|bố trí|cho thêm|lắp|bỏ thêm|kê)\b/.test(lower);
+    if (!isAdd && !isRemove) return [];
+
+    // Parse target floor (supports "tầng lửng" -> 1.5, "sân thượng/tum" -> top floor, "tầng N" -> N)
+    let floorNum: number | undefined;
+    if (/tầng lửng|gác lửng/.test(lower)) {
+      floorNum = 1.5;
+    } else if (/sân thượng|tầng thượng|tầng tum/.test(lower)) {
+      floorNum = cfg.floors;
+    } else {
+      const flM = lower.match(/tầng\s*(\d)/);
+      if (flM) floorNum = Math.max(1, Math.min(cfg.floors, Number(flM[1])));
+    }
+
+    // Parse target room match
+    let roomMatch: string | undefined;
+    const roomPatterns: Array<[RegExp, string]> = [
+      [/phòng ăn|khu ăn|nhà bếp|phòng bếp|\bbếp\b/, 'phòng ăn'],
+      [/phòng khách/, 'phòng khách'],
+      [/phòng ngủ\s*(\d+)/, 'phòng ngủ'],
+      [/phòng ngủ|master/, 'phòng ngủ'],
+      [/phòng thờ/, 'phòng thờ'],
+      [/phòng làm việc|đọc sách|học tập/, 'làm việc'],
+      [/nhà vệ sinh|phòng tắm|\bwc\b/, 'wc'],
+      [/sân thượng|sân phơi|ban công/, 'sân thượng'],
+      [/phòng kho|để đồ/, 'kho'],
+    ];
+    for (const [rx, tag] of roomPatterns) {
+      const m = lower.match(rx);
+      if (m) {
+        roomMatch = tag === 'phòng ngủ' && m[1] ? `phòng ngủ ${m[1]}` : tag;
+        break;
+      }
+    }
+
+    // Score every active DB furniture asset against the user's message so ANY newly added Admin item matches automatically!
+    const STOP_WORDS = new Set([
+      'bộ', 'chiếc', 'cái', 'mẫu', 'mới', 'cao', 'cấp', 'hiện', 'đại', 'gỗ', 'inox', 'nhà',
+      'phòng', 'ngủ', 'khách', 'ăn', 'tầng', 'cho', 'và', 'của', 'đặt', 'thêm', 'trong', 'vào', 'ở',
+    ]);
+    const scored: Array<{ asset: PublicCatalogAssetRow; score: number }> = [];
+    for (const asset of dbFurnitures) {
+      const normName = normalizeText(asset.name || '');
+      const normDesc = normalizeText(asset.description || '');
+      const normKind = normalizeText((asset.kind || '').replace(/[-_]/g, ' '));
+      if (!normName) continue;
+
+      let score = 0;
+      if (normName.length >= 3 && lower.includes(normName)) {
+        score += 100 + normName.length;
+      } else {
+        const nameTokens = normName.split(' ').filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
+        const matchedTokens = nameTokens.filter((t) => lower.includes(t));
+        if (nameTokens.length > 0 && matchedTokens.length >= Math.min(2, nameTokens.length)) {
+          score += matchedTokens.length * 22 + (matchedTokens.length / nameTokens.length) * 30;
+          // Bonus if description keywords (e.g., "treo tường", "di động") also match
+          if (normDesc && /treo tường/.test(lower) && /treo tường/.test(normDesc)) score += 35;
+          if (normDesc && /di động|chân đứng/.test(lower) && /di động|chân/.test(normDesc)) score += 35;
+        } else if (normKind.length >= 4 && lower.includes(normKind)) {
+          score += 60;
+        }
+      }
+      if (score >= 40) {
+        scored.push({ asset, score });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    const picked: PublicCatalogAssetRow[] = [];
+    const usedCoreKeys = new Set<string>();
+    for (const { asset } of scored) {
+      const coreKey = normalizeText(asset.name || '').split(' ').slice(0, 2).join(' ');
+      if (usedCoreKeys.has(coreKey)) continue;
+      usedCoreKeys.add(coreKey);
+      picked.push(asset);
+      if (picked.length >= 3) break;
+    }
+
+    return picked.map((asset) => {
+      const isWall = /treo tường|tv-|ac-unit|wardrobe|bookshelf|altar|wine|fridge|mirror/.test(
+        `${asset.kind} ${normalizeText(asset.name)}`
+      );
+      return {
+        action: isRemove && !isAdd ? 'remove' : 'add',
+        kind: asset.kind as CatalogItemKind,
+        floor: floorNum,
+        roomMatch,
+        wallSide: isWall ? 'left' : undefined,
+        label: asset.name,
+      };
+    });
+  };
+
   // 1. Ưu tiên gọi Backend Python (Muse AI + Gemini server-side + lưu ai_call_logs vào PostgreSQL)
-  const dynamicRoofTumBlock = await buildDynamicRoofTumPromptBlock();
-  const fullPrompt = `${systemPrompt}${dynamicRoofTumBlock ? `\n${dynamicRoofTumBlock}` : ''}\n\nYêu cầu của chủ nhà: "${userMessage}"`;
+  const { promptBlock: dynamicCatalogBlock, furnitures: dbFurnitures } = await loadDynamicCatalogForAI();
+  const deterministicFurniture = extractExplicitFurnitureActions(userMessage, currentConfig, dbFurnitures);
+  const fullPrompt = `${systemPrompt}${dynamicCatalogBlock ? `\n${dynamicCatalogBlock}` : ''}\n\nYêu cầu của chủ nhà: "${userMessage}"`;
   const backendRes = await callBackendAIChat({
     prompt: fullPrompt,
     user_message: userMessage,
@@ -1152,11 +1308,26 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
       if (Object.keys(deterministicInterior).length > 0) {
         mergedPatch.interior = { ...deterministicInterior, ...(mergedPatch.interior || {}) };
       }
+      if ((!mergedPatch.furnitureActions || mergedPatch.furnitureActions.length === 0) && deterministicFurniture.length > 0) {
+        mergedPatch.furnitureActions = deterministicFurniture;
+      }
       return {
         reply: parsed.reply || 'Mình đã cập nhật thiết kế theo yêu cầu của bạn.',
         patch: mergedPatch,
         appliedChanges: Array.isArray(parsed.appliedChanges) ? parsed.appliedChanges : [],
         usedRealAI: true,
+      };
+    }
+    if (backendRes?.quota_exceeded) {
+      const notice =
+        backendRes.error_notice ||
+        'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.';
+      return {
+        reply: `⛔ ${notice}`,
+        patch: {},
+        appliedChanges: [],
+        usedRealAI: false,
+        errorNotice: notice,
       };
     }
     const fallback = parseLocalVietnameseEdit(userMessage, currentConfig);

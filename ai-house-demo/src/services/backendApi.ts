@@ -141,6 +141,7 @@ export interface BackendAIJsonResponse {
   raw_text?: string;
   log_id?: string;
   error_notice?: string;
+  quota_exceeded?: boolean;
 }
 
 export interface BackendAICompositeResponse {
@@ -150,6 +151,7 @@ export interface BackendAICompositeResponse {
   image_url?: string;
   log_id?: string;
   error_notice?: string;
+  quota_exceeded?: boolean;
 }
 
 export async function callBackendAIAnalyze(payload: {
@@ -168,6 +170,18 @@ export async function callBackendAIAnalyze(payload: {
         guest_session_id: getGuestSessionId(),
       }),
     });
+    if (res.status === 429) {
+      const errData = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        provider: 'quota',
+        quota_exceeded: true,
+        error_notice:
+          typeof errData?.detail === 'string'
+            ? errData.detail
+            : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
+      };
+    }
     if (!res.ok) return null;
     return (await res.json()) as BackendAIJsonResponse;
   } catch {
@@ -191,6 +205,18 @@ export async function callBackendAIChat(payload: {
         guest_session_id: getGuestSessionId(),
       }),
     });
+    if (res.status === 429) {
+      const errData = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        provider: 'quota',
+        quota_exceeded: true,
+        error_notice:
+          typeof errData?.detail === 'string'
+            ? errData.detail
+            : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
+      };
+    }
     if (!res.ok) return null;
     return (await res.json()) as BackendAIJsonResponse;
   } catch {
@@ -214,6 +240,18 @@ export async function callBackendAIComposite(payload: {
         guest_session_id: getGuestSessionId(),
       }),
     });
+    if (res.status === 429) {
+      const errData = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        provider: 'quota',
+        quota_exceeded: true,
+        error_notice:
+          typeof errData?.detail === 'string'
+            ? errData.detail
+            : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
+      };
+    }
     if (!res.ok) return null;
     return (await res.json()) as BackendAICompositeResponse;
   } catch {

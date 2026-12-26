@@ -79,6 +79,7 @@ import {
 import {
   ArchitecturalConcept,
   CameraViewMode,
+  CatalogItemKind,
   ChatMessage,
   FacadeStyle,
   HouseConfig,
@@ -200,7 +201,7 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
     });
   }
 
-  const { roomActions, paint: _paint, interior: interiorPatch, ...restPatch } = patch;
+  const { roomActions, furnitureActions, paint: _paint, interior: interiorPatch, ...restPatch } = patch;
   let merged: HouseConfig = {
     ...prev,
     ...restPatch,
@@ -280,6 +281,129 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
     const res = applyRoomActionsWithValidation(merged, roomActions);
     merged = res.nextConfig;
     realAppliedNotes.push(...res.appliedNotes);
+  }
+
+  if (furnitureActions && furnitureActions.length > 0) {
+    const layoutsNow = computeBuildingLayout(merged);
+    const auxMezNow = merged.hasMezzanine ? computeAuxiliaryFloorLayouts(merged).mezzanine : undefined;
+    const prevInterior = merged.interior || INITIAL_CONFIG.interior;
+    let nextPlaced = [...(prevInterior.placedItems || [])];
+
+    const WALL_SNAPPED_KINDS = new Set([
+      'tv-wall',
+      'tv-set',
+      'ac-unit',
+      'wardrobe',
+      'wardrobe-glass',
+      'bookshelf',
+      'altar-cabinet',
+      'wine-cabinet',
+      'wall-mirror',
+      'fridge',
+    ]);
+
+    for (const fa of furnitureActions) {
+      const targetFl =
+        fa.floor === 1.5 && merged.hasMezzanine
+          ? 1.5
+          : Math.max(1, Math.min(merged.floors, Math.round(fa.floor || 1)));
+
+      if (fa.action === 'remove') {
+        const beforeLen = nextPlaced.length;
+        nextPlaced = nextPlaced.filter((it) => !(it.kind === fa.kind && (!fa.floor || it.floor === targetFl)));
+        if (nextPlaced.length < beforeLen) {
+          realAppliedNotes.push(
+            `Đã xóa ${fa.label || fa.kind} (${targetFl === 1.5 ? 'Tầng lửng' : `Tầng ${targetFl}`})`
+          );
+        }
+        continue;
+      }
+
+      // Find best matching room on the target floor (supports fuzzy Vietnamese names like "phòng ăn" -> "Bếp & Phòng ăn")
+      const floorObj = targetFl === 1.5 ? auxMezNow : layoutsNow.find((fl) => fl.floor === targetFl);
+      const roomsOnFloor = (floorObj?.rooms || []).filter((r) => r.type !== 'skylight');
+      const matchStr = (fa.roomMatch || '').toLowerCase();
+      let matchedRoom = roomsOnFloor.find((r) => {
+        if (!matchStr) return false;
+        const lbl = r.label.toLowerCase();
+        if (lbl.includes(matchStr)) return true;
+        if (/ăn|bếp/.test(matchStr) && r.type === 'kitchen') return true;
+        if (/khách/.test(matchStr) && r.type === 'living') return true;
+        if (/ngủ|master/.test(matchStr) && (r.type === 'bedroom' || r.type === 'kids')) return true;
+        if (/thờ/.test(matchStr) && r.type === 'altar') return true;
+        if (/làm việc|đọc sách|học/.test(matchStr) && r.type === 'study') return true;
+        if (/wc|vệ sinh|tắm/.test(matchStr) && r.type === 'bathroom') return true;
+        if (/sân thượng|sân phơi|ban công/.test(matchStr) && (r.type === 'balcony' || r.type === 'laundry')) return true;
+        if (/kho|để đồ/.test(matchStr) && r.type === 'storage') return true;
+        return false;
+      });
+      if (!matchedRoom && roomsOnFloor.length > 0) {
+        matchedRoom = roomsOnFloor[0];
+      }
+
+      const count = Math.max(1, Math.min(4, Math.round(fa.count || 1)));
+      const isWallSnapped = WALL_SNAPPED_KINDS.has(fa.kind);
+
+      for (let ci = 0; ci < count; ci++) {
+        let px = matchedRoom ? matchedRoom.cx : 0;
+        let pz = matchedRoom ? matchedRoom.cz : 0;
+        let rotY = 0;
+
+        if (matchedRoom) {
+          const halfW = matchedRoom.width / 2;
+          const halfD = matchedRoom.depth / 2;
+          const side = fa.wallSide || (isWallSnapped ? 'left' : 'center');
+          const inset = fa.kind === 'tv-wall' || fa.kind === 'ac-unit' || fa.kind === 'wall-mirror' ? 0.14 : 0.34;
+          if (side === 'left') {
+            px = matchedRoom.cx - Math.max(0.25, halfW - inset);
+            pz = matchedRoom.cz + (ci - (count - 1) / 2) * 0.85;
+            rotY = Math.PI / 2;
+          } else if (side === 'right') {
+            px = matchedRoom.cx + Math.max(0.25, halfW - inset);
+            pz = matchedRoom.cz + (ci - (count - 1) / 2) * 0.85;
+            rotY = -Math.PI / 2;
+          } else if (side === 'back') {
+            px = matchedRoom.cx + (ci - (count - 1) / 2) * 0.85;
+            pz = matchedRoom.cz - Math.max(0.25, halfD - inset);
+            rotY = 0;
+          } else if (side === 'front') {
+            px = matchedRoom.cx + (ci - (count - 1) / 2) * 0.85;
+            pz = matchedRoom.cz + Math.max(0.25, halfD - inset);
+            rotY = Math.PI;
+          } else {
+            const sameFloorCount = nextPlaced.filter((it) => it.floor === targetFl).length;
+            px = matchedRoom.cx + ((sameFloorCount % 3) - 1) * 0.55;
+            pz = matchedRoom.cz + (Math.floor(sameFloorCount / 3) % 2) * 0.5;
+          }
+        }
+
+        nextPlaced.push({
+          id: `ai-${fa.kind}-${Date.now()}-${Math.floor(Math.random() * 10000)}-${ci}`,
+          kind: fa.kind as CatalogItemKind,
+          label: fa.label || fa.kind,
+          floor: targetFl,
+          x: Math.round(px * 100) / 100,
+          z: Math.round(pz * 100) / 100,
+          rotY,
+          color: fa.color,
+          powerOn: fa.kind === 'tv-wall' || fa.kind === 'tv-set' || fa.kind === 'tv-rolling' || fa.kind === 'ac-unit',
+          scaleW: 1,
+        });
+      }
+
+      const flLabel = targetFl === 1.5 ? 'Tầng lửng' : `Tầng ${targetFl}`;
+      realAppliedNotes.push(
+        `Thêm ${count > 1 ? `${count}× ` : ''}${fa.label || fa.kind} vào ${matchedRoom ? matchedRoom.label : flLabel} (${flLabel})`
+      );
+    }
+
+    merged = {
+      ...merged,
+      interior: {
+        ...prevInterior,
+        placedItems: nextPlaced,
+      },
+    };
   }
 
   return { nextConfig: merged, realAppliedNotes };
