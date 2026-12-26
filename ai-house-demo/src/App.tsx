@@ -1232,13 +1232,17 @@ export default function App() {
       let nextConfig = freshBaseConfig;
       let repairNotes: string[] = [];
       if (result.patch && Object.keys(result.patch).length > 0) {
-        // Architectural principle (Layout Engine v2): at Step 1, Gemini picks the house program (dimensions, floors, rooms count, style, features),
-        // while Parametric Layout Engine v2 guarantees 0-error room geometry/doors/WC sizing — strip customRoomsByFloor so AI never bypasses v2!
+        // Keep explicit roomActions from AI / user's floor-by-floor prompt (e.g. "phòng thờ tầng 1", "3 phòng ngủ tầng 2")
+        // so user requirements are honored faithfully, while still running validateArchitecturalJson for safe geometry!
         const { customRoomsByFloor: _ignoredAiRooms, ...programPatch } = result.patch;
         void _ignoredAiRooms;
+        const hasExplicitRoomActions =
+          Array.isArray(programPatch.roomActions) && programPatch.roomActions.length > 0;
         const applied = applyConfigPatch(freshBaseConfig, programPatch);
         const validated = validateArchitecturalJson(applied.nextConfig);
-        nextConfig = { ...validated.config, customRoomsByFloor: undefined };
+        nextConfig = hasExplicitRoomActions
+          ? validated.config
+          : { ...validated.config, customRoomsByFloor: undefined };
         repairNotes = validated.repairNotes;
       }
       setConfig(nextConfig);

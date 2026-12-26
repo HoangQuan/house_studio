@@ -709,6 +709,102 @@ export async function analyzeInitialDesignPrompt(
 ): Promise<InitialDesignResult> {
   const effectiveKey = apiKey.trim() || ENV_API_KEY;
   const localParsed = parseLocalVietnameseEdit(config.userNotes || '', config);
+
+  // Explicit per-floor Vietnamese prompt parser (e.g. "Tầng 1 ... phòng thờ tầng 1, 1 phòng ngủ, 1 phòng tắm / Tầng 2 3 phòng ngủ...")
+  // Guarantees explicit room placement (especially "phòng thờ tầng 1") is NEVER dropped in either AI or Demo mode!
+  const extractFloorByFloorRoomActions = (notes: string): RoomAction[] => {
+    const raw = (notes || '').trim();
+    if (!raw) return [];
+    const actions: RoomAction[] = [];
+    // Split prompt by floor headings ("Tầng 1...", "Tầng 2...", "Tầng 3...")
+    const floorHeaderRx = /tầng\s*([1-5])\b/gi;
+    const matches: Array<{ floor: number; index: number; len: number }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = floorHeaderRx.exec(raw)) !== null) {
+      matches.push({ floor: Number(m[1]), index: m.index, len: m[0].length });
+    }
+    if (matches.length === 0) {
+      // Single-line mention like "có phòng thờ" without floor breakdown
+      if (/phòng thờ/.test(raw.toLowerCase())) {
+        const fl = /phòng thờ[^.,;\n]{0,16}tầng\s*([1-5])/i.exec(raw);
+        actions.push({
+          action: 'add',
+          floor: fl ? Number(fl[1]) : Math.max(1, config.floors),
+          type: 'altar',
+          label: 'Phòng thờ',
+          weight: 0.9,
+        });
+      }
+      return actions;
+    }
+
+    // Group text segments by floor number (avoid treating "phòng thờ tầng 1" inside Tầng 1 line as a second Tầng 1 block)
+    const floorTexts = new Map<number, string>();
+    for (let i = 0; i < matches.length; i++) {
+      const cur = matches[i];
+      const end = i + 1 < matches.length ? matches[i + 1].index : raw.length;
+      const slice = raw.slice(cur.index + cur.len, end).trim();
+      if (!slice) continue;
+      floorTexts.set(cur.floor, `${floorTexts.get(cur.floor) || ''} ${slice}`.trim());
+    }
+
+    let bedIdx = 1;
+    let wcIdx = 1;
+    for (const [fl, seg] of Array.from(floorTexts.entries()).sort((a, b) => a[0] - b[0])) {
+      const low = seg.toLowerCase();
+      const rooms: Array<{ type: RoomType; label: string; weight?: number }> = [];
+
+      if (/phòng thờ/.test(low) && fl === 1) {
+        rooms.push({ type: 'altar', label: 'Phòng thờ', weight: 0.9 });
+      }
+      if (/phòng khách/.test(low)) {
+        rooms.push({ type: 'living', label: 'Phòng khách', weight: /rộng/.test(low) ? 1.4 : 1.2 });
+      }
+      if (/bếp|phòng ăn/.test(low)) {
+        rooms.push({ type: 'kitchen', label: 'Bếp & Phòng ăn', weight: 1.15 });
+      }
+      if (/phòng thờ/.test(low) && fl > 1) {
+        rooms.push({ type: 'altar', label: 'Phòng thờ', weight: 0.95 });
+      }
+      const bedM = low.match(/(\d+)\s*phòng ngủ/);
+      const bedCount = bedM ? Math.min(4, Math.max(1, Number(bedM[1]))) : /phòng ngủ/.test(low) ? 1 : 0;
+      for (let b = 0; b < bedCount; b++) {
+        rooms.push({
+          type: 'bedroom',
+          label: bedIdx === 1 && fl === 2 ? 'Phòng ngủ Master' : `Phòng ngủ ${bedIdx}`,
+          weight: bedIdx === 1 && fl === 2 ? 1.25 : 1.0,
+        });
+        bedIdx++;
+      }
+      if (/đọc sách|làm việc/.test(low)) {
+        rooms.push({ type: 'study', label: 'Phòng làm việc / Đọc sách', weight: 0.95 });
+      }
+      if (/phòng kho|để đồ/.test(low)) {
+        rooms.push({ type: 'storage', label: 'Phòng kho & Để đồ', weight: 0.9 });
+      }
+      if (/sân phơi|giặt phơi|sân thượng|ban công/.test(low)) {
+        rooms.push({ type: 'balcony', label: 'Sân phơi & Sân thượng mở', weight: 1.2 });
+      }
+      const wcM = low.match(/(\d+)\s*(?:phòng tắm|nhà vệ sinh|wc|vệ sinh)/);
+      const wcCount = wcM ? Math.min(2, Math.max(1, Number(wcM[1]))) : /phòng tắm|nhà vệ sinh|\bwc\b/.test(low) ? 1 : 0;
+      for (let w = 0; w < wcCount; w++) {
+        rooms.push({ type: 'bathroom', label: `WC ${wcIdx}`, weight: 0.75 });
+        wcIdx++;
+      }
+
+      if (rooms.length >= 2) {
+        actions.push({ action: 'set_floor_rooms', floor: fl, rooms: rooms.slice(0, 6) });
+      } else if (rooms.length === 1) {
+        actions.push({ action: 'add', floor: fl, type: rooms[0].type, label: rooms[0].label, weight: rooms[0].weight });
+      }
+    }
+    return actions;
+  };
+
+  const explicitFloorActions = extractFloorByFloorRoomActions(config.userNotes || '');
+  if (explicitFloorActions.length > 0 && (!localParsed.patch.roomActions || localParsed.patch.roomActions.length === 0)) {
+    localParsed.patch.roomActions = explicitFloorActions;
+  }
   const mergedPreview: HouseConfig = {
     ...config,
     ...localParsed.patch,

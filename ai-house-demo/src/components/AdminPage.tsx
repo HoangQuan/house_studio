@@ -63,6 +63,20 @@ import {
 
 import { ROOF_TUM_BLOCK_PRESETS, validateRoofTumBlocks } from '../utils/roofTumBlocks';
 
+const parseUtcMs = (iso?: string | null): number => {
+  if (!iso) return 0;
+  const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(iso);
+  const t = Date.parse(hasTz ? iso : `${iso}Z`);
+  return Number.isNaN(t) ? 0 : t;
+};
+
+const formatVnDateTime = (iso?: string | null): string => {
+  if (!iso) return '—';
+  const ms = parseUtcMs(iso);
+  if (!ms) return iso;
+  return new Date(ms).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+};
+
 interface AdminPageProps {
   currentUser: AuthUser | null;
   onBackHome: () => void;
@@ -252,15 +266,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       } else if (tab === 'pricing') {
         setPricingItems(await adminListPricingMaterials(pricingCategoryFilter, searchQ));
       } else if (tab === 'designs') {
-        setDesigns(await adminListDesigns(searchQ, designStatusFilter, designVisFilter));
+        const dRows = await adminListDesigns(searchQ, designStatusFilter, designVisFilter);
+        setDesigns([...dRows].sort((a, b) => parseUtcMs(b.updated_at) - parseUtcMs(a.updated_at)));
       } else if (tab === 'users') {
-        setUsers(await adminListUsers(roleFilter, searchQ));
+        const uRows = await adminListUsers(roleFilter, searchQ);
+        setUsers([...uRows].sort((a, b) => parseUtcMs(b.created_at) - parseUtcMs(a.created_at)));
       } else if (tab === 'logs') {
         const [logRows, quotaRes] = await Promise.all([
           adminListLogs(logStageFilter),
           adminGetAIQuota().catch(() => ({ daily_limit: -1 })),
         ]);
-        setLogs(logRows);
+        setLogs([...logRows].sort((a, b) => parseUtcMs(b.created_at) - parseUtcMs(a.created_at)));
         setAiDailyLimit(quotaRes.daily_limit);
         setAiDailyLimitInput(String(quotaRes.daily_limit));
       }
@@ -1109,7 +1125,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         </div>
                       </td>
                       <td className="p-3 text-stone-500 whitespace-nowrap">
-                        {new Date(d.updated_at).toLocaleString('vi-VN')}
+                        {formatVnDateTime(d.updated_at)}
                       </td>
                       <td className="p-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
@@ -1212,7 +1228,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         {u.is_active ? 'Hoạt động' : 'Đã khóa'}
                       </button>
                     </td>
-                    <td className="p-3 text-stone-500 whitespace-nowrap">{new Date(u.created_at).toLocaleString('vi-VN')}</td>
+                    <td className="p-3 text-stone-500 whitespace-nowrap">{formatVnDateTime(u.created_at)}</td>
                     <td className="p-3 text-right">
                       <button
                         type="button"
@@ -1445,7 +1461,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   logs.map((log) => (
                     <tr key={log.id} className="hover:bg-stone-50/70">
                       <td className="p-3 text-stone-500 whitespace-nowrap">
-                        {new Date(log.created_at).toLocaleString('vi-VN')}
+                        {formatVnDateTime(log.created_at)}
                       </td>
                       <td className="p-3">
                         {log.user_full_name || log.user_email ? (

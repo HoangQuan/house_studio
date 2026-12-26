@@ -408,27 +408,14 @@ def admin_list_ai_logs(
         query = query.filter(AICallLog.status == status_filter)
     rows = query.order_by(AICallLog.created_at.desc()).limit(limit).all()
 
-    # Batch-resolve user info (direct user_id or via linked design owner)
+    # Batch-resolve direct caller user info ONLY (never attribute a guest's AI call to the design's original owner!)
     user_uuids = set()
-    design_uuids = set()
     for r in rows:
         if r.user_id:
             try:
                 user_uuids.add(UUID(str(r.user_id)))
             except Exception:
                 pass
-        elif r.design_id:
-            design_uuids.add(r.design_id)
-
-    design_owner_map: dict[UUID, tuple[Optional[str], Optional[str]]] = {}
-    if design_uuids:
-        for d in db.query(HouseDesign).filter(HouseDesign.id.in_(list(design_uuids))).all():
-            design_owner_map[d.id] = (d.user_id, d.author_name)
-            if d.user_id:
-                try:
-                    user_uuids.add(UUID(str(d.user_id)))
-                except Exception:
-                    pass
 
     users_map: dict[str, User] = {}
     if user_uuids:
@@ -439,9 +426,6 @@ def admin_list_ai_logs(
     for r in rows:
         item = AdminAICallLogDetailOut.model_validate(r)
         uid_str = str(r.user_id) if r.user_id else None
-        fallback_author = None
-        if not uid_str and r.design_id and r.design_id in design_owner_map:
-            uid_str, fallback_author = design_owner_map[r.design_id]
         u = users_map.get(uid_str) if uid_str else None
         if u:
             item.user_id = str(u.id)
@@ -449,8 +433,6 @@ def admin_list_ai_logs(
             item.user_email = u.email
             item.user_phone = u.phone_number
             item.user_role = u.role
-        elif fallback_author:
-            item.user_full_name = fallback_author
         enriched.append(item)
 
     return enriched
