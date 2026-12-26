@@ -62,6 +62,7 @@ export function houseConfigToProgram(config: HouseConfig): DesignProgram {
     hasAltar: featSet.has('phong_tho'),
     hasBasement: Boolean(config.hasBasement),
     hasMezzanine: Boolean(config.hasMezzanine),
+    altarFloor: config.altarFloor,
     roofType: config.roofType,
     houseShape: config.houseShape || (featSet.has('chu_l') ? 'l-shape' : 'rectangle'),
     landPolygon: config.landPolygon,

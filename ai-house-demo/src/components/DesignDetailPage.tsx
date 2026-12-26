@@ -228,11 +228,13 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
     setSaveError(null);
     try {
       const baseName = title.replace(/\s*\(Tùy chỉnh\)$/i, '').trim();
-      const newName = `${baseName} (Tùy chỉnh)`;
+      const shortGuest = getGuestSessionId().replace(/^fp_/i, '').slice(-4).toUpperCase() || 'GUEST';
+      const ownerTag = currentUser?.full_name?.trim() || `Khách_${shortGuest}`;
+      const newName = `${baseName} của ${ownerTag}`;
       const serverRes = await syncDesignToBackend({
         designId: undefined,
         userId: currentUser?.id || undefined,
-        authorName: currentUser?.full_name || 'Khách tham quan',
+        authorName: ownerTag,
         name: newName,
         status: 'saved',
         isPublic: false,

@@ -71,6 +71,7 @@ import {
   fetchDesignFromBackend,
   fetchPublicPricingMaterials,
   fetchPublicTemplates,
+  getGuestSessionId,
   getSavedServerDesignId,
   PublicPricingMaterial,
   renameDesignApi,
@@ -789,8 +790,8 @@ export default function App() {
       syncDesignToBackend({
         designId: serverDesignId,
         userId: currentUser?.id,
-        authorName: currentUser?.full_name,
-        name: concept?.title || `Bản nháp nhà ${config.landWidth}×${config.landDepth}m (${config.floors} tầng)`,
+        authorName: currentUser?.full_name || getOwnerDisplayLabel(),
+        name: saveNameInput.trim() || buildDefaultDesignName(config, concept?.title),
         status: 'draft',
         isPublic: isPublicDesign,
         source: 'autosave_draft',
@@ -854,19 +855,33 @@ export default function App() {
     setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 2800);
   };
 
+  const getOwnerDisplayLabel = () => {
+    const uName = currentUser?.full_name?.trim();
+    if (uName) return uName;
+    const shortId = getGuestSessionId().replace(/^fp_/i, '').slice(-4).toUpperCase() || 'GUEST';
+    return `Khách_${shortId}`;
+  };
+
+  const buildDefaultDesignName = (cfg: HouseConfig = config, baseLabel?: string) => {
+    const owner = getOwnerDisplayLabel();
+    const base =
+      (baseLabel || '').trim() ||
+      `Nhà ${cfg.floors} tầng ${cfg.landWidth}×${cfg.landDepth}m`;
+    return `${base} của ${owner}`;
+  };
+
   const openSaveDialog = () => {
     const existing = savedDesigns.find((d) => d.id === currentDesignId);
     const defaultName =
+      saveNameInput.trim() ||
       existing?.name ||
-      `Nhà ${config.floors} tầng ${config.landWidth}×${config.landDepth}m (${
-        config.roofType === 'flat' ? 'Mái bằng' : config.roofType === 'japanese' ? 'Mái Nhật' : 'Mái Thái'
-      })`;
+      buildDefaultDesignName(config);
     setSaveNameInput(defaultName);
     setShowSaveModal(true);
   };
 
   const handleConfirmSave = async (asNewCopy = false) => {
-    const name = saveNameInput.trim() || `Thiết kế ${new Date().toLocaleDateString('vi-VN')}`;
+    const name = saveNameInput.trim() || buildDefaultDesignName(config);
     const rawPreview = compositeImage || viewerRef.current?.captureSnapshot(false) || landPhoto;
     const thumbnail = await createCompactThumbnail(rawPreview, 360);
     const id = !asNewCopy && currentDesignId ? currentDesignId : `design-${Date.now()}`;
@@ -1232,17 +1247,14 @@ export default function App() {
       let nextConfig = freshBaseConfig;
       let repairNotes: string[] = [];
       if (result.patch && Object.keys(result.patch).length > 0) {
-        // Keep explicit roomActions from AI / user's floor-by-floor prompt (e.g. "phòng thờ tầng 1", "3 phòng ngủ tầng 2")
-        // so user requirements are honored faithfully, while still running validateArchitecturalJson for safe geometry!
-        const { customRoomsByFloor: _ignoredAiRooms, ...programPatch } = result.patch;
+        // Architectural principle (Layout Engine v2): at Step 1, Gemini picks the house program (dimensions, floors, bedrooms, bathrooms, altarFloor, roofType, tumStyle, style, features),
+        // while Parametric Layout Engine v2 ALWAYS guarantees 0-error staircase, corridor, doors & WC geometry!
+        const { customRoomsByFloor: _ignoredAiRooms, roomActions: _ignoredStep1Actions, ...programPatch } = result.patch;
         void _ignoredAiRooms;
-        const hasExplicitRoomActions =
-          Array.isArray(programPatch.roomActions) && programPatch.roomActions.length > 0;
+        void _ignoredStep1Actions;
         const applied = applyConfigPatch(freshBaseConfig, programPatch);
         const validated = validateArchitecturalJson(applied.nextConfig);
-        nextConfig = hasExplicitRoomActions
-          ? validated.config
-          : { ...validated.config, customRoomsByFloor: undefined };
+        nextConfig = { ...validated.config, customRoomsByFloor: undefined };
         repairNotes = validated.repairNotes;
       }
       setConfig(nextConfig);
@@ -1381,7 +1393,7 @@ export default function App() {
       designId: serverDesignId,
       userId: currentUser.id,
       authorName: currentUser.full_name,
-      name: concept?.title || `Nhà ${config.landWidth}×${config.landDepth}m (${config.floors} tầng)`,
+      name: saveNameInput.trim() || buildDefaultDesignName(config, concept?.title),
       status: nextPublic ? 'published' : 'draft',
       isPublic: nextPublic,
       source: 'manual',
@@ -1407,8 +1419,7 @@ export default function App() {
     const designTitle =
       savedLocalName ||
       saveNameInput.trim() ||
-      concept?.title ||
-      `Nhà ${config.landWidth}×${config.landDepth}m (${config.floors} tầng)`;
+      buildDefaultDesignName(config, concept?.title);
 
     // 1. Save to PostgreSQL backend (works for BOTH logged-in users AND guests via guest_session_id!)
     const serverSaved = await syncDesignToBackend({
@@ -1586,7 +1597,7 @@ export default function App() {
           onCloneToStudio={(clonedCfg, clonedConcept, clonedTitle) => {
             setServerDesignId(null);
             setCurrentDesignId(null);
-            setSaveNameInput(`${clonedTitle} (Bản tùy chỉnh)`);
+            setSaveNameInput(buildDefaultDesignName(clonedCfg, clonedTitle));
             setConfig(clonedCfg);
             setConcept(clonedConcept);
             setStep(2);
@@ -1691,17 +1702,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setStudioTitleDraft(
-                    saveNameInput ||
-                      `Nhà ${config.floors} tầng ${config.landWidth}×${config.landDepth}m`
-                  );
+                  setStudioTitleDraft(saveNameInput || buildDefaultDesignName(config));
                   setIsRenamingStudioTitle(true);
                 }}
                 title="Bấm để đặt lại tên thiết kế"
-                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-50/80 hover:bg-amber-100 border border-amber-200 text-xs font-bold text-stone-800 max-w-[200px] lg:max-w-[240px] cursor-pointer transition-colors"
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-50/80 hover:bg-amber-100 border border-amber-200 text-xs font-bold text-stone-800 max-w-[220px] lg:max-w-[270px] cursor-pointer transition-colors"
               >
                 <span className="truncate">
-                  {saveNameInput || `Nhà ${config.floors} tầng ${config.landWidth}×${config.landDepth}m`}
+                  {saveNameInput || buildDefaultDesignName(config)}
                 </span>
                 <span className="text-[10px] text-amber-700 shrink-0">✏️</span>
               </button>

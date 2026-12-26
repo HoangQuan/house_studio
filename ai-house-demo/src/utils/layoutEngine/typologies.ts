@@ -598,41 +598,84 @@ export function buildWideTownhouseOrVilla(
       // Main entrance into central corridor
       doors.push(makeDoor(fi, dIdx++, 'OUTSIDE', corrName, corrX + corrW * 0.5, 0, Math.min(1.1, corrW - 0.05), 'main', 1));
 
-      // Left wing F1: Living front + unified spacious Kitchen & Dining rear (never 2 separate kitchens!)
-      const f1LivD = r2(houseD * 0.46);
-      const f1KitD = r2(houseD - f1LivD);
-      rooms.push(makeRoom(fi, 'living', 'Phòng khách', 'living', 0, 0, leftW, f1LivD));
-      doors.push(makeDoor(fi, dIdx++, corrName, 'Phòng khách', corrX, f1LivD * 0.5, 1.2, 'open-arch', -1));
-      windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'front', leftW * 0.45, Math.min(2.0, leftW * 0.45)));
-      if (hasSideWin) windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'left', f1LivD * 0.45, 1.4));
+      // Left wing F1: Living front + Kitchen/Dining (and Ground-Floor Bedroom if Phòng thờ takes front-right!)
+      if (program.altarFloor === 1) {
+        // Prime bright front-right position for Phòng thờ Tầng 1 (door straight to Hành lang + front facade window!)
+        rooms.push(makeRoom(fi, 'altar', 'Phòng thờ', 'altar', rightX, 0, rightW, rightFrontD));
+        doors.push(makeDoor(fi, dIdx++, corrName, 'Phòng thờ', rightX, rightFrontD * 0.55, 0.9, 'interior', 1));
+        windows.push(makeWin(fi, wIdx++, 'Phòng thờ', 'front', rightW * 0.45, Math.min(1.4, rightW * 0.45)));
 
-      rooms.push(makeRoom(fi, 'kitchen', 'Bếp & Phòng ăn', 'kitchen', 0, f1LivD, leftW, f1KitD));
-      doors.push(makeDoor(fi, dIdx++, corrName, 'Bếp & Phòng ăn', corrX, f1LivD + f1KitD * 0.5, 1.2, 'open-arch', -1));
-      doors.push(makeDoor(fi, dIdx++, 'Bếp & Phòng ăn', 'REAR', leftW * 0.35, houseD, 0.9, 'rear', -1));
-      windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'rear', leftW * 0.65, Math.min(1.6, leftW * 0.38)));
-      if (hasSideWin) windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'left', f1KitD * 0.45, 1.2));
+        if (targetBeds >= 3 && hasThreeLeftZones) {
+          // 3 balanced zones on left wing: Living (front) + Kitchen & Dining (mid) + Bedroom 1 (rear)
+          const l1 = r2(houseD * 0.36);
+          const l2 = r2(houseD * 0.34);
+          const l3 = r2(houseD - l1 - l2);
+          rooms.push(makeRoom(fi, 'living', 'Phòng khách', 'living', 0, 0, leftW, l1));
+          doors.push(makeDoor(fi, dIdx++, corrName, 'Phòng khách', corrX, l1 * 0.5, 1.2, 'open-arch', -1));
+          windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'front', leftW * 0.45, Math.min(2.0, leftW * 0.45)));
+          if (hasSideWin) windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'left', l1 * 0.45, 1.3));
 
-      // Front-right F1: Bedroom 1 (ground floor for elders) if targetBeds >= 3, else Study/Guest
-      if (targetBeds >= 3) {
-        bedsPlaced++;
-        const bName = `Phòng ngủ ${bedsPlaced}`;
-        rooms.push(makeRoom(fi, `bed-${bedsPlaced}`, bName, 'bedroom', rightX, 0, rightW, rightFrontD));
-        doors.push(makeDoor(fi, dIdx++, corrName, bName, rightX, rightFrontD * 0.55, 0.85, 'interior', 1));
-        windows.push(makeWin(fi, wIdx++, bName, 'front', rightW * 0.45, Math.min(1.4, rightW * 0.45)));
+          rooms.push(makeRoom(fi, 'kitchen', 'Bếp & Phòng ăn', 'kitchen', 0, l1, leftW, l2));
+          doors.push(makeDoor(fi, dIdx++, corrName, 'Bếp & Phòng ăn', corrX, l1 + l2 * 0.5, 1.2, 'open-arch', -1));
+          if (hasSideWin) windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'left', l2 * 0.45, 1.2));
+
+          bedsPlaced++;
+          const bName = `Phòng ngủ ${bedsPlaced}`;
+          rooms.push(makeRoom(fi, `bed-${bedsPlaced}`, bName, 'bedroom', 0, l1 + l2, leftW, l3));
+          doors.push(makeDoor(fi, dIdx++, corrName, bName, corrX, l1 + l2 + l3 * 0.5, 0.85, 'interior', -1));
+          windows.push(makeWin(fi, wIdx++, bName, 'rear', leftW * 0.45, Math.min(1.5, leftW * 0.4)));
+          if (hasSideWin) windows.push(makeWin(fi, wIdx++, bName, 'left', l3 * 0.45, 1.1));
+        } else {
+          const f1LivD = r2(houseD * 0.48);
+          const f1KitD = r2(houseD - f1LivD);
+          rooms.push(makeRoom(fi, 'living', 'Phòng khách', 'living', 0, 0, leftW, f1LivD));
+          doors.push(makeDoor(fi, dIdx++, corrName, 'Phòng khách', corrX, f1LivD * 0.5, 1.2, 'open-arch', -1));
+          windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'front', leftW * 0.45, Math.min(2.0, leftW * 0.45)));
+          if (hasSideWin) windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'left', f1LivD * 0.45, 1.4));
+
+          rooms.push(makeRoom(fi, 'kitchen', 'Bếp & Phòng ăn', 'kitchen', 0, f1LivD, leftW, f1KitD));
+          doors.push(makeDoor(fi, dIdx++, corrName, 'Bếp & Phòng ăn', corrX, f1LivD + f1KitD * 0.5, 1.2, 'open-arch', -1));
+          doors.push(makeDoor(fi, dIdx++, 'Bếp & Phòng ăn', 'REAR', leftW * 0.35, houseD, 0.9, 'rear', -1));
+          windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'rear', leftW * 0.65, Math.min(1.6, leftW * 0.38)));
+          if (hasSideWin) windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'left', f1KitD * 0.45, 1.2));
+        }
       } else {
-        rooms.push(makeRoom(fi, 'study', 'Phòng làm việc', 'study', rightX, 0, rightW, rightFrontD));
-        doors.push(makeDoor(fi, dIdx++, corrName, 'Phòng làm việc', rightX, rightFrontD * 0.55, 0.85, 'interior', 1));
-        windows.push(makeWin(fi, wIdx++, 'Phòng làm việc', 'front', rightW * 0.45, Math.min(1.4, rightW * 0.45)));
+        // Standard F1: Living front-left + Kitchen & Dining rear-left + Bedroom 1 (or Study) front-right
+        const f1LivD = r2(houseD * 0.46);
+        const f1KitD = r2(houseD - f1LivD);
+        rooms.push(makeRoom(fi, 'living', 'Phòng khách', 'living', 0, 0, leftW, f1LivD));
+        doors.push(makeDoor(fi, dIdx++, corrName, 'Phòng khách', corrX, f1LivD * 0.5, 1.2, 'open-arch', -1));
+        windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'front', leftW * 0.45, Math.min(2.0, leftW * 0.45)));
+        if (hasSideWin) windows.push(makeWin(fi, wIdx++, 'Phòng khách', 'left', f1LivD * 0.45, 1.4));
+
+        rooms.push(makeRoom(fi, 'kitchen', 'Bếp & Phòng ăn', 'kitchen', 0, f1LivD, leftW, f1KitD));
+        doors.push(makeDoor(fi, dIdx++, corrName, 'Bếp & Phòng ăn', corrX, f1LivD + f1KitD * 0.5, 1.2, 'open-arch', -1));
+        doors.push(makeDoor(fi, dIdx++, 'Bếp & Phòng ăn', 'REAR', leftW * 0.35, houseD, 0.9, 'rear', -1));
+        windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'rear', leftW * 0.65, Math.min(1.6, leftW * 0.38)));
+        if (hasSideWin) windows.push(makeWin(fi, wIdx++, 'Bếp & Phòng ăn', 'left', f1KitD * 0.45, 1.2));
+
+        // Front-right F1: Bedroom 1 (ground floor for elders) if targetBeds >= 3, else Study/Guest
+        if (targetBeds >= 3) {
+          bedsPlaced++;
+          const bName = `Phòng ngủ ${bedsPlaced}`;
+          rooms.push(makeRoom(fi, `bed-${bedsPlaced}`, bName, 'bedroom', rightX, 0, rightW, rightFrontD));
+          doors.push(makeDoor(fi, dIdx++, corrName, bName, rightX, rightFrontD * 0.55, 0.85, 'interior', 1));
+          windows.push(makeWin(fi, wIdx++, bName, 'front', rightW * 0.45, Math.min(1.4, rightW * 0.45)));
+        } else {
+          rooms.push(makeRoom(fi, 'study', 'Phòng làm việc', 'study', rightX, 0, rightW, rightFrontD));
+          doors.push(makeDoor(fi, dIdx++, corrName, 'Phòng làm việc', rightX, rightFrontD * 0.55, 0.85, 'interior', 1));
+          windows.push(makeWin(fi, wIdx++, 'Phòng làm việc', 'front', rightW * 0.45, Math.min(1.4, rightW * 0.45)));
+        }
       }
     } else {
       // Upper floors: On top floor, ALWAYS place Phòng thờ at the bright FRONT-RIGHT (mặt tiền thoáng sáng)
       // and keep quiet Bedrooms on the left/rear!
       const isTopFloor = fi === totalFloors;
 
-      // 1) Front-right: Phòng thờ on top floor (mặt tiền thoáng!), else Bedroom
+      // 1) Front-right: Phòng thờ on top floor (unless already placed on Floor 1!), else Bedroom
       let frName: string;
       let frKind: EngineRoom['kind'];
-      if (isTopFloor) {
+      if (isTopFloor && program.altarFloor !== 1) {
         frName = 'Phòng thờ';
         frKind = 'altar';
       } else if (bedsPlaced < targetBeds) {

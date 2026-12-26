@@ -478,6 +478,7 @@ function createRoomLabelSprite(title: string, dimensionText: string, scaleFactor
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(2.85 * scaleFactor, 0.82 * scaleFactor, 1);
   sprite.renderOrder = 999;
+  sprite.userData.isRoomLabel = true;
   return sprite;
 }
 
@@ -613,6 +614,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const [liveCatalogThumbs, setLiveCatalogThumbs] = useState<Record<string, string>>({});
     const [glbSlotMap, setGlbSlotMap] = useState<Record<string, GlbColorSlotInfo>>({});
     const [showCutawayFrontWall, setShowCutawayFrontWall] = useState(true);
+    const [showRoomLabels, setShowRoomLabels] = useState(true);
+    const showRoomLabelsRef = useRef(true);
+    showRoomLabelsRef.current = showRoomLabels;
     const [accessGateModal, setAccessGateModal] = useState<{
       tier: 'login' | 'paid';
       label: string;
@@ -8187,7 +8191,24 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           houseGroup.add(treeGroup);
         }
       }
+      // Respect current room-label visibility toggle immediately after scene rebuild
+      houseGroup.traverse((obj) => {
+        if (obj.userData?.isRoomLabel) {
+          obj.visible = showRoomLabelsRef.current;
+        }
+      });
     }, [config, cameraViewMode, cutawayFloor, activeRoomObj?.floor, buildingLayouts, showCutawayFrontWall, liveCatalogAssets, liveCatalogThumbs, readOnly, tourDoorOverrides, tourAllDoorsOpen]);
+
+    // Instant 0ms toggle for 3D room/stair/corridor labels without rebuilding the WebGL scene
+    useEffect(() => {
+      const grp = houseGroupRef.current;
+      if (!grp) return;
+      grp.traverse((obj) => {
+        if (obj.userData?.isRoomLabel) {
+          obj.visible = showRoomLabels;
+        }
+      });
+    }, [showRoomLabels]);
 
     // Add a catalog item via 1-click OR HTML5 drag-and-drop directly onto the 3D floor!
     const addCatalogItem = (kind: CatalogItemKind, clientX?: number, clientY?: number) => {
@@ -11541,6 +11562,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               }`}
             >
               {showCutawayFrontWall ? '👁️ Tường trước: Hiện' : '👁️ Tường trước: Ẩn thấp'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowRoomLabels((v) => !v)}
+              title="Bật/tắt toàn bộ nhãn tên & kích thước phòng trong chế độ Mặt cắt để quan sát nội thất thoáng hơn"
+              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shadow-sm transition-all cursor-pointer ${
+                showRoomLabels
+                  ? 'bg-stone-900/90 hover:bg-stone-800 text-amber-300 border-amber-400/40'
+                  : 'bg-white/95 hover:bg-stone-100 text-stone-800 border-stone-300'
+              }`}
+            >
+              {showRoomLabels ? '🏷️ Nhãn phòng: Hiện' : '🏷️ Nhãn phòng: Ẩn'}
             </button>
           </div>
         )}

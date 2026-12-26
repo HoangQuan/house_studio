@@ -346,6 +346,7 @@ export interface HouseConfig {
   floorHeight: number;    // meters (default 3.4)
   hasBasement?: boolean;  // tầng bán hầm / hầm để xe
   hasMezzanine?: boolean; // tầng lửng thông tầng trên tầng 1
+  altarFloor?: number; // tầng đặt phòng thờ (VD: 1 nếu chủ nhà yêu cầu "phòng thờ tầng 1"; mặc định tầng cao nhất)
   hasElevator?: boolean;  // thang máy gia đình xuyên tầng (cạnh cầu thang)
   bedrooms: number;       // 1 to 8
   bathrooms: number;      // 1 to 6
