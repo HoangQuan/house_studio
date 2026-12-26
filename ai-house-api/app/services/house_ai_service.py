@@ -87,11 +87,13 @@ def _save_ai_log(
     error_detail: Optional[str] = None,
     user_id: Optional[str] = None,
     guest_session_id: Optional[str] = None,
+    client_ip: Optional[str] = None,
     design_id: Optional[UUID] = None,
 ) -> AICallLog:
     row = AICallLog(
         user_id=user_id,
         guest_session_id=guest_session_id,
+        client_ip=client_ip,
         design_id=design_id,
         stage=stage,
         provider=provider,
@@ -124,6 +126,7 @@ async def run_json_ai_task(
     design_id: Optional[UUID] = None,
     user_id: Optional[str] = None,
     guest_session_id: Optional[str] = None,
+    client_ip: Optional[str] = None,
 ) -> Dict[str, Any]:
     pref = (settings.AI_PROVIDER or "auto").strip().lower()
     use_muse_first = pref == "muse" or (pref == "auto" and has_configured_muse_accounts())
@@ -218,6 +221,7 @@ async def run_json_ai_task(
             http_status=200,
             user_id=user_id,
             guest_session_id=guest_session_id,
+            client_ip=client_ip,
             design_id=design_id,
         )
         return {
@@ -242,6 +246,7 @@ async def run_json_ai_task(
             error_detail=str(exc),
             user_id=user_id,
             guest_session_id=guest_session_id,
+            client_ip=client_ip,
             design_id=design_id,
         )
         return {
@@ -262,6 +267,7 @@ async def run_composite_ai_task(
     design_id: Optional[UUID] = None,
     user_id: Optional[str] = None,
     guest_session_id: Optional[str] = None,
+    client_ip: Optional[str] = None,
 ) -> Dict[str, Any]:
     started = time.time()
     try:
@@ -287,6 +293,7 @@ async def run_composite_ai_task(
             http_status=200,
             user_id=user_id,
             guest_session_id=guest_session_id,
+            client_ip=client_ip,
             design_id=design_id,
         )
         return {
@@ -310,6 +317,7 @@ async def run_composite_ai_task(
             error_detail=str(exc),
             user_id=user_id,
             guest_session_id=guest_session_id,
+            client_ip=client_ip,
             design_id=design_id,
         )
         return {

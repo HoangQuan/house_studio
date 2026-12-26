@@ -164,6 +164,7 @@ class AdminAICallLogDetailOut(BaseModel):
     user_phone: Optional[str] = None
     user_role: Optional[str] = None
     guest_session_id: Optional[str] = None
+    client_ip: Optional[str] = None
     design_id: Optional[UUID] = None
     stage: str
     provider: str
@@ -228,6 +229,7 @@ class AdminDesignOut(BaseModel):
     user_phone: Optional[str] = None
     user_role: Optional[str] = None
     guest_session_id: Optional[str] = None
+    client_ip: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

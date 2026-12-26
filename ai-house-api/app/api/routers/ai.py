@@ -1,7 +1,7 @@
 import datetime
 from typing import List, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_optional_current_user
@@ -25,11 +25,25 @@ router = APIRouter(prefix="/ai", tags=["AI Architect (Server-side Secure)"])
 AI_DAILY_LIMIT_CODE = "ai_daily_limit"
 
 
+def _extract_client_ip(request: Request) -> Optional[str]:
+    """Lấy IP thực của người dùng (hỗ trợ Nginx / Cloudflare / Reverse Proxy)."""
+    for header in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip"):
+        val = request.headers.get(header)
+        if val:
+            first_ip = val.split(",")[0].strip()
+            if first_ip:
+                return first_ip[:64]
+    if request.client and request.client.host:
+        return str(request.client.host)[:64]
+    return None
+
+
 def _check_ai_daily_quota(
     db: Session,
     current_user: Optional[User],
     effective_user_id: Optional[str],
     guest_session_id: Optional[str],
+    client_ip: Optional[str] = None,
 ) -> None:
     """Kiểm tra hạn mức gọi AI theo ngày (UTC+7). -1 = không giới hạn, Admin được miễn."""
     if current_user and str(current_user.role or "").upper() in ("ADMIN", "COMPANY_ADMIN"):
@@ -54,6 +68,8 @@ def _check_ai_daily_quota(
         q = q.filter(AICallLog.user_id == str(effective_user_id))
     elif guest_session_id:
         q = q.filter(AICallLog.guest_session_id == guest_session_id)
+    elif client_ip:
+        q = q.filter(AICallLog.client_ip == client_ip)
     else:
         return
 
@@ -75,11 +91,13 @@ def _check_ai_daily_quota(
 @router.post("/analyze", response_model=AIJsonResponse)
 async def ai_analyze_initial(
     payload: AIAnalyzeRequest,
+    request: Request,
     current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
     eff_uid = str(current_user.id) if current_user else payload.user_id
-    _check_ai_daily_quota(db, current_user, eff_uid, payload.guest_session_id)
+    client_ip = _extract_client_ip(request)
+    _check_ai_daily_quota(db, current_user, eff_uid, payload.guest_session_id, client_ip)
     return await run_json_ai_task(
         db,
         stage="step1_analyze",
@@ -89,17 +107,20 @@ async def ai_analyze_initial(
         design_id=payload.design_id,
         user_id=eff_uid,
         guest_session_id=payload.guest_session_id,
+        client_ip=client_ip,
     )
 
 
 @router.post("/chat", response_model=AIJsonResponse)
 async def ai_chat_patch(
     payload: AIChatRequest,
+    request: Request,
     current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
     eff_uid = str(current_user.id) if current_user else payload.user_id
-    _check_ai_daily_quota(db, current_user, eff_uid, payload.guest_session_id)
+    client_ip = _extract_client_ip(request)
+    _check_ai_daily_quota(db, current_user, eff_uid, payload.guest_session_id, client_ip)
     return await run_json_ai_task(
         db,
         stage="step2_chat",
@@ -108,17 +129,20 @@ async def ai_chat_patch(
         design_id=payload.design_id,
         user_id=eff_uid,
         guest_session_id=payload.guest_session_id,
+        client_ip=client_ip,
     )
 
 
 @router.post("/composite", response_model=AICompositeResponse)
 async def ai_generate_composite(
     payload: AICompositeRequest,
+    request: Request,
     current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
     eff_uid = str(current_user.id) if current_user else payload.user_id
-    _check_ai_daily_quota(db, current_user, eff_uid, payload.guest_session_id)
+    client_ip = _extract_client_ip(request)
+    _check_ai_daily_quota(db, current_user, eff_uid, payload.guest_session_id, client_ip)
     return await run_composite_ai_task(
         db,
         prompt=payload.prompt,
@@ -127,6 +151,7 @@ async def ai_generate_composite(
         design_id=payload.design_id,
         user_id=eff_uid,
         guest_session_id=payload.guest_session_id,
+        client_ip=client_ip,
     )
 
 

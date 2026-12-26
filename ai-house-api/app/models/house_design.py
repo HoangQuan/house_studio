@@ -17,6 +17,7 @@ class HouseDesign(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(String(64), nullable=True, index=True)          # UUID user khi đăng nhập
     guest_session_id = Column(String(120), nullable=True, index=True) # ID trình duyệt cho khách chưa login
+    client_ip = Column(String(64), nullable=True, index=True)         # IP thực của người tạo/cập nhật thiết kế
     template_slug = Column(String(100), nullable=True, index=True)    # Mẫu nhà gốc (nếu tạo từ mẫu)
 
     name = Column(String(255), nullable=False, default="Thiết kế nhà mới")

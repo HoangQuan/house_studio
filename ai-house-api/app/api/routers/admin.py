@@ -589,6 +589,7 @@ def admin_list_designs(
                 HouseDesign.author_name.ilike(like),
                 HouseDesign.template_slug.ilike(like),
                 HouseDesign.guest_session_id.ilike(like),
+                HouseDesign.client_ip.ilike(like),
             )
         )
 
@@ -630,6 +631,7 @@ def admin_list_designs(
                 user_phone=(u.phone_number if u else None),
                 user_role=(u.role if u else None),
                 guest_session_id=d.guest_session_id,
+                client_ip=d.client_ip,
                 created_at=d.created_at,
                 updated_at=d.updated_at,
             )

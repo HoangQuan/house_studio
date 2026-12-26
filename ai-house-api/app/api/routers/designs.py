@@ -203,18 +203,6 @@ def update_design_visibility(
     design.updated_at = datetime.datetime.utcnow()
     db.commit()
     db.refresh(design)
-
-    if is_newly_created:
-        cfg = design.config_json or {}
-        specs = f"{cfg.get('landWidth', 5)}×{cfg.get('landDepth', 16)}m • {cfg.get('floors', 3)} tầng • {cfg.get('bedrooms', 3)} PN • {cfg.get('bathrooms', 2)} WC"
-        notify_new_design_created(
-            design_id=str(design.id),
-            name=design.name,
-            author_name=design.author_name,
-            specs_summary=specs,
-            is_public=bool(design.is_public),
-        )
-
     return design
 
 
@@ -397,20 +385,34 @@ def get_design_detail(design_id: UUID, db: Session = Depends(get_db)):
     return design
 
 
+def _extract_client_ip(request: Request) -> Optional[str]:
+    """Lấy IP thực của người dùng (hỗ trợ chạy sau Nginx / Cloudflare / Reverse Proxy)."""
+    for header in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip"):
+        val = request.headers.get(header)
+        if val:
+            first_ip = val.split(",")[0].strip()
+            if first_ip:
+                return first_ip[:64]
+    if request.client and request.client.host:
+        return str(request.client.host)[:64]
+    return None
+
+
 @router.post("/upsert", response_model=HouseDesignOut)
 def upsert_design_and_draft(
     payload: HouseDesignUpsertRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Tạo mới hoặc cập nhật thiết kế (kể cả bản nháp auto-save).
     Mỗi lần lưu sẽ tăng `current_version` và ghi thêm 1 bản ghi snapshot vào `house_revisions`.
     """
+    client_ip = _extract_client_ip(request)
     design: Optional[HouseDesign] = None
     if payload.design_id:
         design = db.query(HouseDesign).filter(HouseDesign.id == payload.design_id).first()
 
-    is_newly_created = design is None
     now = datetime.datetime.utcnow()
     if design is None and payload.status == "draft":
         # Reuse existing draft for the same user or browser fingerprint so auto-save never spams duplicate drafts!
@@ -433,10 +435,14 @@ def upsert_design_and_draft(
                 .first()
             )
 
+    prev_status = design.status if design is not None else None
+    is_newly_created = design is None
+
     if design is None:
         design = HouseDesign(
             user_id=payload.user_id,
             guest_session_id=payload.guest_session_id,
+            client_ip=client_ip,
             template_slug=payload.template_slug,
             name=payload.name,
             author_name=payload.author_name,
@@ -485,6 +491,8 @@ def upsert_design_and_draft(
         persisted_thumb = _persist_data_url_thumbnail(payload.thumbnail_url, design.id)
         if persisted_thumb is not None:
             design.thumbnail_url = persisted_thumb
+        if client_ip:
+            design.client_ip = client_ip
         design.updated_at = now
 
         if payload.create_revision:
@@ -506,7 +514,12 @@ def upsert_design_and_draft(
     db.commit()
     db.refresh(design)
 
-    if is_newly_created:
+    # Only notify Telegram ONCE when a real design is saved/published (NEVER spam on auto-save drafts!)
+    should_notify_telegram = (
+        (is_newly_created and design.status in ("saved", "published"))
+        or (prev_status == "draft" and design.status in ("saved", "published"))
+    )
+    if should_notify_telegram:
         cfg = design.config_json or {}
         specs = f"{cfg.get('landWidth', 5)}×{cfg.get('landDepth', 16)}m • {cfg.get('floors', 3)} tầng • {cfg.get('bedrooms', 3)} PN • {cfg.get('bathrooms', 2)} WC"
         notify_new_design_created(
@@ -574,18 +587,6 @@ def restore_design_version(
     )
     db.commit()
     db.refresh(design)
-
-    if is_newly_created:
-        cfg = design.config_json or {}
-        specs = f"{cfg.get('landWidth', 5)}×{cfg.get('landDepth', 16)}m • {cfg.get('floors', 3)} tầng • {cfg.get('bedrooms', 3)} PN • {cfg.get('bathrooms', 2)} WC"
-        notify_new_design_created(
-            design_id=str(design.id),
-            name=design.name,
-            author_name=design.author_name,
-            specs_summary=specs,
-            is_public=bool(design.is_public),
-        )
-
     return design
 
 

@@ -1048,6 +1048,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             </div>
                             {d.user_email && <div className="text-[11px] text-stone-500">{d.user_email}</div>}
                             {d.user_phone && <div className="text-[10px] text-stone-400">{d.user_phone}</div>}
+                            {d.client_ip && (
+                              <div className="text-[10px] font-mono text-sky-700 mt-0.5">
+                                🌐 IP: {d.client_ip}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div>
@@ -1055,6 +1060,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             {d.guest_session_id && (
                               <div className="text-[10px] font-mono text-stone-400">
                                 {d.guest_session_id.slice(0, 14)}…
+                              </div>
+                            )}
+                            {d.client_ip && (
+                              <div className="text-[10px] font-mono text-sky-700 mt-0.5">
+                                🌐 IP: {d.client_ip}
                               </div>
                             )}
                           </div>
@@ -1449,6 +1459,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               )}
                             </div>
                             {log.user_email && <div className="text-[11px] text-stone-500">{log.user_email}</div>}
+                            {log.client_ip && (
+                              <div className="text-[10px] font-mono text-sky-700 mt-0.5">
+                                🌐 IP: {log.client_ip}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div>
@@ -1456,6 +1471,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             {log.guest_session_id && (
                               <div className="text-[10px] font-mono text-stone-400">
                                 {log.guest_session_id.slice(0, 14)}…
+                              </div>
+                            )}
+                            {log.client_ip && (
+                              <div className="text-[10px] font-mono text-sky-700 mt-0.5">
+                                🌐 IP: {log.client_ip}
                               </div>
                             )}
                           </div>

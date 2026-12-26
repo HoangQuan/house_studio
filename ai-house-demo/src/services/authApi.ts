@@ -104,6 +104,7 @@ export interface AdminAILogItem {
   user_phone?: string | null;
   user_role?: string | null;
   guest_session_id?: string | null;
+  client_ip?: string | null;
   design_id?: string | null;
   stage: string;
   provider: string;
@@ -138,6 +139,7 @@ export interface AdminDesignItem {
   user_phone?: string | null;
   user_role?: string | null;
   guest_session_id?: string | null;
+  client_ip?: string | null;
   created_at: string;
   updated_at: string;
 }

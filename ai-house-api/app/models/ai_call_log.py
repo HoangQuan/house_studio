@@ -16,6 +16,7 @@ class AICallLog(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(String(64), nullable=True, index=True)
     guest_session_id = Column(String(120), nullable=True, index=True)
+    client_ip = Column(String(64), nullable=True, index=True)
     design_id = Column(UUID(as_uuid=True), ForeignKey("house_designs.id", ondelete="SET NULL"), nullable=True, index=True)
 
     stage = Column(String(48), nullable=False, index=True)       # step1_analyze | step2_chat | image_composite
