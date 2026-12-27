@@ -349,10 +349,17 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
       const innerMaxX = baseMaxX - wallT;
       const innerW = Math.max(2.0, innerMaxX - innerMinX);
       const deckMinZ = baseMinZ + wallT;
-      // Solid rear mezzanine deck sits behind the front void (or rear 56% of house depth)
-      const deckMaxZ = voidRoom
+      // Solid rear mezzanine deck sits cleanly behind the front void AND never collides with the staircase landing!
+      const rawDeckMaxZ = voidRoom
         ? Math.max(deckMinZ + 2.2, voidRoom.cz - voidRoom.depth / 2)
         : Math.max(deckMinZ + 2.4, baseMinZ + (baseMaxZ - baseMinZ) * 0.56);
+      const stairBackZ = baseMez.stairwell
+        ? baseMez.stairwell.cz - baseMez.stairwell.depth / 2
+        : undefined;
+      const deckMaxZ =
+        stairBackZ !== undefined && stairBackZ > deckMinZ + 2.2 && stairBackZ < rawDeckMaxZ + 0.15
+          ? Math.max(deckMinZ + 2.2, stairBackZ)
+          : rawDeckMaxZ;
       const deckD = Math.max(2.0, deckMaxZ - deckMinZ);
 
       const packedRooms: RoomRect[] = [];
@@ -367,6 +374,11 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
       const n = customMezSpecs.length;
       const totalWeight = customMezSpecs.reduce((s, r) => s + Math.max(0.55, r.weight || 1), 0) || 1;
       const desiredCorrW = Math.max(1.0, Math.min(1.2, config.interior?.hallwayWidth || 1.1));
+      // Align mezzanine corridor strictly on the SAME side as Floor 1 corridor / staircase landing!
+      const houseMidX = (innerMinX + innerMaxX) / 2;
+      const corrOnRight = baseMez.corridor
+        ? baseMez.corridor.cx > houseMidX
+        : config.stairPosition === 'right';
 
       if (n === 1) {
         const sp = customMezSpecs[0];
@@ -381,6 +393,19 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
           depth: Math.round(deckD * 10) / 10,
           areaM2: Math.round(innerW * deckD * 10) / 10,
         });
+        // Direct open stair landing entry onto the single mezzanine room
+        const entryX = corrOnRight ? innerMaxX - desiredCorrW / 2 : innerMinX + desiredCorrW / 2;
+        mezDoors.push({
+          id: 'mez-stair-entry',
+          kind: 'open-arch',
+          fromId: 'stairwell',
+          toId: sp.id,
+          axis: 'x',
+          x: Math.round(entryX * 100) / 100,
+          z: Math.round(deckMaxZ * 100) / 100,
+          width: Math.round(Math.min(1.15, desiredCorrW) * 10) / 10,
+          swingDir: -1,
+        });
       } else if (innerW >= 6.0 && n <= 4) {
         // Wide house / Villa: front transverse gallery corridor overlooking the void + rooms side-by-side behind it, each with its own door!
         const corrD = Math.min(desiredCorrW, Math.max(1.0, deckD * 0.24));
@@ -392,6 +417,22 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
           width: Math.round(innerW * 10) / 10,
           depth: Math.round(corrD * 10) / 10,
         };
+        const stairEntryX = baseMez.stairwell
+          ? Math.max(innerMinX + 0.65, Math.min(innerMaxX - 0.65, baseMez.stairwell.cx))
+          : corrOnRight
+          ? innerMaxX - desiredCorrW / 2
+          : innerMinX + desiredCorrW / 2;
+        mezDoors.push({
+          id: 'mez-stair-entry',
+          kind: 'open-arch',
+          fromId: 'stairwell',
+          toId: 'corridor',
+          axis: 'x',
+          x: Math.round(stairEntryX * 100) / 100,
+          z: Math.round(deckMaxZ * 100) / 100,
+          width: Math.round(Math.min(1.15, desiredCorrW) * 10) / 10,
+          swingDir: -1,
+        });
 
         let curX = innerMinX;
         customMezSpecs.forEach((sp, idx) => {
@@ -425,9 +466,8 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
           curX += actualW;
         });
       } else {
-        // Townhouse (width < 6.0m): reserve straight 1.0–1.1m longitudinal corridor along the stair side + stack rooms front-to-back with independent doors!
+        // Townhouse (width < 6.0m): reserve straight 1.0–1.1m longitudinal corridor aligned with stair landing + stack rooms front-to-back with independent doors!
         const corrW = Math.min(desiredCorrW, Math.max(1.0, innerW - 2.2));
-        const corrOnRight = config.stairPosition === 'right';
         const corrMinX = corrOnRight ? innerMaxX - corrW : innerMinX;
         const roomMinX = corrOnRight ? innerMinX : innerMinX + corrW;
         const roomW = Math.max(1.8, innerW - corrW);
@@ -439,6 +479,18 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
           width: Math.round(corrW * 10) / 10,
           depth: Math.round(deckD * 10) / 10,
         };
+        // Open stair-landing entry right at the front of Hành lang tầng lửng (no railing blocking stairs!)
+        mezDoors.push({
+          id: 'mez-stair-entry',
+          kind: 'open-arch',
+          fromId: 'stairwell',
+          toId: 'corridor',
+          axis: 'x',
+          x: mezCorridor.cx,
+          z: Math.round(deckMaxZ * 100) / 100,
+          width: Math.round(Math.min(1.15, corrW) * 10) / 10,
+          swingDir: -1,
+        });
 
         // Pack rooms front-to-back (index 0 at front overlooking living room void; rear rooms private behind)
         let curFrontZ = deckMaxZ;
@@ -475,7 +527,11 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
         });
       }
 
-      // Live traffic & dimension validation for Mezzanine rooms
+      // Live traffic, stair-access & dimension validation for Mezzanine rooms
+      const stairEntryDoor = mezDoors.find((d) => d.id === 'mez-stair-entry');
+      if (!stairEntryDoor || stairEntryDoor.width < 0.95) {
+        mezValidationErrors.push('Lối vào Tầng lửng từ chiếu nghỉ cầu thang bị hẹp (< 0,95m) hoặc bị chắn');
+      }
       if (mezCorridor && Math.min(mezCorridor.width, mezCorridor.depth) < 1.0) {
         mezValidationErrors.push(
           `Hành lang Tầng lửng đang hẹp (${Math.min(mezCorridor.width, mezCorridor.depth)}m < 1,0m)`

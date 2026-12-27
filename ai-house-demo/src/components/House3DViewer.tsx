@@ -617,6 +617,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const [showRoomLabels, setShowRoomLabels] = useState(true);
     const showRoomLabelsRef = useRef(true);
     showRoomLabelsRef.current = showRoomLabels;
+    const [showInsideQuickMenu, setShowInsideQuickMenu] = useState<boolean>(() =>
+      typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+    );
+    const [showInsideRoomBanner, setShowInsideRoomBanner] = useState<boolean>(true);
     const [accessGateModal, setAccessGateModal] = useState<{
       tier: 'login' | 'paid';
       label: string;
@@ -2636,11 +2640,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           mezSlab.userData.walkableFloor = true;
           mezSlab.userData.floorNumber = 1.5;
 
-          // Glass safety railing overlooking the double-height living room
-          const mezRailGlass = new THREE.MeshStandardMaterial({ color: '#A7CCE0', transparent: true, opacity: 0.42, roughness: 0.1 });
-          addBox(houseGroup, fW - wallT * 2.2, 0.85, 0.04, fCx, mezY + 0.48, mezCz + mezD / 2 - 0.04, mezRailGlass);
-          addBox(houseGroup, fW - wallT * 2.2, 0.05, 0.07, fCx, mezY + 0.92, mezCz + mezD / 2 - 0.04, woodMat);
-
           // Render actual 3D partition walls & room labels for every Mezzanine room (synced with 2D!)
           const mezWallH = cameraViewMode === 'cutaway' && cutawayFloor === 1.5 ? 1.55 : Math.min(2.1, fH * 0.36 + 0.95);
           const isMezCutawayActive = cameraViewMode === 'cutaway' && cutawayFloor === 1.5;
@@ -2651,6 +2650,41 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const mezMaxZ = fBackZ + wallT + mezD;
           const mezCorr = mezzanineLayout?.corridor;
           const mezDoorsList = mezzanineLayout?.doors || [];
+
+          // Glass safety railing overlooking the double-height living room — WITH an open staircase-landing entrance gap aligned directly to Hành lang tầng lửng!
+          const mezRailGlass = new THREE.MeshStandardMaterial({ color: '#A7CCE0', transparent: true, opacity: 0.42, roughness: 0.1 });
+          const mezRailPostMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.35, metalness: 0.6 });
+          const stairEntryDoor = mezDoorsList.find((d) => d.id === 'mez-stair-entry');
+          const gapW = Math.min(1.25, Math.max(0.95, stairEntryDoor?.width || (mezCorr && mezCorr.width <= mezCorr.depth ? mezCorr.width : 1.1)));
+          const gapCenterX = stairEntryDoor
+            ? stairEntryDoor.x
+            : mezCorr && mezCorr.width <= mezCorr.depth
+            ? mezCorr.cx
+            : mezMinX + gapW / 2 + 0.05;
+          const gapMinX = Math.max(mezMinX, Math.min(mezMaxX - gapW, gapCenterX - gapW / 2));
+          const gapMaxX = Math.min(mezMaxX, gapMinX + gapW);
+          const railZ = mezMaxZ - 0.04;
+
+          // Left railing span (before stair entry opening)
+          const leftRailW = gapMinX - mezMinX;
+          if (leftRailW > 0.15) {
+            const lx = mezMinX + leftRailW / 2;
+            addBox(houseGroup, leftRailW, 0.85, 0.04, lx, mezY + 0.48, railZ, mezRailGlass);
+            addBox(houseGroup, leftRailW, 0.05, 0.07, lx, mezY + 0.92, railZ, woodMat);
+            addBox(houseGroup, 0.05, 0.92, 0.05, gapMinX, mezY + 0.48, railZ, mezRailPostMat);
+          }
+          // Right railing span (after stair entry opening)
+          const rightRailW = mezMaxX - gapMaxX;
+          if (rightRailW > 0.15) {
+            const rx = gapMaxX + rightRailW / 2;
+            addBox(houseGroup, rightRailW, 0.85, 0.04, rx, mezY + 0.48, railZ, mezRailGlass);
+            addBox(houseGroup, rightRailW, 0.05, 0.07, rx, mezY + 0.92, railZ, woodMat);
+            addBox(houseGroup, 0.05, 0.92, 0.05, gapMaxX, mezY + 0.48, railZ, mezRailPostMat);
+          }
+          // Flush stair-landing bridge connecting staircase top smoothly into Hành lang tầng lửng
+          const bridgeSlab = addBox(houseGroup, gapW, 0.12, 0.36, (gapMinX + gapMaxX) / 2, mezY, mezMaxZ + 0.16, woodFloorMat);
+          bridgeSlab.userData.walkableFloor = true;
+          bridgeSlab.userData.floorNumber = 1.5;
 
           // Subtle corridor floor strip & label on Mezzanine so the walkway is visually unmistakable
           if (mezCorr) {
@@ -8613,61 +8647,103 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         )}
         {cameraViewMode === 'inside' && activeRoomObj && (
           <>
-            <div className={`absolute top-3 left-3 ${readOnly ? 'right-3' : 'right-48'} z-20 flex flex-wrap items-start justify-between gap-2 pointer-events-none`}>
-              <div className="bg-stone-900/85 backdrop-blur-sm text-white px-3.5 py-2 rounded-xl text-xs shadow-md border border-amber-400/40">
-                <div className="font-bold text-amber-300">
-                  {activeRoomObj.floor === 1.5 ? 'Tầng lửng' : `Tầng ${activeRoomObj.floor}`} • {activeRoomObj.label}: {activeRoomObj.width}m × {activeRoomObj.depth}m ({activeRoomObj.areaM2} m²)
-                </div>
-                <div className="text-[10px] text-stone-300 mt-0.5">
-                  {readOnly
-                    ? 'Chế độ tham quan 3D • Nhấp vào đồ vật để xem thông số • Nhấp lên sàn để bước tới'
-                    : 'Nhấp vào TV / Sofa / Giường / Tường để đổi màu & bật tắt • Nhấp lên sàn để bước tới'}
-                </div>
-              </div>
-
-              {/* Quick Object Selector Pills (hidden in readOnly tour mode) */}
-              {!readOnly && (
-              <div className="pointer-events-auto flex flex-wrap items-center gap-1 bg-stone-900/80 backdrop-blur-sm p-1 rounded-xl border border-white/15 shadow-md">
-                {(
-                  [
-                    ['door', 'Cửa'],
-                    ['window', 'Cửa sổ'],
-                    ['staircase', 'Cầu thang'],
-                    ['lighting', 'Đèn & Điện'],
-                    ['ceiling', 'Trần nhà'],
-                    ['floor', 'Nền đá hoa'],
-                    ['interiorWall', 'Sơn tường'],
-                    ['tv', 'TV'],
-                    ['sofa', 'Sofa'],
-                    ['bed', 'Giường'],
-                    ['wardrobe', 'Tủ quần áo'],
-                    ['kitchen', 'Tủ bếp'],
-                    ['dining', 'Bàn ăn'],
-                    ['altar', 'Tủ thờ'],
-                  ] as Array<[InteriorObjectType, string]>
-                ).map(([obj, label]) => (
+            <div className={`absolute top-2 left-2 sm:top-3 sm:left-3 ${readOnly ? 'right-2 sm:right-3' : 'right-28 sm:right-48'} z-20 flex flex-wrap items-start gap-1.5 sm:gap-2 pointer-events-none`}>
+              {showInsideRoomBanner ? (
+                <div className="pointer-events-auto flex items-start gap-2 bg-stone-900/85 backdrop-blur-sm text-white px-2.5 py-1.5 sm:px-3.5 sm:py-2 rounded-xl text-[11px] sm:text-xs shadow-md border border-amber-400/40 max-w-full">
+                  <div className="min-w-0">
+                    <div className="font-bold text-amber-300 truncate">
+                      {activeRoomObj.floor === 1.5 ? 'Tầng lửng' : `T${activeRoomObj.floor}`} • {activeRoomObj.label} ({activeRoomObj.areaM2}m²)
+                    </div>
+                    <div className="hidden sm:block text-[10px] text-stone-300 mt-0.5">
+                      {readOnly
+                        ? 'Chế độ tham quan 3D • Nhấp vào đồ vật để xem thông số • Nhấp lên sàn để bước tới'
+                        : 'Nhấp vào TV / Sofa / Giường / Tường để đổi màu & bật tắt • Nhấp lên sàn để bước tới'}
+                    </div>
+                  </div>
                   <button
-                    key={obj}
-                    onClick={() => setSelectedObject((prev) => (prev === obj ? null : obj))}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
-                      selectedObject === obj
-                        ? 'bg-amber-500 text-white'
-                        : 'text-stone-200 hover:bg-white/15'
+                    type="button"
+                    onClick={() => setShowInsideRoomBanner(false)}
+                    title="Ẩn thông tin phòng cho thoáng"
+                    className="p-0.5 -mr-0.5 rounded-md text-stone-300 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowInsideRoomBanner(true)}
+                  title="Hiện lại thông tin phòng"
+                  className="pointer-events-auto px-2 py-1 rounded-xl bg-stone-900/80 hover:bg-stone-900 text-amber-300 text-[10px] font-bold border border-amber-400/35 shadow-sm cursor-pointer"
+                >
+                  ℹ️ {activeRoomObj.floor === 1.5 ? 'Lửng' : `T${activeRoomObj.floor}`}
+                </button>
+              )}
+
+              {/* Quick Object Selector Toggle + Collapsible Menu (collapsed by default on mobile so 3D room is 100% clear!) */}
+              {!readOnly && (
+                <div className="pointer-events-auto flex flex-col items-start gap-1.5 max-w-full">
+                  <button
+                    type="button"
+                    onClick={() => setShowInsideQuickMenu((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold border shadow-md transition-colors cursor-pointer whitespace-nowrap ${
+                      showInsideQuickMenu
+                        ? 'bg-amber-500 text-stone-950 border-amber-300'
+                        : 'bg-stone-900/85 hover:bg-stone-800 text-stone-100 border-white/20'
                     }`}
                   >
-                    {label}
+                    <span>{showInsideQuickMenu ? '✕ Ẩn chọn đồ' : '🎛️ Chọn đồ'}</span>
                   </button>
-                ))}
-                {(config.interior?.hiddenObjects?.length ?? 0) > 0 && (
-                  <button
-                    onClick={() => onUpdateInterior?.({ hiddenObjects: [] })}
-                    title="Khôi phục tất cả đồ nội thất đã xóa"
-                    className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-emerald-500/80 hover:bg-emerald-500 text-white cursor-pointer"
-                  >
-                    + Khôi phục ({config.interior.hiddenObjects?.length})
-                  </button>
-                )}
-              </div>
+
+                  {showInsideQuickMenu && (
+                    <div className="flex flex-wrap items-center gap-1 bg-stone-900/88 backdrop-blur-md p-1.5 rounded-xl border border-white/15 shadow-lg max-w-[calc(100vw-2rem)] sm:max-w-none">
+                      {(
+                        [
+                          ['door', 'Cửa'],
+                          ['window', 'Cửa sổ'],
+                          ['staircase', 'Cầu thang'],
+                          ['lighting', 'Đèn & Điện'],
+                          ['ceiling', 'Trần nhà'],
+                          ['floor', 'Nền đá hoa'],
+                          ['interiorWall', 'Sơn tường'],
+                          ['tv', 'TV'],
+                          ['sofa', 'Sofa'],
+                          ['bed', 'Giường'],
+                          ['wardrobe', 'Tủ quần áo'],
+                          ['kitchen', 'Tủ bếp'],
+                          ['dining', 'Bàn ăn'],
+                          ['altar', 'Tủ thờ'],
+                        ] as Array<[InteriorObjectType, string]>
+                      ).map(([obj, label]) => (
+                        <button
+                          key={obj}
+                          onClick={() => {
+                            setSelectedObject((prev) => (prev === obj ? null : obj));
+                            if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                              setShowInsideQuickMenu(false);
+                            }
+                          }}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
+                            selectedObject === obj
+                              ? 'bg-amber-500 text-white'
+                              : 'text-stone-200 hover:bg-white/15'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                      {(config.interior?.hiddenObjects?.length ?? 0) > 0 && (
+                        <button
+                          onClick={() => onUpdateInterior?.({ hiddenObjects: [] })}
+                          title="Khôi phục tất cả đồ nội thất đã xóa"
+                          className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-emerald-500/80 hover:bg-emerald-500 text-white cursor-pointer"
+                        >
+                          + Khôi phục ({config.interior.hiddenObjects?.length})
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </>
