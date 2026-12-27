@@ -178,12 +178,17 @@ export function applyRoomActionsWithValidation(
     }
   }
 
-  // Also seed Mezzanine Floor (floor = 1.5) when hasMezzanine is enabled so users can add/remove/resize rooms on Tầng lửng!
-  if (config.hasMezzanine) {
+  const isMezFloor = (fl: unknown): boolean =>
+    fl === 1.5 || String(fl ?? '').trim() === '1.5' || /lửng|lung|mezz/i.test(String(fl ?? ''));
+  const hasAnyMezAction = actions.some((a) => isMezFloor((a as { floor?: unknown }).floor));
+  let nextHasMezzanine = Boolean(config.hasMezzanine || hasAnyMezAction);
+
+  // Also seed Mezzanine Floor (floor = 1.5) when hasMezzanine is enabled (or requested by an action) so users can add/remove/resize rooms on Tầng lửng!
+  if (nextHasMezzanine) {
     if (config.customRoomsByFloor?.[1.5] && config.customRoomsByFloor[1.5].length > 0) {
       byFloor[1.5] = config.customRoomsByFloor[1.5].map((r) => ({ ...r }));
     } else {
-      const auxMez = computeAuxiliaryFloorLayouts({ ...config, customRoomsByFloor: undefined }).mezzanine;
+      const auxMez = computeAuxiliaryFloorLayouts({ ...config, hasMezzanine: true, customRoomsByFloor: undefined }).mezzanine;
       const mezRooms = (auxMez?.rooms || []).filter(
         (rm) => rm.type !== 'skylight' && !/thông tầng/i.test(rm.label)
       );
@@ -203,8 +208,8 @@ export function applyRoomActionsWithValidation(
 
   for (const act of actions) {
     if (act.action === 'add') {
-      const isMez = act.floor === 1.5;
-      const targetFloor = isMez ? 1.5 : Math.max(1, Math.min(5, Math.round(act.floor || 1)));
+      const isMez = isMezFloor(act.floor);
+      const targetFloor = isMez ? 1.5 : Math.max(1, Math.min(5, Math.round(Number(act.floor) || 1)));
       if (!isMez && targetFloor > nextFloors) {
         nextFloors = targetFloor;
         appliedNotes.push(`Mở rộng lên ${nextFloors} tầng`);
@@ -300,19 +305,21 @@ export function applyRoomActionsWithValidation(
         }
       }
     } else if (act.action === 'set_floor_rooms' && Array.isArray(act.rooms) && act.rooms.length > 0) {
-      const targetFloor = Math.max(1, Math.min(5, Math.round(act.floor || 1)));
-      if (targetFloor > nextFloors) {
+      const isMez = isMezFloor(act.floor);
+      const targetFloor = isMez ? 1.5 : Math.max(1, Math.min(5, Math.round(Number(act.floor) || 1)));
+      if (!isMez && targetFloor > nextFloors) {
         nextFloors = targetFloor;
       }
-      byFloor[targetFloor] = act.rooms.slice(0, 6).map((rm, idx) => ({
-        id: `f${targetFloor}-${rm.type}-${idx}-${Date.now()}`,
+      const maxRooms = isMez ? 4 : 6;
+      byFloor[targetFloor] = act.rooms.slice(0, maxRooms).map((rm, idx) => ({
+        id: `${isMez ? 'fm' : `f${targetFloor}`}-${rm.type}-${idx}-${Date.now()}`,
         type: rm.type,
         label: rm.label || 'Phòng',
         weight: Math.max(0.55, Math.min(2.2, rm.weight ?? 1.0)),
       }));
       modifiedFloors.add(targetFloor);
       appliedNotes.push(
-        `Sắp xếp lại Tầng ${targetFloor}: ${byFloor[targetFloor].map((r) => r.label).join(' → ')}`
+        `Sắp xếp lại ${isMez ? 'Tầng lửng' : `Tầng ${targetFloor}`}: ${byFloor[targetFloor].map((r) => r.label).join(' → ')}`
       );
     }
   }
@@ -338,7 +345,7 @@ export function applyRoomActionsWithValidation(
     });
   }
   if (
-    config.hasMezzanine &&
+    nextHasMezzanine &&
     (modifiedFloors.has(1.5) || Boolean(config.customRoomsByFloor?.[1.5] && config.customRoomsByFloor[1.5].length > 0))
   ) {
     finalCustom[1.5] =
@@ -351,6 +358,7 @@ export function applyRoomActionsWithValidation(
     nextConfig: {
       ...config,
       floors: nextFloors,
+      hasMezzanine: nextHasMezzanine,
       // Keep base bedrooms/bathrooms program intact when using per-floor customRoomsByFloor
       // so untouched Parametric Engine v2 floors (e.g. Floor 3) NEVER spontaneously spawn extra rooms!
       bedrooms: Object.keys(finalCustom).length > 0 ? config.bedrooms : Math.max(1, totalBeds),
@@ -1661,7 +1669,8 @@ export function validateArchitecturalJson(config: HouseConfig): {
     const maxMainPerFloor = Math.max(2, Math.min(4, Math.floor(netRoomArea / 10.5)));
 
     for (let f = 1; f <= maxFloor; f++) {
-      const rawList = next.customRoomsByFloor[f] || [];
+      const rawList = next.customRoomsByFloor[f];
+      if (!rawList || rawList.length === 0) continue;
       const clampedList = rawList.map((r) => ({
         ...r,
         weight: Math.max(0.65, Math.min(1.9, r.weight ?? 1.0)),
@@ -1678,6 +1687,15 @@ export function validateArchitecturalJson(config: HouseConfig): {
       } else {
         repaired[f] = [...mains, ...baths];
       }
+    }
+
+    // Preserve & validate Mezzanine custom rooms (floor = 1.5) when hasMezzanine is active!
+    const rawMez = next.customRoomsByFloor[1.5];
+    if (next.hasMezzanine && rawMez && rawMez.length > 0) {
+      repaired[1.5] = rawMez.slice(0, 4).map((r) => ({
+        ...r,
+        weight: Math.max(0.65, Math.min(1.9, r.weight ?? 1.0)),
+      }));
     }
 
     // Place any spilled rooms onto existing upper floors with spare room, or expand up to 5 floors
@@ -1700,7 +1718,7 @@ export function validateArchitecturalJson(config: HouseConfig): {
     }
 
     next.floors = maxFloor;
-    next.customRoomsByFloor = repaired;
+    next.customRoomsByFloor = Object.keys(repaired).length > 0 ? repaired : undefined;
   }
 
   return { config: next, repairNotes };

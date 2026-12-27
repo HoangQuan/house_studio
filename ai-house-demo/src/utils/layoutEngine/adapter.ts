@@ -360,8 +360,14 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
         packedRooms.push({ ...voidRoom, floor: 1.5 });
       }
 
+      const mezDoors: FloorDoor[] = [];
+      let mezCorridor: FloorLayout['corridor'] = undefined;
+      const mezValidationErrors: string[] = [];
+
       const n = customMezSpecs.length;
       const totalWeight = customMezSpecs.reduce((s, r) => s + Math.max(0.55, r.weight || 1), 0) || 1;
+      const desiredCorrW = Math.max(1.0, Math.min(1.2, config.interior?.hallwayWidth || 1.1));
+
       if (n === 1) {
         const sp = customMezSpecs[0];
         packedRooms.push({
@@ -375,60 +381,119 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
           depth: Math.round(deckD * 10) / 10,
           areaM2: Math.round(innerW * deckD * 10) / 10,
         });
-      } else if (innerW >= 5.2 && n <= 3) {
-        // Side-by-side layout across width of mezzanine deck (easy view toward front void!)
+      } else if (innerW >= 6.0 && n <= 4) {
+        // Wide house / Villa: front transverse gallery corridor overlooking the void + rooms side-by-side behind it, each with its own door!
+        const corrD = Math.min(desiredCorrW, Math.max(1.0, deckD * 0.24));
+        const roomsMaxZ = Math.max(deckMinZ + 1.8, deckMaxZ - corrD);
+        const roomsD = Math.max(1.8, roomsMaxZ - deckMinZ);
+        mezCorridor = {
+          cx: Math.round(((innerMinX + innerMaxX) / 2) * 100) / 100,
+          cz: Math.round(((roomsMaxZ + deckMaxZ) / 2) * 100) / 100,
+          width: Math.round(innerW * 10) / 10,
+          depth: Math.round(corrD * 10) / 10,
+        };
+
         let curX = innerMinX;
         customMezSpecs.forEach((sp, idx) => {
           const share = Math.max(0.55, sp.weight || 1) / totalWeight;
-          const rw = idx === n - 1 ? innerMaxX - curX : Math.max(1.3, innerW * share);
+          const rw = idx === n - 1 ? innerMaxX - curX : Math.max(1.4, innerW * share);
           const actualW = Math.max(1.2, Math.min(innerMaxX - curX, rw));
+          const rmCx = Math.round((curX + actualW / 2) * 100) / 100;
+          const rmCz = Math.round(((deckMinZ + roomsMaxZ) / 2) * 100) / 100;
           packedRooms.push({
             id: sp.id,
             label: sp.label,
             type: sp.type,
             floor: 1.5,
-            cx: Math.round((curX + actualW / 2) * 100) / 100,
-            cz: Math.round(((deckMinZ + deckMaxZ) / 2) * 100) / 100,
+            cx: rmCx,
+            cz: rmCz,
             width: Math.round(actualW * 10) / 10,
-            depth: Math.round(deckD * 10) / 10,
-            areaM2: Math.round(actualW * deckD * 10) / 10,
+            depth: Math.round(roomsD * 10) / 10,
+            areaM2: Math.round(actualW * roomsD * 10) / 10,
+          });
+          mezDoors.push({
+            id: `mez-door-${sp.id}`,
+            kind: sp.type === 'living' ? 'open-arch' : 'interior',
+            fromId: 'corridor',
+            toId: sp.id,
+            axis: 'x',
+            x: rmCx,
+            z: Math.round(roomsMaxZ * 100) / 100,
+            width: sp.type === 'bathroom' ? 0.8 : 0.9,
+            swingDir: -1,
           });
           curX += actualW;
         });
       } else {
-        // 2-column grid (left & right of corridor/stair axis) for narrow houses or 3–4 rooms
-        const leftCount = Math.ceil(n / 2);
-        const leftSpecs = customMezSpecs.slice(0, leftCount);
-        const rightSpecs = customMezSpecs.slice(leftCount);
-        const leftW = rightSpecs.length > 0 ? Math.max(1.4, innerW * 0.54) : innerW;
-        const rightW = Math.max(1.3, innerW - leftW);
+        // Townhouse (width < 6.0m): reserve straight 1.0–1.1m longitudinal corridor along the stair side + stack rooms front-to-back with independent doors!
+        const corrW = Math.min(desiredCorrW, Math.max(1.0, innerW - 2.2));
+        const corrOnRight = config.stairPosition === 'right';
+        const corrMinX = corrOnRight ? innerMaxX - corrW : innerMinX;
+        const roomMinX = corrOnRight ? innerMinX : innerMinX + corrW;
+        const roomW = Math.max(1.8, innerW - corrW);
+        const doorWallX = corrOnRight ? corrMinX : roomMinX;
 
-        const packCol = (specs: typeof customMezSpecs, xStart: number, colW: number) => {
-          const colTotal = specs.reduce((s, r) => s + Math.max(0.55, r.weight || 1), 0) || 1;
-          let curZ = deckMinZ;
-          specs.forEach((sp, idx) => {
-            const share = Math.max(0.55, sp.weight || 1) / colTotal;
-            const rd = idx === specs.length - 1 ? deckMaxZ - curZ : Math.max(1.4, deckD * share);
-            const actualD = Math.max(1.2, Math.min(deckMaxZ - curZ, rd));
-            packedRooms.push({
-              id: sp.id,
-              label: sp.label,
-              type: sp.type,
-              floor: 1.5,
-              cx: Math.round((xStart + colW / 2) * 100) / 100,
-              cz: Math.round((curZ + actualD / 2) * 100) / 100,
-              width: Math.round(colW * 10) / 10,
-              depth: Math.round(actualD * 10) / 10,
-              areaM2: Math.round(colW * actualD * 10) / 10,
-            });
-            curZ += actualD;
-          });
+        mezCorridor = {
+          cx: Math.round((corrMinX + corrW / 2) * 100) / 100,
+          cz: Math.round(((deckMinZ + deckMaxZ) / 2) * 100) / 100,
+          width: Math.round(corrW * 10) / 10,
+          depth: Math.round(deckD * 10) / 10,
         };
-        packCol(leftSpecs, innerMinX, leftW);
-        if (rightSpecs.length > 0) {
-          packCol(rightSpecs, innerMinX + leftW, rightW);
-        }
+
+        // Pack rooms front-to-back (index 0 at front overlooking living room void; rear rooms private behind)
+        let curFrontZ = deckMaxZ;
+        customMezSpecs.forEach((sp, idx) => {
+          const share = Math.max(0.55, sp.weight || 1) / totalWeight;
+          const rd = idx === n - 1 ? curFrontZ - deckMinZ : Math.max(1.8, deckD * share);
+          const actualD = Math.max(1.5, Math.min(curFrontZ - deckMinZ, rd));
+          const rmMinZ = curFrontZ - actualD;
+          const rmCx = Math.round((roomMinX + roomW / 2) * 100) / 100;
+          const rmCz = Math.round((rmMinZ + actualD / 2) * 100) / 100;
+          packedRooms.push({
+            id: sp.id,
+            label: sp.label,
+            type: sp.type,
+            floor: 1.5,
+            cx: rmCx,
+            cz: rmCz,
+            width: Math.round(roomW * 10) / 10,
+            depth: Math.round(actualD * 10) / 10,
+            areaM2: Math.round(roomW * actualD * 10) / 10,
+          });
+          mezDoors.push({
+            id: `mez-door-${sp.id}`,
+            kind: sp.type === 'living' ? 'open-arch' : 'interior',
+            fromId: 'corridor',
+            toId: sp.id,
+            axis: 'z',
+            x: Math.round(doorWallX * 100) / 100,
+            z: rmCz,
+            width: sp.type === 'bathroom' ? 0.8 : 0.9,
+            swingDir: corrOnRight ? -1 : 1,
+          });
+          curFrontZ = rmMinZ;
+        });
       }
+
+      // Live traffic & dimension validation for Mezzanine rooms
+      if (mezCorridor && Math.min(mezCorridor.width, mezCorridor.depth) < 1.0) {
+        mezValidationErrors.push(
+          `Hành lang Tầng lửng đang hẹp (${Math.min(mezCorridor.width, mezCorridor.depth)}m < 1,0m)`
+        );
+      }
+      packedRooms
+        .filter((r) => r.type !== 'skylight' && !/thông tầng/i.test(r.label))
+        .forEach((rm) => {
+          const minDim = rm.type === 'bathroom' ? 1.0 : 1.8;
+          if (Math.min(rm.width, rm.depth) < minDim) {
+            mezValidationErrors.push(
+              `${rm.label} trên Tầng lửng có cạnh nhỏ (${Math.min(rm.width, rm.depth)}m < ${minDim}m)`
+            );
+          }
+          if (n >= 2 && !mezDoors.some((d) => d.toId === rm.id)) {
+            mezValidationErrors.push(`${rm.label} trên Tầng lửng chưa có cửa ra hành lang`);
+          }
+        });
 
       const solidAreaM2 = Math.round(innerW * deckD * 10) / 10;
       out.mezzanine = {
@@ -436,6 +501,13 @@ export function computeAuxiliaryFloorLayouts(config: HouseConfig): {
         floor: 1.5,
         totalAreaM2: solidAreaM2,
         rooms: packedRooms,
+        corridor: mezCorridor,
+        doors: mezDoors,
+        graphValidation: {
+          valid: mezValidationErrors.length === 0,
+          errors: mezValidationErrors,
+          unexplainedAreaRatio: 0,
+        },
       };
     } else {
       out.mezzanine = {

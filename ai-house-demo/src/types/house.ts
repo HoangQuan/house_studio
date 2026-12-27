@@ -404,6 +404,7 @@ export interface ChatMessage {
   content: string;
   timestamp: number;
   appliedChanges?: string[];
+  imageUrl?: string;
 }
 
 export interface ArchitecturalConcept {

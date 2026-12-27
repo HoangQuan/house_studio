@@ -286,7 +286,7 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
 
   if (furnitureActions && furnitureActions.length > 0) {
     const layoutsNow = computeBuildingLayout(merged);
-    const auxMezNow = merged.hasMezzanine ? computeAuxiliaryFloorLayouts(merged).mezzanine : undefined;
+    let auxMezNow = merged.hasMezzanine ? computeAuxiliaryFloorLayouts(merged).mezzanine : undefined;
     const prevInterior = merged.interior || INITIAL_CONFIG.interior;
     let nextPlaced = [...(prevInterior.placedItems || [])];
 
@@ -304,10 +304,20 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
     ]);
 
     for (const fa of furnitureActions) {
+      const rawFl = fa.floor as unknown;
+      const isMezReq =
+        rawFl === 1.5 ||
+        String(rawFl ?? '').trim() === '1.5' ||
+        /lửng|lung|mezz/i.test(String(rawFl ?? '')) ||
+        /lửng|lung|mezz/i.test(fa.roomMatch || '');
+      if (isMezReq && !merged.hasMezzanine) {
+        merged = { ...merged, hasMezzanine: true };
+        auxMezNow = computeAuxiliaryFloorLayouts(merged).mezzanine;
+      }
       const targetFl =
-        fa.floor === 1.5 && merged.hasMezzanine
+        isMezReq && merged.hasMezzanine
           ? 1.5
-          : Math.max(1, Math.min(merged.floors, Math.round(fa.floor || 1)));
+          : Math.max(1, Math.min(merged.floors, Math.round(Number(fa.floor) || 1)));
 
       if (fa.action === 'remove') {
         const beforeLen = nextPlaced.length;
@@ -322,7 +332,9 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
 
       // Find best matching room on the target floor (supports fuzzy Vietnamese names like "phòng ăn" -> "Bếp & Phòng ăn")
       const floorObj = targetFl === 1.5 ? auxMezNow : layoutsNow.find((fl) => fl.floor === targetFl);
-      const roomsOnFloor = (floorObj?.rooms || []).filter((r) => r.type !== 'skylight');
+      const roomsOnFloor = (floorObj?.rooms || []).filter(
+        (r) => r.type !== 'skylight' && !(targetFl === 1.5 && /thông tầng/i.test(r.label))
+      );
       const matchStr = (fa.roomMatch || '').toLowerCase();
       let matchedRoom = roomsOnFloor.find((r) => {
         if (!matchStr) return false;
@@ -594,6 +606,13 @@ export default function App() {
   const [savedDesigns, setSavedDesigns] = useState<SavedDesign[]>(() => listSavedDesigns());
   const [currentDesignId, setCurrentDesignId] = useState<string | null>(null);
   const [showSaveModal, setShowSaveModal] = useState(false);
+  const [lastSavedConfigSig, setLastSavedConfigSig] = useState<string | null>(null);
+  const [saveSuccessInfo, setSaveSuccessInfo] = useState<{
+    name: string;
+    shareUrl: string;
+    designId: string | null;
+  } | null>(null);
+  const [copiedSaveShareLink, setCopiedSaveShareLink] = useState(false);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
   const [showAiDraftReadyDialog, setShowAiDraftReadyDialog] = useState(false);
   const [saveNameInput, setSaveNameInput] = useState('');
@@ -601,6 +620,7 @@ export default function App() {
   const [studioTitleDraft, setStudioTitleDraft] = useState('');
   const [renamingLocalId, setRenamingLocalId] = useState<string | null>(null);
   const [renamingLocalDraft, setRenamingLocalDraft] = useState('');
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [landPhoto, setLandPhoto] = useState<string>(() => createSampleLandPhotoDataUrl('townhouse'));
   const [hasCustomLandPhoto, setHasCustomLandPhoto] = useState<boolean>(false);
@@ -747,6 +767,25 @@ export default function App() {
   // AI API Key & Model configured strictly via .env (end users never enter API keys)
   const apiKey = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() || '';
   const [aiErrorBanner, setAiErrorBanner] = useState<string | null>(null);
+  const renderTextWithContactLink = (text: string) => {
+    const regex = /(liên hệ\s*admin)/gi;
+    if (!regex.test(text)) return text;
+    return text.split(/(liên hệ\s*admin)/gi).map((part, idx) =>
+      /^liên hệ\s*admin$/i.test(part) ? (
+        <a
+          key={idx}
+          href="/gioi-thieu"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-0.5 font-bold underline decoration-amber-600 text-amber-800 hover:text-amber-950 cursor-pointer"
+        >
+          {part}
+        </a>
+      ) : (
+        <React.Fragment key={idx}>{part}</React.Fragment>
+      )
+    );
+  };
   const [isGeneratingComposite, setIsGeneratingComposite] = useState(false);
 
   // Chat states
@@ -870,6 +909,12 @@ export default function App() {
     return `${base} của ${owner}`;
   };
 
+  const currentConfigSig = useMemo(() => JSON.stringify(config), [config]);
+  const hasUnsavedChanges = useMemo(
+    () => step >= 2 && (lastSavedConfigSig === null || currentConfigSig !== lastSavedConfigSig),
+    [step, lastSavedConfigSig, currentConfigSig]
+  );
+
   const openSaveDialog = () => {
     const existing = savedDesigns.find((d) => d.id === currentDesignId);
     const defaultName =
@@ -902,6 +947,7 @@ export default function App() {
     setShowSaveModal(false);
 
     // Also sync to cloud backend so user's "Thiết kế của tôi" updates immediately!
+    let finalServerId: string | null = asNewCopy ? null : serverDesignId;
     try {
       const synced = await syncDesignToBackend({
         designId: asNewCopy ? null : serverDesignId,
@@ -918,11 +964,18 @@ export default function App() {
         createRevision: true,
       });
       if (synced?.id) {
+        finalServerId = synced.id;
         setServerDesignId(synced.id);
       }
     } catch {
       // Local save already succeeded
     }
+    setLastSavedConfigSig(JSON.stringify(config));
+    const shareUrl = finalServerId
+      ? `${window.location.origin}/design/${finalServerId}`
+      : `${window.location.origin}/?share=${encodeURIComponent(id)}`;
+    setCopiedSaveShareLink(false);
+    setSaveSuccessInfo({ name, shareUrl, designId: finalServerId });
     showToast(asNewCopy ? `✓ Đã lưu thành bản mới "${name}"!` : `✓ Đã lưu cập nhật "${name}"!`);
   };
 
@@ -998,7 +1051,9 @@ export default function App() {
   };
 
   const handleLoadDesign = (design: SavedDesign) => {
-    setConfig({ ...INITIAL_CONFIG, ...design.config, studioBackdrop: 'garden' });
+    const loadedCfg: HouseConfig = { ...INITIAL_CONFIG, ...design.config, studioBackdrop: 'garden' };
+    setConfig(loadedCfg);
+    setLastSavedConfigSig(JSON.stringify(loadedCfg));
     setCurrentDesignId(design.id);
     setSaveNameInput(design.name);
     if (design.messages && design.messages.length > 0) {
@@ -1146,16 +1201,18 @@ export default function App() {
       }
       const snapshot = viewerRef.current?.captureSnapshot(true) || null;
       const result = await generateLandComposite(landPhoto, snapshot, config, apiKey, forceLocal3DOverlay);
-      setCompositeImage(result.imageUrl);
-      setCompositeNote(result.note);
       if (result.errorNotice) {
         setAiErrorBanner(result.errorNotice);
       } else if (result.usedRealAI) {
         setAiErrorBanner(null);
       }
-      if (switchToCompositeTab) {
-        setViewMode('composite');
-        setShowBeforeLand(false);
+      if (result.imageUrl) {
+        setCompositeImage(result.imageUrl);
+        setCompositeNote(result.note);
+        if (switchToCompositeTab) {
+          setViewMode('composite');
+          setShowBeforeLand(false);
+        }
       }
     } finally {
       setIsGeneratingComposite(false);
@@ -1265,7 +1322,9 @@ export default function App() {
       setCameraViewMode('cutaway');
       setCutawayFloor(1);
       setStep(2);
-      setShowAiDraftReadyDialog(true);
+      if (!result.errorNotice) {
+        setShowAiDraftReadyDialog(true);
+      }
       trackEvent('generate_3d_ai', {
         land_width: nextConfig.landWidth,
         land_depth: nextConfig.landDepth,
@@ -1313,6 +1372,55 @@ export default function App() {
     setIsChatLoading(true);
 
     try {
+      // Detect architectural render / land-composite image request directly inside AI Chat -> send house structure + 3D snapshot + land photo to Muse AI!
+      const wantsCompositeImage =
+        /(tạo|vẽ|sinh|render|ghép|cho xem|xuất)\s*(?:giúp\s*(?:anh|em|mình|tôi)\s*)?(?:1\s*)?(?:tấm\s*|bức\s*)?(?:ảnh|hình|phối cảnh)|ảnh phối cảnh|phối cảnh thật|ghép.*(?:ảnh đất|mảnh đất|khu đất)/i.test(
+          text
+        );
+      if (wantsCompositeImage) {
+        // Always capture clean EXTERIOR 3D facade (never cutaway or interior view!)
+        const prevCameraMode = cameraViewMode;
+        if (prevCameraMode !== 'exterior') {
+          setCameraViewMode('exterior');
+          await new Promise((r) => setTimeout(r, 180));
+        } else {
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        const snapshot = viewerRef.current?.captureSnapshot(true) || viewerRef.current?.captureSnapshot(false) || null;
+        if (prevCameraMode !== 'exterior') {
+          setCameraViewMode(prevCameraMode);
+        }
+
+        const comp = await generateLandComposite(landPhoto, snapshot, config, apiKey, false, text);
+        if (comp.errorNotice) {
+          setAiErrorBanner(comp.errorNotice);
+        } else if (comp.usedRealAI) {
+          setAiErrorBanner(null);
+        }
+        if (comp.imageUrl) {
+          setCompositeImage(comp.imageUrl);
+          setCompositeNote(comp.note);
+        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            content: comp.errorNotice
+              ? `⚠️ ${comp.errorNotice}`
+              : `✨ Em đã gửi cấu trúc nhà (${config.landWidth}×${config.landDepth}m, ${config.floors} tầng) kèm ảnh khu đất để AI dựng ảnh phối cảnh thực tế. Anh nhấn trực tiếp vào ảnh bên dưới để phóng to nhé!`,
+            imageUrl: comp.imageUrl || undefined,
+            appliedChanges: comp.imageUrl
+              ? comp.usedRealAI
+                ? ['Đã tạo ảnh phối cảnh AI']
+                : ['Bản ghép xem trước 3D']
+              : undefined,
+            timestamp: Date.now(),
+          },
+        ]);
+        return;
+      }
+
       const res = await chatAndPatchHouse(text, config, apiKey);
       if (res.errorNotice) {
         setAiErrorBanner(res.errorNotice);
@@ -1325,6 +1433,13 @@ export default function App() {
         const validated = validateArchitecturalJson(applied.nextConfig);
         setConfig(validated.config);
         verifiedChanges = [...applied.realAppliedNotes, ...validated.repairNotes];
+        const touchedMez =
+          validated.config.hasMezzanine &&
+          ((res.patch.roomActions || []).some((a) => a.floor === 1.5) ||
+            (res.patch.furnitureActions || []).some((a) => a.floor === 1.5));
+        if (touchedMez && cameraViewMode === 'cutaway') {
+          setCutawayFloor(1.5);
+        }
       }
       setMessages((prev) => [
         ...prev,
@@ -1364,6 +1479,7 @@ export default function App() {
   };
 
   const quickPromptsStep2 = [
+    'Tạo ảnh phối cảnh thật trên đất',
     'Thêm phòng đọc sách tầng 3',
     'Tầng 2 văng mặt trước 1.2m',
     'Thêm ô tô & chỗ để xe',
@@ -1627,24 +1743,24 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-stone-50 text-stone-900">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-stone-50 text-stone-900">
       {/* ================= HEADER ================= */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200">
+      <header className="sticky top-0 z-30 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-stone-200">
         {/* Row 1: Brand + Actions */}
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+        <div className="max-w-7xl w-full mx-auto px-2.5 sm:px-6 h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
             <button
               type="button"
               onClick={() => navigate('/')}
               title="Quay về Trang chủ giới thiệu"
-              className="flex items-center gap-2 text-left hover:opacity-85 transition-opacity cursor-pointer shrink-0"
+              className="flex items-center gap-1.5 sm:gap-2 text-left hover:opacity-85 transition-opacity cursor-pointer shrink-0"
             >
               <img
                 src="/logo-192.png"
                 alt="Ngôi Nhà Số"
                 className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover shadow-sm shrink-0"
               />
-              <div className="whitespace-nowrap">
+              <div className="hidden sm:block whitespace-nowrap">
                 <h1 className="font-extrabold text-sm sm:text-base leading-tight tracking-tight">Ngôi Nhà Số</h1>
                 <p className="hidden lg:block text-[11px] text-stone-500 leading-tight">
                   Từ ảnh khu đất đến 3D &amp; màu sơn
@@ -1717,7 +1833,7 @@ export default function App() {
           </div>
 
           {/* Right Action Buttons: Undo / Redo / Admin / Visibility / Share / Save / Library */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 overflow-x-auto py-1">
             <div className="flex items-center bg-stone-100 p-0.5 rounded-lg border border-stone-200 shrink-0">
               <button
                 type="button"
@@ -1808,11 +1924,22 @@ export default function App() {
             <button
               type="button"
               onClick={openSaveDialog}
-              title="Lưu thiết kế hiện tại vào máy"
-              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title={
+                hasUnsavedChanges
+                  ? 'Thiết kế đang có thay đổi chưa lưu — Bấm để lưu ngay!'
+                  : 'Lưu thiết kế hiện tại'
+              }
+              className={`relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                hasUnsavedChanges
+                  ? 'bg-amber-500 hover:bg-amber-600 text-stone-950 font-extrabold border-amber-400 shadow-sm ring-2 ring-amber-300/70'
+                  : 'bg-stone-100 hover:bg-stone-200 text-stone-800 font-medium border-stone-200'
+              }`}
             >
               <Save className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Lưu</span>
+              <span className="hidden sm:inline">{hasUnsavedChanges ? 'Lưu ngay' : 'Lưu'}</span>
+              {hasUnsavedChanges && (
+                <span className="w-2 h-2 rounded-full bg-red-600 animate-pulse shrink-0" />
+              )}
             </button>
 
             <button
@@ -1928,18 +2055,30 @@ export default function App() {
       )}
 
       {/* ================= MAIN CONTENT ================= */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 overflow-x-hidden">
         {aiErrorBanner && (
-          <div className="mb-4 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs shadow-xs">
-            <span className="font-medium">⚠️ {aiErrorBanner}</span>
-            <button
-              type="button"
-              onClick={() => setAiErrorBanner(null)}
-              title="Đóng thông báo"
-              className="p-1 rounded-lg hover:bg-amber-200/60 text-amber-800 cursor-pointer shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs shadow-xs">
+            <span className="font-medium leading-relaxed">⚠️ {renderTextWithContactLink(aiErrorBanner)}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {/hạn mức|liên hệ\s*admin/i.test(aiErrorBanner) && (
+                <a
+                  href="/gioi-thieu"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors whitespace-nowrap"
+                >
+                  Liên hệ ngay ↗
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setAiErrorBanner(null)}
+                title="Đóng thông báo"
+                className="p-1 rounded-lg hover:bg-amber-200/60 text-amber-800 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         )}
         {/* ==================== STEP 1: SPECS (PRIMARY) & OPTIONAL LAND PHOTO/2D (SECONDARY) ==================== */}
@@ -2672,18 +2811,18 @@ export default function App() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
             {/* LEFT VIEWPORT (7 cols, or Fullscreen overlay when expanded — z-[70] sits cleanly above sticky header!) */}
             <div
               className={
                 isPreviewFullscreen
                   ? 'fixed inset-0 z-[70] bg-stone-950/95 backdrop-blur-sm p-3 sm:p-4 flex flex-col gap-2.5'
-                  : 'lg:col-span-7 flex flex-col gap-3'
+                  : 'lg:col-span-7 min-w-0 flex flex-col gap-3'
               }
             >
               {/* Mode Switcher Bar: 3 Crystal-Clear Views */}
               <div className="bg-white rounded-2xl border border-stone-200 p-2 flex flex-wrap items-center justify-between gap-2 shadow-sm">
-                <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 bg-stone-100 p-1 rounded-xl w-full sm:w-auto">
                   <button
                     onClick={() => {
                       if (!compositeImage) {
@@ -2692,32 +2831,35 @@ export default function App() {
                         setViewMode('composite');
                       }
                     }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    className={`flex-1 sm:flex-initial justify-center flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                       viewMode === 'composite'
                         ? 'bg-white text-stone-900 shadow-sm'
                         : 'text-stone-600 hover:text-stone-900'
                     }`}
                   >
-                    <ImageIcon className="w-3.5 h-3.5" />
-                    Phối cảnh trên đất
+                    <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sm:hidden">Ghép đất</span>
+                    <span className="hidden sm:inline">Phối cảnh trên đất</span>
                   </button>
                   <button
                     onClick={() => setViewMode('2d')}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    className={`flex-1 sm:flex-initial justify-center flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                       viewMode === '2d' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600 hover:text-stone-900'
                     }`}
                   >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    Mặt bằng 2D
+                    <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sm:hidden">Bản 2D</span>
+                    <span className="hidden sm:inline">Mặt bằng 2D</span>
                   </button>
                   <button
                     onClick={() => setViewMode('3d')}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    className={`flex-1 sm:flex-initial justify-center flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                       viewMode === '3d' ? 'bg-white text-stone-900 shadow-sm' : 'text-stone-600 hover:text-stone-900'
                     }`}
                   >
-                    <Box className="w-3.5 h-3.5" />
-                    Mô hình 3D
+                    <Box className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sm:hidden">3D</span>
+                    <span className="hidden sm:inline">Mô hình 3D</span>
                   </button>
                 </div>
 
@@ -2803,40 +2945,42 @@ export default function App() {
 
               {/* Interior / Walkthrough Camera Mode Bar (when in 3D view) */}
               {viewMode === '3d' && (
-                <div className="bg-white rounded-2xl border border-stone-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-sm">
-                  <div className="flex items-center gap-1">
+                <div className="bg-white rounded-2xl border border-stone-200 px-2.5 sm:px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+                  <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto">
                     <button
                       onClick={() => setCameraViewMode('exterior')}
-                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      className={`flex-1 sm:flex-initial justify-center flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                         cameraViewMode === 'exterior'
                           ? 'bg-stone-900 text-white shadow-xs'
                           : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
                       }`}
                     >
-                      <Building2 className="w-3.5 h-3.5" />
+                      <Building2 className="w-3.5 h-3.5 shrink-0" />
                       Ngoại thất
                     </button>
                     <button
                       onClick={() => setCameraViewMode('cutaway')}
-                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      className={`flex-1 sm:flex-initial justify-center flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                         cameraViewMode === 'cutaway'
                           ? 'bg-stone-900 text-white shadow-xs'
                           : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
                       }`}
                     >
-                      <Layers className="w-3.5 h-3.5" />
-                      Mặt cắt phòng
+                      <Layers className="w-3.5 h-3.5 shrink-0" />
+                      <span className="sm:hidden">Mặt cắt</span>
+                      <span className="hidden sm:inline">Mặt cắt phòng</span>
                     </button>
                     <button
                       onClick={() => setCameraViewMode('inside')}
-                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      className={`flex-1 sm:flex-initial justify-center flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                         cameraViewMode === 'inside'
                           ? 'bg-amber-500 text-white shadow-xs'
                           : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
                       }`}
                     >
-                      <DoorOpen className="w-3.5 h-3.5" />
-                      Đi vào trong nhà
+                      <DoorOpen className="w-3.5 h-3.5 shrink-0" />
+                      <span className="sm:hidden">Vào nhà</span>
+                      <span className="hidden sm:inline">Đi vào trong nhà</span>
                     </button>
                   </div>
 
@@ -3158,19 +3302,19 @@ export default function App() {
 
                 {/* Bottom 3D Quick Controls */}
                 {viewMode === '3d' && (
-                  <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between pointer-events-none">
-                    <div className="pointer-events-auto flex items-center gap-1.5 bg-white/90 backdrop-blur-sm border border-stone-200 px-2.5 py-1.5 rounded-xl text-xs text-stone-700 shadow-sm">
+                  <div className="absolute bottom-2 left-2 right-2 sm:bottom-3 sm:left-3 sm:right-3 flex items-center justify-between gap-1.5 pointer-events-none">
+                    <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 bg-white/90 backdrop-blur-sm border border-stone-200 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl text-[10px] sm:text-xs text-stone-700 shadow-sm whitespace-nowrap overflow-hidden min-w-0">
                       <span className="font-semibold">
-                        {config.landWidth}m × {config.landDepth}m
+                        {config.landWidth}×{config.landDepth}m
                       </span>
                       <span className="text-stone-300">|</span>
-                      <span>{config.floors} tầng</span>
+                      <span>{config.floors}T</span>
                       <span className="text-stone-300">|</span>
                       <span>
-                        {liveRoomCounts.bedrooms} PN • {liveRoomCounts.bathrooms} WC
+                        {liveRoomCounts.bedrooms}PN•{liveRoomCounts.bathrooms}WC
                       </span>
-                      <span className="text-stone-300">|</span>
-                      <span>
+                      <span className="hidden sm:inline text-stone-300">|</span>
+                      <span className="hidden sm:inline truncate">
                         {config.roofType === 'flat'
                           ? 'Mái bằng'
                           : config.roofType === 'tum-terrace'
@@ -3183,30 +3327,30 @@ export default function App() {
                       </span>
                     </div>
 
-                    <div className="pointer-events-auto flex items-center gap-1.5">
+                    <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 shrink-0">
                       <button
                         onClick={() => setAutoRotate((v) => !v)}
-                        className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border shadow-sm transition-colors cursor-pointer ${
+                        className={`px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl text-[10px] sm:text-xs font-medium border shadow-sm transition-colors cursor-pointer whitespace-nowrap ${
                           autoRotate
                             ? 'bg-stone-900 text-white border-stone-900'
                             : 'bg-white/90 text-stone-700 border-stone-200 hover:bg-white'
                         }`}
                       >
-                        {autoRotate ? 'Đang tự xoay' : 'Tự xoay'}
+                        {autoRotate ? 'Đang xoay' : 'Tự xoay'}
                       </button>
                       <button
                         onClick={() => viewerRef.current?.resetCamera()}
                         title="Đặt lại góc nhìn"
-                        className="p-1.5 rounded-xl bg-white/90 hover:bg-white border border-stone-200 text-stone-700 shadow-sm cursor-pointer"
+                        className="p-1 sm:p-1.5 rounded-xl bg-white/90 hover:bg-white border border-stone-200 text-stone-700 shadow-sm cursor-pointer"
                       >
-                        <RotateCcw className="w-4 h-4" />
+                        <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                       </button>
                       <button
                         onClick={handleDownloadPreview}
                         title="Tải ảnh hiện tại"
-                        className="p-1.5 rounded-xl bg-white/90 hover:bg-white border border-stone-200 text-stone-700 shadow-sm cursor-pointer"
+                        className="p-1 sm:p-1.5 rounded-xl bg-white/90 hover:bg-white border border-stone-200 text-stone-700 shadow-sm cursor-pointer"
                       >
-                        <Download className="w-4 h-4" />
+                        <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                       </button>
                     </div>
                   </div>
@@ -3339,7 +3483,7 @@ export default function App() {
             </div>
 
             {/* RIGHT PANEL (5 cols): AI CHAT in Step 2, PAINT STUDIO in Step 3 */}
-            <div className="lg:col-span-5 flex flex-col gap-3">
+            <div className="lg:col-span-5 min-w-0 flex flex-col gap-3">
               {step === 2 ? (
                 <div className="bg-white rounded-2xl border border-stone-200 shadow-sm flex flex-col h-[520px] sm:h-[580px] overflow-hidden">
                   <div className="px-4 py-3 border-b border-stone-100 flex items-center justify-between">
@@ -3365,7 +3509,36 @@ export default function App() {
                               : 'bg-stone-100 text-stone-800 rounded-bl-sm'
                           }`}
                         >
-                          {m.content}
+                          {m.role === 'assistant' ? renderTextWithContactLink(m.content) : m.content}
+                          {m.role === 'assistant' && /hạn mức|liên hệ\s*admin/i.test(m.content) && (
+                            <div className="mt-2">
+                              <a
+                                href="/gioi-thieu"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold shadow-xs transition-colors"
+                              >
+                                📞 Liên hệ Admin để nâng cấp ↗
+                              </a>
+                            </div>
+                          )}
+                          {m.imageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxImageUrl(m.imageUrl || null)}
+                              title="Nhấn để phóng to ảnh phối cảnh"
+                              className="group relative mt-2 block w-full overflow-hidden rounded-xl border border-stone-200 bg-stone-900 shadow-sm cursor-zoom-in"
+                            >
+                              <img
+                                src={m.imageUrl}
+                                alt="Ảnh phối cảnh AI"
+                                className="w-full max-h-56 object-cover group-hover:scale-[1.02] transition-transform duration-200"
+                              />
+                              <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-stone-950/80 text-white text-[10px] font-bold backdrop-blur-xs">
+                                🔍 Nhấn để phóng to
+                              </span>
+                            </button>
+                          )}
                         </div>
                         {m.appliedChanges && m.appliedChanges.length > 0 && (
                           <div className="flex flex-wrap gap-1 mt-1.5 max-w-[88%]">
@@ -3918,6 +4091,91 @@ export default function App() {
         </div>
       )}
 
+      {/* ================= SAVE SUCCESS & SHARE SUGGESTION DIALOG ================= */}
+      {saveSuccessInfo && (
+        <div className="fixed inset-0 z-50 bg-stone-950/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-stone-200 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-emerald-100 border border-emerald-200 flex items-center justify-center shrink-0">
+                  <Check className="w-6 h-6 text-emerald-700" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-base text-stone-900">Đã lưu thiết kế thành công!</h3>
+                  <p className="text-xs text-stone-500 mt-0.5 line-clamp-1">
+                    {saveSuccessInfo.name} · {config.landWidth}×{config.landDepth}m · {config.floors} tầng
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSaveSuccessInfo(null)}
+                className="p-1.5 rounded-xl hover:bg-stone-100 text-stone-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-amber-50/80 border border-amber-200 p-4 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-950">
+                <Share2 className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                Gợi ý: Chia sẻ cho bạn bè &amp; người thân cùng tham quan 3D
+              </div>
+              <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                Gửi đường dẫn bên dưới để mọi người mở xem trực tiếp ngôi nhà 3D của bạn ở <strong>chế độ tham quan an toàn</strong> (không lo bị xê dịch đồ đạc).
+              </p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={saveSuccessInfo.shareUrl}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white border border-amber-300 text-xs text-stone-700 font-mono focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(saveSuccessInfo.shareUrl);
+                      setCopiedSaveShareLink(true);
+                      showToast('🔗 Đã sao chép link chia sẻ!');
+                    } catch {
+                      showToast('Hãy bôi đen và copy đường dẫn trong ô!');
+                    }
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+                    copiedSaveShareLink
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-stone-900 hover:bg-stone-800 text-white'
+                  }`}
+                >
+                  {copiedSaveShareLink ? '✓ Đã copy' : 'Sao chép link'}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <a
+                href={saveSuccessInfo.shareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-stone-300 hover:bg-stone-50 text-stone-800 text-xs font-semibold transition-colors"
+              >
+                <Globe className="w-3.5 h-3.5 text-amber-600" />
+                Mở xem thử ↗
+              </a>
+              <button
+                type="button"
+                onClick={() => setSaveSuccessInfo(null)}
+                className="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Tiếp tục thiết kế
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ================= SAVED DESIGNS LIBRARY MODAL ================= */}
       {showLibraryModal && (
         <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -4267,6 +4525,47 @@ export default function App() {
             showToast(`👋 Chào mừng ${u.full_name}! Bạn có thể chia sẻ thiết kế ngay bây giờ.`);
           }}
         />
+      )}
+
+      {/* ================= CHAT IMAGE ZOOM LIGHTBOX ================= */}
+      {lightboxImageUrl && (
+        <div
+          onClick={() => setLightboxImageUrl(null)}
+          className="fixed inset-0 z-[70] bg-stone-950/88 backdrop-blur-sm flex items-center justify-center p-4 sm:p-8"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-5xl w-full max-h-[90vh] flex flex-col items-center gap-3"
+          >
+            <div className="w-full flex items-center justify-between gap-2 text-white">
+              <span className="text-xs font-bold text-amber-300">
+                ✨ Ảnh phối cảnh kiến trúc AI — Nhấn ra ngoài hoặc ✕ để đóng
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={lightboxImageUrl}
+                  download={`phoi-canh-${config.landWidth}x${config.landDepth}-${config.floors}tang.png`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-extrabold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Tải ảnh về
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLightboxImageUrl(null)}
+                  className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <img
+              src={lightboxImageUrl}
+              alt="Ảnh phối cảnh AI phóng to"
+              className="max-w-full max-h-[82vh] rounded-2xl shadow-2xl border border-white/15 object-contain bg-stone-900"
+            />
+          </div>
+        </div>
       )}
 
       {/* ================= TOAST NOTIFICATION ================= */}

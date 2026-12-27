@@ -2618,8 +2618,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           addBox(houseGroup, fW + 0.06, 0.06, fD + 0.06, fCx, yBase - 0.05, fCz, warmWoodSoffitMat);
         }
 
-        // Interactive Mezzanine Gallery Floor (Tầng lửng thông tầng — supports custom rooms, partition walls, labels & placing 3D furniture!)
-        if (f === 0 && config.hasMezzanine && cameraViewMode !== 'exterior') {
+        // Interactive Mezzanine Gallery Floor (Tầng lửng thông tầng — hidden when viewing Mặt cắt Tầng 1 so Floor 1 rooms underneath are 100% visible!)
+        const showMezzanineOnFloor0 =
+          f === 0 &&
+          config.hasMezzanine &&
+          cameraViewMode !== 'exterior' &&
+          !(cameraViewMode === 'cutaway' && cutawayFloor === 1);
+        if (showMezzanineOnFloor0) {
           const mezRoomsAll = (mezzanineLayout?.rooms || []).filter(
             (r) => r.type !== 'skylight' && !/thông tầng/i.test(r.label)
           );
@@ -2644,25 +2649,141 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const mezMaxX = fRightX - wallT;
           const mezMinZ = fBackZ + wallT;
           const mezMaxZ = fBackZ + wallT + mezD;
+          const mezCorr = mezzanineLayout?.corridor;
+          const mezDoorsList = mezzanineLayout?.doors || [];
+
+          // Subtle corridor floor strip & label on Mezzanine so the walkway is visually unmistakable
+          if (mezCorr) {
+            const cMinX = Math.max(mezMinX, mezCorr.cx - mezCorr.width / 2);
+            const cMaxX = Math.min(mezMaxX, mezCorr.cx + mezCorr.width / 2);
+            const cMinZ = Math.max(mezMinZ, mezCorr.cz - mezCorr.depth / 2);
+            const cMaxZ = Math.min(mezMaxZ, mezCorr.cz + mezCorr.depth / 2);
+            const cW = Math.max(0.4, cMaxX - cMinX);
+            const cD = Math.max(0.4, cMaxZ - cMinZ);
+            const corrMat = new THREE.MeshStandardMaterial({ color: '#EAE4D7', roughness: 0.72 });
+            addBox(houseGroup, cW, 0.015, cD, (cMinX + cMaxX) / 2, mezY + 0.075, (cMinZ + cMaxZ) / 2, corrMat);
+            if (isMezCutawayActive) {
+              const cLbl = createRoomLabelSprite(
+                'Hành lang tầng lửng',
+                `Rộng ${Math.min(mezCorr.width, mezCorr.depth)}m • Kết nối các phòng`,
+                0.56
+              );
+              cLbl.position.set((cMinX + cMaxX) / 2, mezY + mezWallH + 0.25, (cMinZ + cMaxZ) / 2);
+              houseGroup.add(cLbl);
+            }
+          }
+
+          const mezDoorFrameMat = new THREE.MeshStandardMaterial({ color: '#8B5E3C', roughness: 0.5 });
 
           mezRoomsAll.forEach((mr) => {
-            const mrLeft = mr.cx - mr.width / 2;
-            const mrRight = mr.cx + mr.width / 2;
-            const mrBack = mr.cz - mr.depth / 2;
-            const mrFront = mr.cz + mr.depth / 2;
-            // Draw interior divider walls strictly between adjacent mezzanine rooms (leave front railing open!)
-            if (mrRight < mezMaxX - 0.35) {
-              const wallD = Math.max(0.4, mr.depth - 0.85);
-              addBox(houseGroup, 0.09, mezWallH, wallD, mrRight, mezY + 0.07 + mezWallH / 2, mrBack + wallD / 2, interiorWallMat, undefined, 'interiorWall');
+            // Strictly clamp every mezzanine room boundary inside [mezMinX..mezMaxX] x [mezMinZ..mezMaxZ] so NO wall ever protrudes outside!
+            const mrLeft = Math.max(mezMinX, Math.min(mezMaxX, mr.cx - mr.width / 2));
+            const mrRight = Math.max(mezMinX, Math.min(mezMaxX, mr.cx + mr.width / 2));
+            const mrBack = Math.max(mezMinZ, Math.min(mezMaxZ, mr.cz - mr.depth / 2));
+            const mrFront = Math.max(mezMinZ, Math.min(mezMaxZ, mr.cz + mr.depth / 2));
+            const clampedW = Math.max(0.6, mrRight - mrLeft);
+            const clampedD = Math.max(0.6, mrFront - mrBack);
+            const clampedCx = (mrLeft + mrRight) / 2;
+            const clampedCz = (mrBack + mrFront) / 2;
+            const mFloorY = mezY + 0.07;
+
+            // Helper: draw a partition wall segment along Z (at x = wx, from z0 to z1) with a real doorway opening if a Mezzanine door lies on it
+            const drawMezWallZ = (wx: number, z0: number, z1: number) => {
+              const span = z1 - z0;
+              if (span < 0.2) return;
+              const door = mezDoorsList.find(
+                (d) => d.axis === 'z' && d.toId === mr.id && Math.abs(d.x - wx) < 0.35
+              );
+              if (door && span > door.width + 0.2) {
+                const dHalf = Math.min(door.width / 2, span * 0.35);
+                const dCenter = Math.max(z0 + dHalf + 0.08, Math.min(z1 - dHalf - 0.08, door.z));
+                const seg1 = dCenter - dHalf - z0;
+                const seg2 = z1 - (dCenter + dHalf);
+                if (seg1 > 0.08) {
+                  addBox(houseGroup, 0.09, mezWallH, seg1, wx, mFloorY + mezWallH / 2, z0 + seg1 / 2, interiorWallMat, undefined, 'interiorWall');
+                }
+                if (seg2 > 0.08) {
+                  addBox(houseGroup, 0.09, mezWallH, seg2, wx, mFloorY + mezWallH / 2, z1 - seg2 / 2, interiorWallMat, undefined, 'interiorWall');
+                }
+                // Door jambs + open leaf indicator
+                addBox(houseGroup, 0.12, Math.min(mezWallH, 2.05), 0.06, wx, mFloorY + Math.min(mezWallH, 2.05) / 2, dCenter - dHalf, mezDoorFrameMat);
+                addBox(houseGroup, 0.12, Math.min(mezWallH, 2.05), 0.06, wx, mFloorY + Math.min(mezWallH, 2.05) / 2, dCenter + dHalf, mezDoorFrameMat);
+              } else {
+                addBox(houseGroup, 0.09, mezWallH, span, wx, mFloorY + mezWallH / 2, (z0 + z1) / 2, interiorWallMat, undefined, 'interiorWall');
+              }
+            };
+
+            // Helper: draw a partition wall segment along X (at z = wz, from x0 to x1) with a real doorway opening if a Mezzanine door lies on it
+            const drawMezWallX = (wz: number, x0: number, x1: number) => {
+              const span = x1 - x0;
+              if (span < 0.2) return;
+              const door = mezDoorsList.find(
+                (d) => d.axis === 'x' && d.toId === mr.id && Math.abs(d.z - wz) < 0.35
+              );
+              if (door && span > door.width + 0.2) {
+                const dHalf = Math.min(door.width / 2, span * 0.35);
+                const dCenter = Math.max(x0 + dHalf + 0.08, Math.min(x1 - dHalf - 0.08, door.x));
+                const seg1 = dCenter - dHalf - x0;
+                const seg2 = x1 - (dCenter + dHalf);
+                if (seg1 > 0.08) {
+                  addBox(houseGroup, seg1, mezWallH, 0.09, x0 + seg1 / 2, mFloorY + mezWallH / 2, wz, interiorWallMat, undefined, 'interiorWall');
+                }
+                if (seg2 > 0.08) {
+                  addBox(houseGroup, seg2, mezWallH, 0.09, x1 - seg2 / 2, mFloorY + mezWallH / 2, wz, interiorWallMat, undefined, 'interiorWall');
+                }
+                addBox(houseGroup, 0.06, Math.min(mezWallH, 2.05), 0.12, dCenter - dHalf, mFloorY + Math.min(mezWallH, 2.05) / 2, wz, mezDoorFrameMat);
+                addBox(houseGroup, 0.06, Math.min(mezWallH, 2.05), 0.12, dCenter + dHalf, mFloorY + Math.min(mezWallH, 2.05) / 2, wz, mezDoorFrameMat);
+              } else {
+                addBox(houseGroup, span, mezWallH, 0.09, (x0 + x1) / 2, mFloorY + mezWallH / 2, wz, interiorWallMat, undefined, 'interiorWall');
+              }
+            };
+
+            // Draw interior partition walls on internal edges (never on outer walls, never past deck bounds!)
+            if (mrLeft > mezMinX + 0.25) {
+              drawMezWallZ(mrLeft, mrBack, mrFront);
             }
-            if (mrFront < mezMaxZ - 0.35 && mrBack > mezMinZ + 0.35) {
-              const wallW = Math.max(0.4, mr.width - 0.85);
-              addBox(houseGroup, wallW, mezWallH, 0.09, mrLeft + wallW / 2, mezY + 0.07 + mezWallH / 2, mrFront, interiorWallMat, undefined, 'interiorWall');
+            if (mrRight < mezMaxX - 0.25) {
+              drawMezWallZ(mrRight, mrBack, mrFront);
             }
+            if (mrFront < mezMaxZ - 0.25) {
+              drawMezWallX(mrFront, mrLeft, mrRight);
+            }
+
+            // Render iconic 3D room furniture on Mezzanine inside clamped room bounds!
+            if (mr.type === 'bedroom' || mr.type === 'kids') {
+              const bW = Math.min(1.6, Math.max(1.0, clampedW * 0.52));
+              const bD = Math.min(1.95, Math.max(1.3, clampedD * 0.52));
+              const bZ = mrBack + bD / 2 + 0.2;
+              addBox(houseGroup, bW, 0.24, bD, clampedCx, mFloorY + 0.12, bZ, woodMat);
+              addBox(houseGroup, bW - 0.08, 0.18, bD - 0.08, clampedCx, mFloorY + 0.33, bZ, new THREE.MeshStandardMaterial({ color: '#F3EFE6', roughness: 0.85 }));
+              addBox(houseGroup, bW, 0.72, 0.08, clampedCx, mFloorY + 0.42, bZ - bD / 2 - 0.03, woodMat);
+              addBox(houseGroup, bW * 0.36, 0.1, 0.32, clampedCx - bW * 0.22, mFloorY + 0.46, bZ - bD / 2 + 0.24, new THREE.MeshStandardMaterial({ color: '#E2D6C3', roughness: 0.9 }));
+              addBox(houseGroup, bW * 0.36, 0.1, 0.32, clampedCx + bW * 0.22, mFloorY + 0.46, bZ - bD / 2 + 0.24, new THREE.MeshStandardMaterial({ color: '#E2D6C3', roughness: 0.9 }));
+            } else if (mr.type === 'study') {
+              const dW = Math.min(1.4, Math.max(0.85, clampedW * 0.48));
+              addBox(houseGroup, dW, 0.06, 0.62, clampedCx, mFloorY + 0.72, mrBack + 0.45, woodMat);
+              addBox(houseGroup, 0.06, 0.72, 0.58, clampedCx - dW / 2 + 0.05, mFloorY + 0.36, mrBack + 0.45, woodMat);
+              addBox(houseGroup, 0.06, 0.72, 0.58, clampedCx + dW / 2 - 0.05, mFloorY + 0.36, mrBack + 0.45, woodMat);
+            } else if (mr.type === 'altar') {
+              const aW = Math.min(1.4, Math.max(0.85, clampedW * 0.46));
+              const darkAltarWood = new THREE.MeshStandardMaterial({ color: '#5A341C', roughness: 0.55 });
+              addBox(houseGroup, aW, 1.05, 0.58, clampedCx, mFloorY + 0.525, mrBack + 0.38, darkAltarWood);
+            } else if (mr.type === 'bathroom') {
+              const ceramicMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.22 });
+              addBox(houseGroup, 0.42, 0.42, 0.56, mrLeft + 0.38, mFloorY + 0.21, mrBack + 0.42, ceramicMat);
+              addBox(houseGroup, 0.65, 0.78, 0.44, mrRight - 0.45, mFloorY + 0.39, mrBack + 0.35, ceramicMat);
+            } else if (mr.type === 'living' || mr.type === 'tea-room' || mr.type === 'entertainment') {
+              const sW = Math.min(1.8, Math.max(1.05, clampedW * 0.52));
+              const sofaMat = new THREE.MeshStandardMaterial({ color: '#78858F', roughness: 0.85 });
+              addBox(houseGroup, sW, 0.38, 0.75, clampedCx, mFloorY + 0.19, mrBack + 0.55, sofaMat);
+              addBox(houseGroup, sW, 0.42, 0.16, clampedCx, mFloorY + 0.52, mrBack + 0.24, sofaMat);
+              addBox(houseGroup, sW * 0.62, 0.34, 0.5, clampedCx, mFloorY + 0.17, Math.min(mrFront - 0.4, mrBack + 1.45), woodMat);
+            }
+
             if (isMezCutawayActive) {
               const dimStr = `${mr.width}m × ${mr.depth}m • ${mr.areaM2} m²`;
               const mLbl = createRoomLabelSprite(mr.label, dimStr, 0.72);
-              mLbl.position.set(mr.cx, mezY + mezWallH + 0.45, mr.cz);
+              mLbl.position.set(clampedCx, mezY + mezWallH + 0.45, clampedCz);
               mLbl.userData.enterRoomId = mr.id;
               houseGroup.add(mLbl);
             }
@@ -2672,7 +2793,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 new THREE.MeshBasicMaterial({ color: '#F59E0B', side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
               );
               mRing.rotation.x = -Math.PI / 2;
-              mRing.position.set(mr.cx, mezY + 0.09, mr.cz);
+              mRing.position.set(clampedCx, mezY + 0.09, clampedCz);
               mRing.userData.enterRoomId = mr.id;
               mRing.userData.walkableFloor = true;
               houseGroup.add(mRing);
@@ -3507,9 +3628,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           };
 
           const frameT = 0.048;
-          const depth = wallT + 0.06;
+          const depth = wallT + 0.075;
           const outerFaceZ = wallT / 2 + 0.025;
-          const innerFaceZ = -wallT / 2 - 0.02;
+          const innerFaceZ = -(wallT / 2 + 0.028);
 
           const wCustom = interiorCfg.windowCustoms?.[windowId];
           const winFrameMatLocal = wCustom?.frameColor
@@ -3595,17 +3716,23 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 }
 
                 const localX = -side * (sashW / 2);
-                addWinBox(pivot, sashW, wHeight - 0.08, 0.025, localX, 0, 0, windowGlassMat);
-                addWinBox(pivot, 0.04, wHeight - 0.06, 0.045, localX - side * (sashW / 2 - 0.02), 0, 0, windowFrameMat);
-                addWinBox(pivot, sashW, 0.04, 0.045, localX, wHeight / 2 - 0.05, 0, windowFrameMat);
-                addWinBox(pivot, sashW, 0.04, 0.045, localX, -wHeight / 2 + 0.05, 0, windowFrameMat);
+                addWinBox(pivot, sashW, wHeight - 0.08, 0.025, localX, 0, 0, winGlassMatLocal);
+                addWinBox(pivot, 0.04, wHeight - 0.06, 0.045, localX - side * (sashW / 2 - 0.02), 0, 0, winFrameMatLocal);
+                addWinBox(pivot, sashW, 0.04, 0.045, localX, wHeight / 2 - 0.05, 0, winFrameMatLocal);
+                addWinBox(pivot, sashW, 0.04, 0.045, localX, -wHeight / 2 + 0.05, 0, winFrameMatLocal);
                 winGroup.add(pivot);
               });
             }
           };
 
-          // Render ONLY ONE set of 2 sashes (never 4!): inward-visible when standing Inside, outward-swinging in Exterior/Cutaway!
+          // Render sashes cleanly on the visible face(s):
+          // - 'inside': interior face only (2 sashes)
+          // - 'exterior': exterior face only (2 sashes)
+          // - 'cutaway': BOTH faces (camera orbits above seeing both inner room walls and outer facade!)
           if (cameraViewMode === 'inside') {
+            buildSashesOnFace(innerFaceZ, -1);
+          } else if (cameraViewMode === 'cutaway') {
+            buildSashesOnFace(outerFaceZ, 1);
             buildSashesOnFace(innerFaceZ, -1);
           } else {
             buildSashesOnFace(outerFaceZ, 1);
@@ -6292,12 +6419,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           });
         }
 
-        // ================= USER-PLACED CATALOG ITEMS (Only render inside/cutaway; f === 0 also renders Tầng lửng floor = 1.5 items on the mezzanine deck!) =================
+        // ================= USER-PLACED CATALOG ITEMS (Only render inside/cutaway; f === 0 also renders Tầng lửng floor = 1.5 items EXCEPT when viewing Mặt cắt Tầng 1!) =================
+        const includeMezItems =
+          f === 0 &&
+          config.hasMezzanine &&
+          !(cameraViewMode === 'cutaway' && cutawayFloor === 1);
         const floorCatalogItems =
           cameraViewMode === 'exterior'
             ? []
             : (interiorCfg.placedItems || []).filter(
-                (it) => it.floor === f + 1 || (f === 0 && config.hasMezzanine && it.floor === 1.5)
+                (it) => it.floor === f + 1 || (includeMezItems && it.floor === 1.5)
               );
         floorCatalogItems.forEach((item) => {
           const isMezItem = item.floor === 1.5;
@@ -8323,7 +8454,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         rotY = snapped.rotY;
       } else if (flBounds) {
         posX = Math.max(flBounds.minX + 0.65, Math.min(flBounds.maxX - 0.65, posX));
-        posZ = Math.max(flBounds.minZ + 0.65, Math.min(flBounds.maxZ - 0.65, posZ));
+        const maxZClamp = isMezTarget
+          ? Math.max(flBounds.minZ + 0.85, flBounds.minZ + 0.18 + flBounds.depth * 0.5)
+          : flBounds.maxZ - 0.65;
+        posZ = Math.max(flBounds.minZ + 0.55, Math.min(maxZClamp, posZ));
       }
 
       const hasCustomGlb = Boolean(
@@ -11540,12 +11674,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         )}
 
         {cameraViewMode === 'cutaway' && (
-          <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 max-w-[62%]">
-            <div className="pointer-events-none bg-stone-900/85 backdrop-blur-sm text-white px-3 py-1.5 rounded-xl text-[11px] font-medium shadow-sm">
+          <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-20 flex flex-wrap items-center gap-1 sm:gap-2 max-w-[calc(100%-112px)] sm:max-w-[62%]">
+            <div className="pointer-events-none bg-stone-900/85 backdrop-blur-sm text-white px-2 py-1 sm:px-3 sm:py-1.5 rounded-xl text-[10px] sm:text-[11px] font-medium shadow-sm max-w-full">
               <div className="truncate">
-                Mặt cắt {cutawayFloor === 1.5 ? 'Tầng lửng' : `Tầng ${cutawayFloor}`} • {config.landWidth}×{config.landDepth}m ({config.floors} tầng)
+                {cutawayFloor === 1.5 ? 'Tầng lửng' : `Tầng ${cutawayFloor}`} • {config.landWidth}×{config.landDepth}m ({config.floors}T)
               </div>
-              <div className="text-[10px] text-amber-300 truncate">
+              <div className="hidden sm:block text-[10px] text-amber-300 truncate">
                 {readOnly
                   ? 'Chế độ tham quan 3D • Nhấp vào phòng hoặc đồ vật để xem thông số'
                   : 'Kéo thanh vàng trên tường để đổi diện tích phòng'}
@@ -11555,25 +11689,27 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               type="button"
               onClick={() => setShowCutawayFrontWall((v) => !v)}
               title="Bật/tắt tường & cửa mặt trước để dễ treo TV/tranh hoặc nhìn thoáng từ phía trước"
-              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shadow-sm transition-all cursor-pointer ${
+              className={`px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold border shadow-sm transition-all cursor-pointer whitespace-nowrap ${
                 showCutawayFrontWall
                   ? 'bg-stone-900/90 hover:bg-stone-800 text-amber-300 border-amber-400/40'
                   : 'bg-white/95 hover:bg-stone-100 text-stone-800 border-stone-300'
               }`}
             >
-              {showCutawayFrontWall ? '👁️ Tường trước: Hiện' : '👁️ Tường trước: Ẩn thấp'}
+              <span className="sm:hidden">{showCutawayFrontWall ? '👁️ Tường' : '👁️ Ẩn tường'}</span>
+              <span className="hidden sm:inline">{showCutawayFrontWall ? '👁️ Tường trước: Hiện' : '👁️ Tường trước: Ẩn thấp'}</span>
             </button>
             <button
               type="button"
               onClick={() => setShowRoomLabels((v) => !v)}
               title="Bật/tắt toàn bộ nhãn tên & kích thước phòng trong chế độ Mặt cắt để quan sát nội thất thoáng hơn"
-              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shadow-sm transition-all cursor-pointer ${
+              className={`px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold border shadow-sm transition-all cursor-pointer whitespace-nowrap ${
                 showRoomLabels
                   ? 'bg-stone-900/90 hover:bg-stone-800 text-amber-300 border-amber-400/40'
                   : 'bg-white/95 hover:bg-stone-100 text-stone-800 border-stone-300'
               }`}
             >
-              {showRoomLabels ? '🏷️ Nhãn phòng: Hiện' : '🏷️ Nhãn phòng: Ẩn'}
+              <span className="sm:hidden">{showRoomLabels ? '🏷️ Nhãn' : '🏷️ Ẩn nhãn'}</span>
+              <span className="hidden sm:inline">{showRoomLabels ? '🏷️ Nhãn phòng: Hiện' : '🏷️ Nhãn phòng: Ẩn'}</span>
             </button>
           </div>
         )}
@@ -11583,14 +11719,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           <>
             <button
               onClick={() => setShowCatalogDrawer((v) => !v)}
-              className={`absolute z-20 top-3 right-3 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold shadow-lg border transition-all cursor-pointer ${
+              className={`absolute z-20 top-2 right-2 sm:top-3 sm:right-3 flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold shadow-lg border transition-all cursor-pointer whitespace-nowrap ${
                 showCatalogDrawer
                   ? 'bg-amber-500 text-white border-amber-300'
                   : 'bg-stone-900/90 hover:bg-amber-500 text-amber-300 hover:text-white border-amber-400/40'
               }`}
             >
-              <PackagePlus className="w-3.5 h-3.5" />
-              Thư viện đồ & Vật liệu
+              <PackagePlus className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Thư viện</span>
+              <span className="hidden sm:inline">Thư viện đồ &amp; Vật liệu</span>
               {(config.interior?.placedItems?.length ?? 0) > 0 && (
                 <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-white/20 text-[10px]">
                   {config.interior?.placedItems?.length}
@@ -11600,7 +11737,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
             {showCatalogDrawer && (
               <div
-                className="absolute z-40 top-13 right-3 w-72 max-h-[68%] flex flex-col bg-stone-900/95 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-2xl overflow-hidden"
+                className="absolute z-40 top-12 sm:top-13 right-2 sm:right-3 w-[calc(100%-1rem)] max-w-72 max-h-[68%] flex flex-col bg-stone-900/95 backdrop-blur-md text-white rounded-2xl border border-white/15 shadow-2xl overflow-hidden"
               >
                 <div className="flex items-center justify-between px-3 py-2.5 border-b border-white/10">
                   <div className="flex items-center gap-1 bg-white/10 p-0.5 rounded-lg flex-1 mr-2">

@@ -113,9 +113,9 @@ export interface CompositeResult {
 
 const ENV_API_KEY = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() || '';
 const PLANNER_MODEL =
-  (import.meta.env.VITE_GEMINI_PLANNER_MODEL as string | undefined)?.trim() || 'gemini-2.5-pro';
+  (import.meta.env.VITE_GEMINI_PLANNER_MODEL as string | undefined)?.trim() || 'gemini-2.5-flash-lite';
 const CHAT_MODEL =
-  (import.meta.env.VITE_GEMINI_CHAT_MODEL as string | undefined)?.trim() || 'gemini-2.5-flash';
+  (import.meta.env.VITE_GEMINI_CHAT_MODEL as string | undefined)?.trim() || 'gemini-2.5-flash-lite';
 const IMAGE_MODEL =
   (import.meta.env.VITE_GEMINI_IMAGE_MODEL as string | undefined)?.trim() || 'gemini-2.5-flash-image';
 
@@ -359,8 +359,15 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     }
   }
   if (text.includes('tầng lửng') || text.includes('gác lửng') || text.includes('tang lung') || text.includes('thông tầng')) {
-    patch.hasMezzanine = !text.includes('bỏ ') && !text.includes('xóa ') && !text.includes('không ');
-    changes.push(patch.hasMezzanine ? 'Thêm tầng lửng thông tầng' : 'Xóa tầng lửng');
+    const removesMezzItself = /(?:xóa|xoá|bỏ|tắt|gỡ|không)\s+(?:hẳn\s*)?(?:tầng lửng|gác lửng|tang lung|thông tầng)/.test(text);
+    const mentionsRoomOrItem = /phòng|wc|toilet|nhà vệ sinh|tivi|tv|giường|sofa|bàn|ghế|tủ|máy|cây|đèn|rèm|kệ/.test(text);
+    if (removesMezzItself) {
+      patch.hasMezzanine = false;
+      changes.push('Xóa tầng lửng');
+    } else if (!mentionsRoomOrItem || !current.hasMezzanine) {
+      patch.hasMezzanine = true;
+      changes.push('Thêm tầng lửng thông tầng');
+    }
   }
   if (text.includes('thang máy') || text.includes('thang may') || text.includes('elevator')) {
     patch.hasElevator = !text.includes('bỏ ') && !text.includes('không ');
@@ -574,10 +581,15 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     };
   }
 
-  // Explicit per-floor Room Actions (e.g. "thêm phòng đọc sách tầng 3", "thêm phòng gym tầng 2", "xóa phòng ngủ 2", "làm phòng khách rộng hơn")
+  // Explicit per-floor Room Actions (e.g. "thêm phòng đọc sách tầng 3", "thêm phòng ngủ trên tầng lửng", "xóa phòng ngủ 2", "làm phòng khách rộng hơn")
   const roomActions: RoomAction[] = [];
+  const wantsMezzanineTarget = /tầng\s*lửng|gác\s*lửng|tang\s*lung|trên\s*lửng|ở\s*lửng/.test(text);
   const floorRefMatch = text.match(/tầng\s*(\d)/);
-  const targetFloorNum = floorRefMatch ? Math.max(1, Math.min(5, parseInt(floorRefMatch[1], 10))) : undefined;
+  const targetFloorNum = wantsMezzanineTarget
+    ? 1.5
+    : floorRefMatch
+    ? Math.max(1, Math.min(5, parseInt(floorRefMatch[1], 10)))
+    : undefined;
 
   if (text.includes('thêm') || text.includes('có phòng thờ') || text.includes('phòng thờ')) {
     const roomKindMap: Array<[string[], RoomType, string]> = [
@@ -607,8 +619,9 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
           continue;
         }
         const fl = targetFloorNum ?? Math.min(5, patch.floors ?? current.floors);
+        if (fl === 1.5) patch.hasMezzanine = true;
         roomActions.push({ action: 'add', floor: fl, type: rType, label: rLabel });
-        changes.push(`Thêm ${rLabel} vào Tầng ${fl}`);
+        changes.push(`Thêm ${rLabel} vào ${fl === 1.5 ? 'Tầng lửng' : `Tầng ${fl}`}`);
         break;
       }
     }
@@ -903,7 +916,7 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
         concept: buildFallbackConcept(),
         errorNotice:
           backendRes.error_notice ||
-          'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
+          'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Bạn vẫn có thể thực hiện yêu cầu thủ công trực tiếp trên bản thiết kế, liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
       };
     }
     return {
@@ -1111,12 +1124,15 @@ QUAN TRỌNG:
     ]},
     { "action": "swap", "floor": 1, "labelA": "Phòng ăn", "labelB": "Phòng thờ" },
     { "action": "add", "floor": 3, "type": "study", "label": "Phòng đọc sách", "weight": 1.0 },
+    { "action": "add", "floor": 1.5, "type": "bedroom", "label": "Phòng ngủ tầng lửng", "weight": 1.0 },
     { "action": "remove", "floor": 2, "labelMatch": "Phòng ngủ 2" }
   ]
-- Nếu người dùng muốn THÊM / ĐẶT / TREO / BỎ / XÓA ĐỒ NỘI THẤT vào một phòng hoặc tầng cụ thể (VD: "thêm tivi vào tầng 1 ở phòng ăn, tivi treo tường", "đặt máy giặt và giàn phơi trên sân thượng tầng 3", "thêm bàn làm việc ở phòng ngủ 1 tầng 2", "xóa bồn tắm tầng 1") -> PHẢI dùng mảng "furnitureActions" trong patch và chọn đúng mã "kind" từ DANH SÁCH ĐỒ NỘI THẤT TỪ CƠ SỞ DỮ LIỆU ADMIN đính kèm bên dưới!
+  LƯU Ý TẦNG LỬNG: Khi người dùng yêu cầu thêm/xóa/sửa phòng hoặc đặt đồ lên "tầng lửng / gác lửng", BẮT BUỘC dùng "floor": 1.5 (và đặt hasMezzanine: true nếu chưa có tầng lửng)!
+- Nếu người dùng muốn THÊM / ĐẶT / TREO / BỎ / XÓA ĐỒ NỘI THẤT vào một phòng hoặc tầng cụ thể (VD: "thêm tivi vào tầng 1 ở phòng ăn, tivi treo tường", "đặt máy giặt và giàn phơi trên sân thượng tầng 3", "thêm giường và bàn làm việc lên tầng lửng", "xóa bồn tắm tầng 1") -> PHẢI dùng mảng "furnitureActions" trong patch và chọn đúng mã "kind" từ DANH SÁCH ĐỒ NỘI THẤT TỪ CƠ SỞ DỮ LIỆU ADMIN đính kèm bên dưới!
   Ví dụ furnitureActions:
   [
     { "action": "add", "kind": "tv-wall", "floor": 1, "roomMatch": "phòng ăn", "wallSide": "left", "label": "Tivi treo tường" },
+    { "action": "add", "kind": "bed-king", "floor": 1.5, "roomMatch": "phòng ngủ", "label": "Giường ngủ" },
     { "action": "add", "kind": "washing-machine", "floor": 3, "roomMatch": "sân thượng", "label": "Máy giặt" }
   ]
 - Nếu người dùng nhắc chưa thấy Tivi hoặc Bếp nấu -> dùng "set_floor_rooms" đảm bảo Tầng 1 có phòng type "living" (có Tivi) và "kitchen" (có Bếp nấu), đồng thời đặt interior: { tvOn: true, hiddenObjects: [] } để đảm bảo không bị ẩn!
@@ -1212,9 +1228,9 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
     const isAdd = /\b(thêm|đặt|gắn|treo|bố trí|cho thêm|lắp|bỏ thêm|kê)\b/.test(lower);
     if (!isAdd && !isRemove) return [];
 
-    // Parse target floor (supports "tầng lửng" -> 1.5, "sân thượng/tum" -> top floor, "tầng N" -> N)
+    // Parse target floor (supports "tầng lửng / gác lửng / trên lửng" -> 1.5, "sân thượng/tum" -> top floor, "tầng N" -> N)
     let floorNum: number | undefined;
-    if (/tầng lửng|gác lửng/.test(lower)) {
+    if (/tầng lửng|gác lửng|trên lửng|ở lửng|tang lung/.test(lower)) {
       floorNum = 1.5;
     } else if (/sân thượng|tầng thượng|tầng tum/.test(lower)) {
       floorNum = cfg.floors;
@@ -1302,9 +1318,46 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
     });
   };
 
+  const extractExplicitStructurePatch = (msg: string): Partial<HouseConfigPatch> => {
+    const low = msg.toLowerCase();
+    const out: Partial<HouseConfigPatch> = {};
+    const isRemove = /\b(xóa|xoá|bỏ|tắt|gỡ|không cần|bỏ đi)\b/.test(low);
+    const isAdd = /\b(thêm|bật|có|làm|tạo|đặt|đổi sang|chuyển sang)\b/.test(low);
+
+    if (/tầng lửng|gác lửng|tang lung/.test(low)) {
+      const removesMezzItself = /(?:xóa|xoá|bỏ|tắt|gỡ|không cần)\s+(?:hẳn\s*)?(?:tầng lửng|gác lửng|tang lung)/.test(low);
+      const mentionsRoomOrItem = /phòng|wc|toilet|nhà vệ sinh|tivi|tv|giường|sofa|bàn|ghế|tủ|máy|cây|đèn|rèm|kệ/.test(low);
+      if (removesMezzItself) {
+        out.hasMezzanine = false;
+      } else if (!mentionsRoomOrItem || !currentConfig.hasMezzanine) {
+        out.hasMezzanine = true;
+      }
+    }
+    if (/bán hầm|tầng hầm/.test(low)) {
+      out.hasBasement = isRemove && !isAdd ? false : true;
+    }
+    if (/thang máy/.test(low)) {
+      out.hasElevator = isRemove && !isAdd ? false : true;
+    }
+    if (/tầng tum|kiểu tum|nhà tum/.test(low) && !isRemove) {
+      out.roofType = 'tum-terrace';
+    }
+    return out;
+  };
+
+  // Deterministic room action extractor for explicit Mezzanine ("tầng lửng / gác lửng") room add/remove requests
+  const extractExplicitMezzanineRoomActions = (msg: string): RoomAction[] => {
+    const low = msg.toLowerCase();
+    if (!/tầng\s*lửng|gác\s*lửng|tang\s*lung|trên\s*lửng|ở\s*lửng/.test(low)) return [];
+    const localMez = parseLocalVietnameseEdit(msg, currentConfig);
+    return (localMez.patch.roomActions || []).filter((a) => a.floor === 1.5);
+  };
+
   // 1. Ưu tiên gọi Backend Python (Muse AI + Gemini server-side + lưu ai_call_logs vào PostgreSQL)
   const { promptBlock: dynamicCatalogBlock, furnitures: dbFurnitures } = await loadDynamicCatalogForAI();
+  const deterministicStructure = extractExplicitStructurePatch(userMessage);
   const deterministicFurniture = extractExplicitFurnitureActions(userMessage, currentConfig, dbFurnitures);
+  const deterministicMezRooms = extractExplicitMezzanineRoomActions(userMessage);
   const fullPrompt = `${systemPrompt}${dynamicCatalogBlock ? `\n${dynamicCatalogBlock}` : ''}\n\nYêu cầu của chủ nhà: "${userMessage}"`;
   const backendRes = await callBackendAIChat({
     prompt: fullPrompt,
@@ -1319,12 +1372,19 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
         patch?: HouseConfigPatch;
         appliedChanges?: string[];
       };
-      const mergedPatch: HouseConfigPatch = { ...(parsed.patch || {}) };
+      const mergedPatch: HouseConfigPatch = { ...deterministicStructure, ...(parsed.patch || {}) };
       if (Object.keys(deterministicInterior).length > 0) {
         mergedPatch.interior = { ...deterministicInterior, ...(mergedPatch.interior || {}) };
       }
+      if ((!mergedPatch.roomActions || mergedPatch.roomActions.length === 0) && deterministicMezRooms.length > 0) {
+        mergedPatch.roomActions = deterministicMezRooms;
+        mergedPatch.hasMezzanine = true;
+      }
       if ((!mergedPatch.furnitureActions || mergedPatch.furnitureActions.length === 0) && deterministicFurniture.length > 0) {
         mergedPatch.furnitureActions = deterministicFurniture;
+        if (deterministicFurniture.some((fa) => fa.floor === 1.5)) {
+          mergedPatch.hasMezzanine = true;
+        }
       }
       return {
         reply: parsed.reply || 'Mình đã cập nhật thiết kế theo yêu cầu của bạn.',
@@ -1336,7 +1396,7 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
     if (backendRes?.quota_exceeded) {
       const notice =
         backendRes.error_notice ||
-        'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.';
+        'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Bạn vẫn có thể thực hiện yêu cầu thủ công trực tiếp trên bản thiết kế, liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.';
       return {
         reply: `⛔ ${notice}`,
         patch: {},
@@ -1500,7 +1560,8 @@ export async function generateLandComposite(
   houseSnapshotUrl: string | null,
   config: HouseConfig,
   apiKey = ENV_API_KEY,
-  forceLocal3DOverlay = false
+  forceLocal3DOverlay = false,
+  customPromptNote?: string
 ): Promise<CompositeResult> {
   const effectiveKey = apiKey.trim() || ENV_API_KEY;
   const resolvedLandPhoto = (await ensureImageDataUrl(landPhotoUrl)) || landPhotoUrl;
@@ -1568,7 +1629,7 @@ Exact House Specifications (synchronized with the 3D model):
       ]
         .filter(Boolean)
         .join(', ')}
-- Lighting: ${config.lighting === 'night' ? 'evening twilight matching the photo with warm house facade lights turned on' : config.lighting === 'sunset' ? 'warm late afternoon golden sunlight' : 'natural daylight matching IMAGE 1'}
+- Lighting: ${config.lighting === 'night' ? 'evening twilight matching the photo with warm house facade lights turned on' : config.lighting === 'sunset' ? 'warm late afternoon golden sunlight' : 'natural daylight matching IMAGE 1'}${customPromptNote?.trim() ? `\n- Additional homeowner styling request: "${customPromptNote.trim()}"` : ''}
 Output ONLY the final photorealistic composited photograph.`;
 
       const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
@@ -1594,6 +1655,16 @@ Output ONLY the final photorealistic composited photograph.`;
             note: has3DRef
               ? 'Ảnh phối cảnh AI được dựng đồng bộ trực tiếp từ mô hình 3D hiện tại trên nền khu đất thật.'
               : 'Ảnh phối cảnh được tạo bởi Ngôi Nhà Số AI trên đúng nền khu đất của bạn.',
+          };
+        }
+        if (backendComp.quota_exceeded) {
+          return {
+            imageUrl: '',
+            usedRealAI: false,
+            note: '',
+            errorNotice:
+              backendComp.error_notice ||
+              'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Bạn vẫn có thể thực hiện yêu cầu thủ công trực tiếp trên bản thiết kế, liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
           };
         }
         if (houseSnapshotUrl) {

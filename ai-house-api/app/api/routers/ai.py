@@ -83,7 +83,8 @@ def _check_ai_daily_quota(
             status_code=429,
             detail=(
                 f"Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay ({used_today}/{daily_limit} lượt). "
-                f"Vui lòng liên hệ Admin để nâng cấp hoặc chờ đến {reset_label} (còn {rem_h} giờ {rem_m} phút)."
+                f"Bạn vẫn có thể thực hiện yêu cầu thủ công trực tiếp trên bản thiết kế, "
+                f"liên hệ Admin để nâng cấp hoặc chờ đến {reset_label} (còn {rem_h} giờ {rem_m} phút)."
             ),
         )
 

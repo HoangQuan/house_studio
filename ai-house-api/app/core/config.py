@@ -23,8 +23,8 @@ class Settings(BaseSettings):
 
     # Gemini API (Server-side only — never exposed to browser)
     GOOGLE_API_KEY: str = ""
-    GEMINI_PLANNER_MODEL: str = "gemini-2.5-pro"
-    GEMINI_CHAT_MODEL: str = "gemini-2.5-flash"
+    GEMINI_PLANNER_MODEL: str = "gemini-2.5-flash-lite"
+    GEMINI_CHAT_MODEL: str = "gemini-2.5-flash-lite"
     GEMINI_IMAGE_MODEL: str = "gemini-2.5-flash-image"
 
     # Muse AI Multi-node settings (ported from lms_api)

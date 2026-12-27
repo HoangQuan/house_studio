@@ -120,9 +120,35 @@ def _extract_text(data: Dict[str, Any]) -> str:
     return ""
 
 
+def _extract_image_url(data: Dict[str, Any]) -> Optional[str]:
+    """Trích xuất URL hoặc data-URI ảnh từ phản hồi Muse AI (hỗ trợ cả image_url, image_base64, images[0], result.*)."""
+    for key in ("image_url", "media_url", "image", "image_base64"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            s = val.strip()
+            if s.startswith(("http://", "https://", "data:image/", "/")):
+                return s
+            if len(s) > 100:
+                return f"data:image/png;base64,{s}"
+    imgs = data.get("images")
+    if isinstance(imgs, list) and imgs:
+        first = imgs[0]
+        if isinstance(first, str) and first.strip():
+            s = first.strip()
+            return s if s.startswith(("http://", "https://", "data:image/", "/")) else f"data:image/png;base64,{s}"
+        if isinstance(first, dict):
+            nested = _extract_image_url(first)
+            if nested:
+                return nested
+    if isinstance(data.get("result"), dict):
+        return _extract_image_url(data["result"])
+    return None
+
+
 async def ask_muse(
     prompt: str,
     image_base64: Optional[str] = None,
+    images_base64: Optional[List[str]] = None,
     action: str = "chat",
     timeout: float = 120.0,
     db: Optional[Session] = None,
@@ -163,6 +189,8 @@ async def ask_muse(
     payload: Dict[str, Any] = {"prompt": prompt, "action": action}
     if image_base64:
         payload["image_base64"] = image_base64
+    if images_base64:
+        payload["images_base64"] = images_base64
     if use_reply_to and job_id and job_token:
         payload["job_id"] = job_id
         payload["reply_to"] = f"{reply_to_base}/jobs/{job_id}/events"
@@ -198,7 +226,7 @@ async def ask_muse(
                         data = {"text": resp.text}
 
                     text = _extract_text(data)
-                    img_url = data.get("image_url") or data.get("media_url") or data.get("image")
+                    img_url = _extract_image_url(data)
                     if use_reply_to and db is not None and job_id:
                         job_row = db.query(MuseJob).filter(MuseJob.job_id == job_id).first()
                         if job_row:
@@ -216,6 +244,7 @@ async def ask_muse(
                         "provider": "muse",
                         "job_id": job_id,
                         "base_url": base_url,
+                        "api_token": token,
                         "text": text,
                         "image_url": img_url,
                         "raw": data,

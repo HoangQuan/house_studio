@@ -179,7 +179,7 @@ export async function callBackendAIAnalyze(payload: {
         error_notice:
           typeof errData?.detail === 'string'
             ? errData.detail
-            : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
+            : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Bạn vẫn có thể thực hiện yêu cầu thủ công trực tiếp trên bản thiết kế, liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
       };
     }
     if (!res.ok) return null;
@@ -214,7 +214,7 @@ export async function callBackendAIChat(payload: {
         error_notice:
           typeof errData?.detail === 'string'
             ? errData.detail
-            : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
+            : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Bạn vẫn có thể thực hiện yêu cầu thủ công trực tiếp trên bản thiết kế, liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
       };
     }
     if (!res.ok) return null;
@@ -249,7 +249,7 @@ export async function callBackendAIComposite(payload: {
         error_notice:
           typeof errData?.detail === 'string'
             ? errData.detail
-            : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Vui lòng liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
+            : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Bạn vẫn có thể thực hiện yêu cầu thủ công trực tiếp trên bản thiết kế, liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
       };
     }
     if (!res.ok) return null;
