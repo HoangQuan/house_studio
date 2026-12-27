@@ -18,6 +18,9 @@ import {
   Loader2,
   Lock,
   Maximize2,
+  MessageCircle,
+  Mic,
+  MicOff,
   Minimize2,
   Moon,
   Paintbrush,
@@ -800,9 +803,17 @@ export default function App() {
   ]);
   const [chatInput, setChatInput] = useState('');
   const [isChatLoading, setIsChatLoading] = useState(false);
+  const [isMobileChatOpen, setIsMobileChatOpen] = useState(false);
+  const [unreadMobileChatCount, setUnreadMobileChatCount] = useState(0);
+  const [highlightMobileChatFab, setHighlightMobileChatFab] = useState(false);
+  const mobileChatHighlightTimerRef = useRef<number | null>(null);
+  const [isVoiceListening, setIsVoiceListening] = useState(false);
 
   const viewerRef = useRef<House3DViewerHandle>(null);
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollDesktopRef = useRef<HTMLDivElement>(null);
+  const chatScrollMobileRef = useRef<HTMLDivElement>(null);
+  const speechRecRef = useRef<{ stop: () => void } | null>(null);
+  const prevMsgCountRef = useRef<number>(messages.length);
   const generateBtnRef = useRef<HTMLButtonElement>(null);
   const [highlightGenerateBtn, setHighlightGenerateBtn] = useState(false);
   const highlightTimerRef = useRef<number | null>(null);
@@ -816,9 +827,117 @@ export default function App() {
     setLandPhoto((prev) => (prev !== targetUrl ? targetUrl : prev));
   }, [config.landWidth, config.floors, config.houseShape, hasCustomLandPhoto, manualLandPreset]);
 
+  // Scroll ONLY inside the chat container (never yank the main mobile page down!)
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    if (chatScrollDesktopRef.current) {
+      chatScrollDesktopRef.current.scrollTop = chatScrollDesktopRef.current.scrollHeight;
+    }
+    if (chatScrollMobileRef.current) {
+      chatScrollMobileRef.current.scrollTop = chatScrollMobileRef.current.scrollHeight;
+    }
+    if (messages.length > prevMsgCountRef.current) {
+      const latest = messages[messages.length - 1];
+      if (latest?.role === 'assistant' && !isMobileChatOpen) {
+        setUnreadMobileChatCount((c) => Math.min(9, c + 1));
+      }
+    }
+    prevMsgCountRef.current = messages.length;
+  }, [messages, isMobileChatOpen]);
+
+  // Always start at the top of the viewport when switching steps so 3D model is immediately visible on mobile
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [step]);
+
+  // Cleanup browser voice recognition on unmount
+  useEffect(() => {
+    return () => {
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  const handleToggleVoiceInput = () => {
+    if (isVoiceListening) {
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+      setIsVoiceListening(false);
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string }; isFinal?: boolean }> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string }; isFinal?: boolean }> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+    const SpeechRecCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRecCtor) {
+      showToast('Trình duyệt này chưa hỗ trợ nhận giọng nói (hãy dùng Chrome, Edge hoặc Safari).');
+      return;
+    }
+
+    try {
+      const rec = new SpeechRecCtor();
+      rec.lang = 'vi-VN';
+      rec.continuous = false;
+      rec.interimResults = true;
+      const baseText = chatInput.trim();
+
+      rec.onresult = (event) => {
+        let spoken = '';
+        for (let i = 0; i < event.results.length; i++) {
+          spoken += event.results[i]?.[0]?.transcript || '';
+        }
+        const combined = baseText ? `${baseText} ${spoken.trim()}` : spoken.trim();
+        setChatInput(combined);
+      };
+      rec.onerror = (event) => {
+        setIsVoiceListening(false);
+        speechRecRef.current = null;
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          showToast('Vui lòng cấp quyền Micro cho trình duyệt để nhập bằng giọng nói.');
+        } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
+          showToast('Không nhận được giọng nói, bạn thử nói lại nhé.');
+        }
+      };
+      rec.onend = () => {
+        setIsVoiceListening(false);
+        speechRecRef.current = null;
+      };
+
+      speechRecRef.current = rec;
+      setIsVoiceListening(true);
+      rec.start();
+    } catch {
+      setIsVoiceListening(false);
+      speechRecRef.current = null;
+      showToast('Không thể khởi động Micro trên trình duyệt này.');
+    }
+  };
 
   // Auto-save current draft to localStorage + debounced sync to PostgreSQL backend (ai-house-api)
   const [serverDesignId, setServerDesignId] = useState<string | null>(() => getSavedServerDesignId());
@@ -1454,6 +1573,22 @@ export default function App() {
           timestamp: Date.now(),
         },
       ]);
+
+      // On mobile: auto-minimize chat flyout when 3D design actually changed so user sees the result right away + gently highlight Chat AI FAB
+      if (verifiedChanges.length > 0 && window.innerWidth < 1024) {
+        if (mobileChatHighlightTimerRef.current) {
+          window.clearTimeout(mobileChatHighlightTimerRef.current);
+        }
+        window.setTimeout(() => {
+          setIsMobileChatOpen(false);
+          setUnreadMobileChatCount((c) => Math.max(1, Math.min(9, c + 1)));
+          setHighlightMobileChatFab(true);
+          mobileChatHighlightTimerRef.current = window.setTimeout(() => {
+            setHighlightMobileChatFab(false);
+          }, 4500);
+        }, 420);
+        showToast(`✨ ${verifiedChanges[0]}`);
+      }
     } finally {
       setIsChatLoading(false);
     }
@@ -1929,13 +2064,14 @@ export default function App() {
                   ? 'Thiết kế đang có thay đổi chưa lưu — Bấm để lưu ngay!'
                   : 'Lưu thiết kế hiện tại'
               }
-              className={`relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`relative inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 hasUnsavedChanges
-                  ? 'bg-amber-500 hover:bg-amber-600 text-stone-950 font-extrabold border-amber-400 shadow-sm ring-2 ring-amber-300/70'
-                  : 'bg-stone-100 hover:bg-stone-200 text-stone-800 font-medium border-stone-200'
+                  ? 'bg-amber-500 hover:bg-amber-600 text-stone-950 font-extrabold border-amber-400 shadow-md ring-2 ring-amber-300/80'
+                  : 'bg-stone-900 hover:bg-stone-800 text-white font-bold border-stone-900 shadow-xs'
               }`}
             >
               <Save className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Lưu</span>
               <span className="hidden sm:inline">{hasUnsavedChanges ? 'Lưu ngay' : 'Lưu'}</span>
               {hasUnsavedChanges && (
                 <span className="w-2 h-2 rounded-full bg-red-600 animate-pulse shrink-0" />
@@ -3482,10 +3618,10 @@ export default function App() {
               )}
             </div>
 
-            {/* RIGHT PANEL (5 cols): AI CHAT in Step 2, PAINT STUDIO in Step 3 */}
+            {/* RIGHT PANEL (5 cols): AI CHAT in Step 2 (Desktop inline; Mobile uses floating Messenger flyout!), PAINT STUDIO in Step 3 */}
             <div className="lg:col-span-5 min-w-0 flex flex-col gap-3">
               {step === 2 ? (
-                <div className="bg-white rounded-2xl border border-stone-200 shadow-sm flex flex-col h-[520px] sm:h-[580px] overflow-hidden">
+                <div className="hidden lg:flex bg-white rounded-2xl border border-stone-200 shadow-sm flex-col h-[520px] sm:h-[580px] overflow-hidden">
                   <div className="px-4 py-3 border-b border-stone-100 flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <div className="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center">
@@ -3493,13 +3629,13 @@ export default function App() {
                       </div>
                       <div>
                         <h3 className="text-sm font-semibold">Trợ lý Kiến trúc AI</h3>
-                        <p className="text-[11px] text-stone-500">Chat để chỉnh sửa trực tiếp ngôi nhà</p>
+                        <p className="text-[11px] text-stone-500">Chat hoặc nói giọng nói để chỉnh trực tiếp 3D</p>
                       </div>
                     </div>
                   </div>
 
                   {/* Chat Messages */}
-                  <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                  <div ref={chatScrollDesktopRef} className="flex-1 overflow-y-auto p-4 space-y-3">
                     {messages.map((m) => (
                       <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
                         <div
@@ -3559,7 +3695,6 @@ export default function App() {
                         <Loader2 className="w-3.5 h-3.5 animate-spin" /> AI đang phân tích & cập nhật 3D...
                       </div>
                     )}
-                    <div ref={chatEndRef} />
                   </div>
 
                   {/* Quick Prompt Chips */}
@@ -3575,25 +3710,37 @@ export default function App() {
                     ))}
                   </div>
 
-                  {/* Chat Input */}
+                  {/* Chat Input + Browser Voice Mic */}
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
                       handleSendChat();
                     }}
-                    className="p-3 border-t border-stone-200 flex gap-2 bg-white"
+                    className="p-3 border-t border-stone-200 flex items-center gap-2 bg-white"
                   >
+                    <button
+                      type="button"
+                      onClick={handleToggleVoiceInput}
+                      title={isVoiceListening ? 'Dừng nhận giọng nói' : 'Nói yêu cầu bằng giọng nói (Tiếng Việt)'}
+                      className={`p-2.5 rounded-xl border transition-all cursor-pointer shrink-0 ${
+                        isVoiceListening
+                          ? 'bg-red-500 text-white border-red-600 animate-pulse shadow-sm'
+                          : 'bg-stone-100 hover:bg-amber-50 text-stone-700 hover:text-amber-800 border-stone-200'
+                      }`}
+                    >
+                      {isVoiceListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                    </button>
                     <input
                       type="text"
                       value={chatInput}
                       onChange={(e) => setChatInput(e.target.value)}
-                      placeholder="VD: Đổi sang mái Nhật, mặt tiền 6m..."
-                      className="flex-1 text-xs px-3.5 py-2.5 rounded-xl bg-stone-100 focus:bg-white border border-transparent focus:border-stone-300 focus:outline-none"
+                      placeholder={isVoiceListening ? '🎙️ Đang nghe giọng nói tiếng Việt...' : 'VD: Đổi sang mái Nhật, mặt tiền 6m...'}
+                      className="flex-1 min-w-0 text-xs px-3.5 py-2.5 rounded-xl bg-stone-100 focus:bg-white border border-transparent focus:border-stone-300 focus:outline-none"
                     />
                     <button
                       type="submit"
                       disabled={isChatLoading || !chatInput.trim()}
-                      className="px-3.5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white cursor-pointer"
+                      className="px-3.5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white cursor-pointer shrink-0"
                     >
                       <Send className="w-4 h-4" />
                     </button>
@@ -3812,19 +3959,31 @@ export default function App() {
                         e.preventDefault();
                         handleSendChat();
                       }}
-                      className="flex gap-2"
+                      className="flex items-center gap-2"
                     >
+                      <button
+                        type="button"
+                        onClick={handleToggleVoiceInput}
+                        title={isVoiceListening ? 'Dừng nhận giọng nói' : 'Nói yêu cầu phối màu bằng giọng nói'}
+                        className={`p-2 rounded-xl border transition-all cursor-pointer shrink-0 ${
+                          isVoiceListening
+                            ? 'bg-red-500 text-white border-red-600 animate-pulse'
+                            : 'bg-stone-100 hover:bg-amber-50 text-stone-700 border-stone-200'
+                        }`}
+                      >
+                        {isVoiceListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                      </button>
                       <input
                         type="text"
                         value={chatInput}
                         onChange={(e) => setChatInput(e.target.value)}
-                        placeholder="Hỏi AI phối màu (VD: hợp mệnh Thủy, sang trọng)..."
-                        className="flex-1 text-xs px-3 py-2 rounded-xl bg-stone-100 focus:bg-white border border-transparent focus:border-stone-300 focus:outline-none"
+                        placeholder={isVoiceListening ? '🎙️ Đang nghe...' : 'Hỏi AI phối màu (VD: hợp mệnh Thủy, sang trọng)...'}
+                        className="flex-1 min-w-0 text-xs px-3 py-2 rounded-xl bg-stone-100 focus:bg-white border border-transparent focus:border-stone-300 focus:outline-none"
                       />
                       <button
                         type="submit"
                         disabled={isChatLoading || !chatInput.trim()}
-                        className="px-3 py-2 rounded-xl bg-stone-900 text-white disabled:opacity-40 cursor-pointer"
+                        className="px-3 py-2 rounded-xl bg-stone-900 text-white disabled:opacity-40 cursor-pointer shrink-0"
                       >
                         {isChatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                       </button>
@@ -4088,6 +4247,180 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ================= MOBILE FLOATING MESSENGER AI CHAT (FLYOUT DIALOG) ================= */}
+      {step === 2 && !isPreviewFullscreen && (
+        <div className="lg:hidden">
+          {!isMobileChatOpen ? (
+            <button
+              type="button"
+              onClick={() => {
+                setIsMobileChatOpen(true);
+                setUnreadMobileChatCount(0);
+                setHighlightMobileChatFab(false);
+              }}
+              aria-label="Mở Trợ lý Kiến trúc AI"
+              className={`fixed bottom-4 right-4 z-40 flex items-center gap-2 pl-3.5 pr-4 py-3 rounded-full shadow-2xl border-2 cursor-pointer active:scale-95 transition-all ${
+                highlightMobileChatFab
+                  ? 'bg-amber-400 text-stone-950 border-amber-200 ring-4 ring-amber-400/60 animate-pulse'
+                  : 'bg-stone-900 hover:bg-stone-800 text-white border-amber-400/70'
+              }`}
+            >
+              <span className="relative flex items-center justify-center">
+                <MessageCircle className={`w-5 h-5 ${highlightMobileChatFab ? 'text-stone-950' : 'text-amber-400'}`} />
+                <span
+                  className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ${
+                    highlightMobileChatFab ? 'ring-amber-400' : 'ring-stone-900'
+                  }`}
+                />
+              </span>
+              <span className="text-xs font-extrabold tracking-tight">Chat AI</span>
+              {unreadMobileChatCount > 0 && (
+                <span className="ml-0.5 min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[10px] font-extrabold flex items-center justify-center">
+                  {unreadMobileChatCount}
+                </span>
+              )}
+            </button>
+          ) : (
+            <div className="fixed inset-x-3 bottom-3 z-50 h-[74vh] max-h-[580px] bg-white rounded-3xl border border-stone-200 shadow-2xl flex flex-col overflow-hidden">
+              {/* Flyout Header */}
+              <div className="px-4 py-3 bg-stone-900 text-white flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-extrabold truncate">Trợ lý Kiến trúc AI</h3>
+                    <p className="text-[10px] text-stone-300 truncate">
+                      {isVoiceListening ? '🎙️ Đang nghe giọng nói...' : 'Chat hoặc bấm Micro để chỉnh 3D'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsMobileChatOpen(false)}
+                  aria-label="Thu gọn khung chat"
+                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Flyout Messages */}
+              <div ref={chatScrollMobileRef} className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-stone-50/40">
+                {messages.map((m) => (
+                  <div key={m.id} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
+                    <div
+                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-2xs ${
+                        m.role === 'user'
+                          ? 'bg-stone-900 text-white rounded-br-sm'
+                          : 'bg-white border border-stone-200/80 text-stone-800 rounded-bl-sm'
+                      }`}
+                    >
+                      {m.role === 'assistant' ? renderTextWithContactLink(m.content) : m.content}
+                      {m.role === 'assistant' && /hạn mức|liên hệ\s*admin/i.test(m.content) && (
+                        <div className="mt-2">
+                          <a
+                            href="/gioi-thieu"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold shadow-xs transition-colors"
+                          >
+                            📞 Liên hệ Admin để nâng cấp ↗
+                          </a>
+                        </div>
+                      )}
+                      {m.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxImageUrl(m.imageUrl || null)}
+                          title="Nhấn để phóng to ảnh phối cảnh"
+                          className="group relative mt-2 block w-full overflow-hidden rounded-xl border border-stone-200 bg-stone-900 shadow-sm cursor-zoom-in"
+                        >
+                          <img
+                            src={m.imageUrl}
+                            alt="Ảnh phối cảnh AI"
+                            className="w-full max-h-48 object-cover"
+                          />
+                          <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-stone-950/80 text-white text-[10px] font-bold">
+                            🔍 Phóng to
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                    {m.appliedChanges && m.appliedChanges.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5 max-w-[88%]">
+                        {m.appliedChanges.map((c, idx) => (
+                          <span
+                            key={idx}
+                            className="text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full"
+                          >
+                            ✓ {c}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+                {isChatLoading && (
+                  <div className="flex items-center gap-2 text-xs text-stone-500">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" /> AI đang phân tích &amp; cập nhật 3D...
+                  </div>
+                )}
+              </div>
+
+              {/* Compact Horizontal Quick Prompt Chips */}
+              <div className="px-3 py-2 border-t border-stone-100 flex items-center gap-1.5 overflow-x-auto bg-stone-50 shrink-0">
+                {quickPromptsStep2.map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => handleSendChat(q)}
+                    className="text-[11px] px-2.5 py-1 rounded-full bg-white border border-stone-200 text-stone-700 hover:bg-stone-100 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+
+              {/* Flyout Input + Voice Mic */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSendChat();
+                }}
+                className="p-2.5 border-t border-stone-200 flex items-center gap-1.5 bg-white shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={handleToggleVoiceInput}
+                  title={isVoiceListening ? 'Dừng nhận giọng nói' : 'Nói yêu cầu bằng giọng nói (Tiếng Việt)'}
+                  className={`p-2.5 rounded-xl border transition-all cursor-pointer shrink-0 ${
+                    isVoiceListening
+                      ? 'bg-red-500 text-white border-red-600 animate-pulse shadow-sm'
+                      : 'bg-stone-100 hover:bg-amber-50 text-stone-700 border-stone-200'
+                  }`}
+                >
+                  {isVoiceListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder={isVoiceListening ? '🎙️ Đang nghe giọng nói...' : 'Nhập hoặc bấm Mic để nói...'}
+                  className="flex-1 min-w-0 text-xs px-3 py-2.5 rounded-xl bg-stone-100 focus:bg-white border border-transparent focus:border-stone-300 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isChatLoading || !chatInput.trim()}
+                  className="px-3 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white cursor-pointer shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
+          )}
         </div>
       )}
 
