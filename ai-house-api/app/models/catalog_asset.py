@@ -1,6 +1,6 @@
 import datetime
 import uuid
-from sqlalchemy import Column, String, Text, Boolean, Integer, DateTime
+from sqlalchemy import Column, String, Text, Boolean, Integer, Float, DateTime
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from app.db.base import Base
 
@@ -33,6 +33,9 @@ class CatalogAsset(Base):
     thumbnail_url = Column(Text, nullable=False)
     default_color = Column(String(20), nullable=True)
     metadata_json = Column(JSONB, nullable=False, default=dict)
+    pricing_material_id = Column(UUID(as_uuid=True), nullable=True, index=True)  # Liên kết trực tiếp ID hạng mục đơn giá trong pricing_materials
+    unit_price = Column(Float, nullable=True)  # Đơn giá riêng của vật phẩm (VNĐ), ưu tiên khi không gắn pricing_material_id
+    owner_company_id = Column(String(120), nullable=True, index=True)  # NULL = Hệ thống; có giá trị = Vật phẩm riêng của Company Admin
 
     sort_order = Column(Integer, nullable=False, default=0, server_default="0")
     is_active = Column(Boolean, nullable=False, default=True, server_default="true", index=True)

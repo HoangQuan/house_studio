@@ -150,7 +150,7 @@ async def ask_muse(
     image_base64: Optional[str] = None,
     images_base64: Optional[List[str]] = None,
     action: str = "chat",
-    timeout: float = 120.0,
+    timeout: float = 90.0,
     db: Optional[Session] = None,
     user_id: Optional[str] = None,
     design_id: Optional[str] = None,
@@ -207,7 +207,7 @@ async def ask_muse(
             headers["Authorization"] = f"Bearer {token}"
 
         is_last = idx >= len(candidates) - 1
-        node_timeout = timeout if (image_base64 or is_last) else min(timeout, _FAILOVER_NODE_TIMEOUT_SECONDS)
+        node_timeout = min(timeout, _FAILOVER_NODE_TIMEOUT_SECONDS)
         started = time.time()
 
         try:
@@ -261,7 +261,7 @@ async def ask_muse(
                         job_row.started_at = datetime.datetime.utcnow()
                         db.commit()
 
-                    deadline = time.time() + max(timeout, 180.0)
+                    deadline = time.time() + min(timeout, _FAILOVER_NODE_TIMEOUT_SECONDS)
                     while time.time() < deadline:
                         await asyncio.sleep(1.5)
                         db.expire_all()

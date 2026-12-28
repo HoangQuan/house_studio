@@ -228,9 +228,28 @@ export function applyRoomActionsWithValidation(
         label: act.label || (act.type === 'hallway' ? 'Hành lang / Sảnh' : 'Phòng mới'),
         weight: Math.max(0.55, Math.min(2.2, act.weight ?? (act.type === 'hallway' ? 0.65 : 1.0))),
       };
-      byFloor[targetFloor] = [...list, newRoom];
-      modifiedFloors.add(targetFloor);
-      appliedNotes.push(`Thêm "${newRoom.label}" vào ${isMez ? 'Tầng lửng' : `Tầng ${targetFloor}`}`);
+      // Smart trade-off: when adding a primary room (bedroom/altar/study) to a full floor that has a low-priority "Kho gia đình" (storage),
+      // replace the storage closet so the requested room stays on the target floor with generous width and unobstructed stairs!
+      const isPrimaryNewRoom =
+        act.type === 'bedroom' || act.type === 'altar' || act.type === 'study' || act.type === 'kids';
+      const storageIdx =
+        !isMez && isPrimaryNewRoom && list.filter((r) => r.type !== 'bathroom').length >= 4
+          ? list.findIndex((r) => r.type === 'storage')
+          : -1;
+      if (storageIdx >= 0) {
+        const replacedName = list[storageIdx].label;
+        const nextList = [...list];
+        nextList[storageIdx] = newRoom;
+        byFloor[targetFloor] = nextList;
+        modifiedFloors.add(targetFloor);
+        appliedNotes.push(
+          `Thay "${replacedName}" bằng "${newRoom.label}" trên Tầng ${targetFloor} để giữ phòng rộng & cầu thang thông thoáng`
+        );
+      } else {
+        byFloor[targetFloor] = [...list, newRoom];
+        modifiedFloors.add(targetFloor);
+        appliedNotes.push(`Thêm "${newRoom.label}" vào ${isMez ? 'Tầng lửng' : `Tầng ${targetFloor}`}`);
+      }
     } else if (act.action === 'remove') {
       const matchKey = (act.labelMatch || '').toLowerCase();
       const floorsToSearch = act.floor
@@ -968,39 +987,65 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
       }
 
       // Pack BACK WING:
-      // Ensure WC aspect ratio <= 2.4 (NEVER a 1.3x4.5m tube!) AND when 2 WCs exist, place them SIDE-BY-SIDE along the corridor (NEVER WC1 through WC2!)
-      const minWcWForRatio = Math.max(1.5, backRowD / 2.35);
-      const singleWcW = Math.min(2.25, Math.max(minWcWForRatio, innerW * 0.18));
+      // Expert architectural sizing:
+      // - Keep WC compact & well-proportioned (1.45–1.85m wide when 2+ back rooms share the wing, so Bedroom stays >= 2.5m wide!)
+      // - Lock stairwell horizontal slot to match untouched Parametric Engine v2 floors (vertical shaft alignment across floors!)
+      const denseBackWing = backRooms.length >= 2 && hasStairs && hasWc;
+      const minWcWForRatio = denseBackWing ? 1.45 : Math.max(1.5, backRowD / 2.35);
+      const singleWcW = denseBackWing
+        ? Math.min(1.65, Math.max(1.42, config.interior?.wcWidth ?? 1.5))
+        : Math.min(2.25, Math.max(minWcWForRatio, innerW * 0.18));
       const wcTotalW = hasWc
         ? Math.min(innerW * 0.34, bathrooms.length >= 2 ? Math.max(2.8, bathrooms.length * 1.45) : singleWcW)
         : 0;
-      const stairCoreW = hasStairs ? Math.min(2.6, Math.max(2.0, innerW * 0.22 * stairScale)) : 0;
+      const stairCoreW = hasStairs
+        ? denseBackWing
+          ? Math.min(2.05, Math.max(1.8, innerW * 0.21 * stairScale))
+          : Math.min(2.5, Math.max(2.0, innerW * 0.22 * stairScale))
+        : 0;
       const backRightLimit = hasWc ? innerRight - wcTotalW : innerRight;
       const backAvailW = Math.max(2.4, backRightLimit - innerLeft);
+
+      // Vertical Shaft Alignment: derive stairwell horizontal slot from baseParametricLayouts if available so Floor 1/2/3 stairs stack straight!
+      const refStair = baseParametricLayouts?.find((fl) => fl.stairwell)?.stairwell;
+      const inferredStairSide: 'left' | 'center' | 'right' = refStair
+        ? refStair.cx < floorCenterX - innerW * 0.16
+          ? 'left'
+          : refStair.cx > floorCenterX + innerW * 0.16
+          ? 'right'
+          : 'center'
+        : config.stairPosition || 'center';
 
       // Build ordered horizontal slots in the Back Wing: [leftRooms..., STAIRWELL, rightRooms...]
       const stairSlotIdx =
         !hasStairs
           ? -1
-          : stairPos === 'left'
+          : inferredStairSide === 'left'
           ? 0
-          : stairPos === 'right'
+          : inferredStairSide === 'right'
           ? backRooms.length
           : Math.floor(backRooms.length / 2);
 
       const backRoomTotalAreaW = Math.max(1.8, backAvailW - stairCoreW);
-      const bWeights = backRooms.map((r) => Math.max(0.65, Math.min(2.0, r.weight ?? 1.0)));
+      // Give Bedrooms priority width weight (>= 1.25) so a ground-floor bedroom ALWAYS fits a queen bed comfortably!
+      const bWeights = backRooms.map((r) => {
+        const baseW = Math.max(0.65, Math.min(2.0, r.weight ?? 1.0));
+        return r.type === 'bedroom' ? Math.max(1.28, baseW) : r.type === 'storage' ? Math.min(0.75, baseW) : baseW;
+      });
       const bTotalWeight = bWeights.reduce((a, b) => a + b, 0) || 1;
 
       let bx = innerLeft;
       for (let slot = 0; slot <= backRooms.length; slot++) {
         if (slot === stairSlotIdx && hasStairs) {
+          const stairD = round1(Math.min(backRowD, 3.6 * stairScale));
+          // Align staircase landing FLUSH against the central corridor so entry from Hành lang chung is 100% open!
+          const stairCz = needsCorridor ? innerBackZ + backRowD - stairD / 2 : backRowCz;
           stairwell = {
             cx: bx + stairCoreW / 2,
-            cz: backRowCz,
+            cz: stairCz,
             width: round1(stairCoreW),
-            depth: round1(Math.min(backRowD, 3.6 * stairScale)),
-            orientation: stairPos === 'right' ? 'right-strip' : 'left-strip',
+            depth: stairD,
+            orientation: inferredStairSide === 'right' ? 'right-strip' : 'left-strip',
           };
           bx += stairCoreW;
         }
@@ -1679,11 +1724,33 @@ export function validateArchitecturalJson(config: HouseConfig): {
       const baths = clampedList.filter((r) => r.type === 'bathroom').slice(0, 2);
 
       if (mains.length > maxMainPerFloor) {
-        const keep = mains.slice(0, maxMainPerFloor);
-        const spill = mains.slice(maxMainPerFloor);
+        // Smart spill priority: evict low-priority filler rooms (storage/laundry/skylight) FIRST,
+        // NEVER evict the newly added primary room (last element) while keeping a storage closet!
+        const excessCount = mains.length - maxMainPerFloor;
+        const removableIdxs: number[] = [];
+        // Priority 1: storage / laundry / skylight
+        mains.forEach((rm, idx) => {
+          if (removableIdxs.length < excessCount && (rm.type === 'storage' || rm.type === 'laundry' || rm.type === 'skylight')) {
+            removableIdxs.push(idx);
+          }
+        });
+        // Priority 2: older non-essential rooms (excluding living, kitchen, altar, and the newest requested room at the end)
+        for (let idx = mains.length - 2; idx >= 0 && removableIdxs.length < excessCount; idx--) {
+          if (removableIdxs.includes(idx)) continue;
+          if (mains[idx].type !== 'living' && mains[idx].type !== 'kitchen' && mains[idx].type !== 'altar') {
+            removableIdxs.push(idx);
+          }
+        }
+        // Fallback: spill from end if still over limit
+        for (let idx = mains.length - 1; idx >= 0 && removableIdxs.length < excessCount; idx--) {
+          if (!removableIdxs.includes(idx)) removableIdxs.push(idx);
+        }
+        const removeSet = new Set(removableIdxs);
+        const keep = mains.filter((_, idx) => !removeSet.has(idx));
+        const spill = mains.filter((rm, idx) => removeSet.has(idx) && rm.type !== 'storage');
         spill.forEach((sp) => overflowBedrooms.push(sp));
         repaired[f] = [...keep, ...baths];
-        repairNotes.push(`Dàn lại ${spill.length} phòng thừa ở Tầng ${f} để đảm bảo diện tích sinh hoạt thoáng rộng`);
+        repairNotes.push(`Tối ưu lại mặt bằng Tầng ${f} (nhường diện tích phòng phụ) để giữ phòng mới rộng thoáng`);
       } else {
         repaired[f] = [...mains, ...baths];
       }

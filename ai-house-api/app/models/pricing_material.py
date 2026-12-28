@@ -21,6 +21,7 @@ class PricingMaterial(Base):
     description = Column(Text, nullable=False, default="")
     sort_order = Column(Integer, nullable=False, default=0)
     is_active = Column(Boolean, nullable=False, default=True)
+    owner_company_id = Column(String(120), nullable=True, index=True)  # NULL = Hệ thống; có giá trị = Đơn giá riêng của Company Admin
     created_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)
     updated_at = Column(
         DateTime,

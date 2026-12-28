@@ -133,6 +133,9 @@ class AdminCatalogUpsertRequest(BaseModel):
     thumbnail_url: str
     default_color: Optional[str] = None
     metadata_json: Dict[str, Any] = Field(default_factory=dict)
+    pricing_material_id: Optional[UUID] = None
+    unit_price: Optional[float] = Field(default=None, ge=0)
+    owner_company_id: Optional[str] = None
     sort_order: int = 0
     is_active: bool = True
 
@@ -149,6 +152,9 @@ class AdminCatalogOut(BaseModel):
     thumbnail_url: str
     default_color: Optional[str] = None
     metadata_json: Dict[str, Any]
+    pricing_material_id: Optional[UUID] = None
+    unit_price: Optional[float] = None
+    owner_company_id: Optional[str] = None
     sort_order: int
     is_active: bool
     updated_at: datetime
@@ -201,6 +207,7 @@ class PricingMaterialOut(BaseModel):
     description: str
     sort_order: int
     is_active: bool
+    owner_company_id: Optional[str] = None
     updated_at: datetime
 
     model_config = {"from_attributes": True}
@@ -214,6 +221,7 @@ class AdminPricingMaterialUpsertRequest(BaseModel):
     unit_price: float = Field(ge=0)
     coverage_rate: Optional[float] = None
     description: str = ""
+    owner_company_id: Optional[str] = None
     sort_order: int = 0
     is_active: bool = True
 

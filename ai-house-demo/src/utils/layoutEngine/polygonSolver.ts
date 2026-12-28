@@ -1,5 +1,16 @@
 import { Point2D } from '../../types/house';
 
+export interface ResidualZone {
+  id: string;
+  kind: 'rear-garden' | 'front-yard' | 'side-pocket';
+  label: string;
+  suggestion: string;
+  cx: number;
+  cz: number;
+  areaM2: number;
+  isAcuteCorner?: boolean;
+}
+
 export interface InscribedFootprint {
   minX: number;
   maxX: number;
@@ -12,6 +23,7 @@ export interface InscribedFootprint {
   frontSetbackActual: number;
   rearSetbackActual: number;
   leftoverAreaM2: number;
+  residualZones: ResidualZone[];
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -130,8 +142,8 @@ export function solveInscribedHouseFootprint(
   const zFrontLimit = polyMaxZ - frontSetback;
   if (zFrontLimit - zBackLimit < 4.5) return null;
 
-  // Sample scanlines between zBackLimit and zFrontLimit
-  const steps = 28;
+  // High-resolution scanlines between zBackLimit and zFrontLimit
+  const steps = 48;
   const zSamples: number[] = [];
   const spans: Array<[number, number] | null> = [];
   for (let i = 0; i <= steps; i++) {
@@ -142,7 +154,7 @@ export function solveInscribedHouseFootprint(
 
   let bestArea = 0;
   let bestRect: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
-  const margin = 0.08; // safe inset from slanted boundary
+  const margin = 0.12; // safe inset from slanted boundary so outer walls + finishes never cross plot edge
 
   for (let i = 0; i < steps; i++) {
     if (!spans[i]) continue;
@@ -176,6 +188,13 @@ export function solveInscribedHouseFootprint(
 
   const width = r2(bestRect.maxX - bestRect.minX);
   const depth = r2(bestRect.maxZ - bestRect.minZ);
+  const residualZones = computePolygonResidualZones(
+    poly,
+    bestRect.minX,
+    bestRect.maxX,
+    bestRect.minZ,
+    bestRect.maxZ
+  );
   return {
     minX: bestRect.minX,
     maxX: bestRect.maxX,
@@ -188,5 +207,370 @@ export function solveInscribedHouseFootprint(
     frontSetbackActual: r2(polyMaxZ - bestRect.maxZ),
     rearSetbackActual: r2(bestRect.minZ - polyMinZ),
     leftoverAreaM2: r2(Math.max(0, polyArea - width * depth)),
+    residualZones,
+  };
+}
+
+/**
+ * Analyzes leftover irregular wedges outside the inscribed rectangular house footprint
+ * (skewed rear acute corner, front yard, side widening pockets) so 2D & 3D can place
+ * landscaping, skylights, and architectural labels right inside those zones!
+ */
+export function computePolygonResidualZones(
+  poly: Point2D[],
+  houseMinX: number,
+  houseMaxX: number,
+  houseMinZ: number,
+  houseMaxZ: number
+): ResidualZone[] {
+  if (!poly || poly.length < 3) return [];
+  const zones: ResidualZone[] = [];
+  const polyMinZ = Math.min(...poly.map((p) => p.z));
+  const polyMaxZ = Math.max(...poly.map((p) => p.z));
+
+  // 1. Rear irregular zone / acute wedge behind houseMinZ
+  if (houseMinZ - polyMinZ >= 0.8) {
+    let sumX = 0;
+    let sumZ = 0;
+    let totalW = 0;
+    const samples = 14;
+    const dz = (houseMinZ - polyMinZ) / samples;
+    for (let k = 0; k < samples; k++) {
+      const z = polyMinZ + (k + 0.5) * dz;
+      const sp = horizontalSpanAtZ(poly, z);
+      if (!sp) continue;
+      const w = sp[1] - sp[0];
+      sumX += ((sp[0] + sp[1]) / 2) * w;
+      sumZ += z * w;
+      totalW += w;
+    }
+    const rearArea = r2(totalW * dz);
+    if (rearArea >= 1.5 && totalW > 0) {
+      const cx = r2(sumX / totalW);
+      const cz = r2(sumZ / totalW);
+      const isAcute = houseMinZ - polyMinZ >= 2.2;
+      zones.push({
+        id: 'res-rear',
+        kind: 'rear-garden',
+        label: isAcute ? 'Sân sau & Tiểu cảnh góc vát' : 'Sân sau & Giếng trời',
+        suggestion: isAcute
+          ? 'Hóa giải góc nhọn bằng sân vườn + giếng trời lấy sáng'
+          : 'Lấy sáng, thông gió & phơi đồ',
+        cx,
+        cz,
+        areaM2: rearArea,
+        isAcuteCorner: isAcute,
+      });
+    }
+  }
+
+  // 2. Front yard zone in front of houseMaxZ
+  if (polyMaxZ - houseMaxZ >= 1.0) {
+    const midZ = (houseMaxZ + polyMaxZ) / 2;
+    const sp = horizontalSpanAtZ(poly, midZ);
+    if (sp) {
+      const frontArea = r2((sp[1] - sp[0]) * (polyMaxZ - houseMaxZ));
+      zones.push({
+        id: 'res-front',
+        kind: 'front-yard',
+        label: 'Sân trước bám mặt tiền',
+        suggestion: 'Cổng rào bám đường + sân để xe',
+        cx: r2((sp[0] + sp[1]) / 2),
+        cz: r2(midZ),
+        areaM2: frontArea,
+      });
+    }
+  }
+
+  // 3. Left & Right side widening pockets (nở hậu / xéo cạnh)
+  const midHouseZ = (houseMinZ + houseMaxZ) / 2;
+  const midSpan = horizontalSpanAtZ(poly, midHouseZ);
+  if (midSpan) {
+    const leftGap = houseMinX - midSpan[0];
+    if (leftGap >= 0.7) {
+      zones.push({
+        id: 'res-left',
+        kind: 'side-pocket',
+        label: 'Dải nở hậu trái',
+        suggestion: 'Bồn cây / Tủ âm / Lối kỹ thuật',
+        cx: r2(midSpan[0] + leftGap / 2),
+        cz: r2(midHouseZ),
+        areaM2: r2(leftGap * (houseMaxZ - houseMinZ) * 0.65),
+      });
+    }
+    const rightGap = midSpan[1] - houseMaxX;
+    if (rightGap >= 0.7) {
+      zones.push({
+        id: 'res-right',
+        kind: 'side-pocket',
+        label: 'Dải nở hậu phải',
+        suggestion: 'Bồn cây / Tủ âm / Lối kỹ thuật',
+        cx: r2(houseMaxX + rightGap / 2),
+        cz: r2(midHouseZ),
+        areaM2: r2(rightGap * (houseMaxZ - houseMinZ) * 0.65),
+      });
+    }
+  }
+
+  return zones;
+}
+
+export interface AcuteLightwellZone {
+  apex: Point2D;
+  vertices: Point2D[];
+  cx: number;
+  cz: number;
+  areaM2: number;
+  angleDeg: number;
+}
+
+export interface SmartWedgeZone {
+  id: string;
+  kind: 'rear-utility' | 'side-cabinet-left' | 'side-cabinet-right';
+  labelFloor1: string;
+  labelUpper: string;
+  cx: number;
+  cz: number;
+  width: number;
+  depth: number;
+  areaM2: number;
+}
+
+export interface IrregularShellPlan {
+  shellPolygon: Point2D[];
+  shellAreaM2: number;
+  landAreaM2: number;
+  utilizationPct: number;
+  frontCutZ: number;
+  acuteLightwell?: AcuteLightwellZone;
+  smartWedges: SmartWedgeZone[];
+}
+
+function shoelaceArea(pts: Point2D[]): number {
+  if (pts.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    sum += a.x * b.z - b.x * a.z;
+  }
+  return Math.abs(sum) / 2;
+}
+
+/**
+ * Sutherland-Hodgman half-plane clip: keeps the portion of `poly` with z <= maxZ
+ * (the built house shell behind the front setback line!).
+ */
+export function clipPolygonByMaxZ(poly: Point2D[], maxZ: number): Point2D[] {
+  if (!poly || poly.length < 3) return [];
+  const out: Point2D[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const cur = poly[i];
+    const next = poly[(i + 1) % poly.length];
+    const curIn = cur.z <= maxZ + 1e-4;
+    const nextIn = next.z <= maxZ + 1e-4;
+
+    if (curIn) out.push({ x: r2(cur.x), z: r2(cur.z) });
+    if (curIn !== nextIn && Math.abs(next.z - cur.z) > 1e-6) {
+      const t = (maxZ - cur.z) / (next.z - cur.z);
+      out.push({
+        x: r2(cur.x + t * (next.x - cur.x)),
+        z: r2(maxZ),
+      });
+    }
+  }
+  // Deduplicate consecutive coincident points
+  const cleaned: Point2D[] = [];
+  for (const p of out) {
+    const prev = cleaned[cleaned.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.z - prev.z) > 0.04) {
+      cleaned.push(p);
+    }
+  }
+  if (
+    cleaned.length > 2 &&
+    Math.hypot(cleaned[0].x - cleaned[cleaned.length - 1].x, cleaned[0].z - cleaned[cleaned.length - 1].z) <= 0.04
+  ) {
+    cleaned.pop();
+  }
+  return cleaned;
+}
+
+/**
+ * Detects any sharp acute corner (angle < 72°) at the rear of the building shell polygon
+ * (e.g., the 55° rear-right corner of a skewed trapezoid) and carves a clean triangular
+ * vertical skylight shaft (~1.8–3.2 m²) right at the apex to resolve feng-shui & bring natural light!
+ */
+export function detectAcuteCornerLightwell(shellPoly: Point2D[]): AcuteLightwellZone | undefined {
+  if (shellPoly.length < 3) return undefined;
+  const minZ = Math.min(...shellPoly.map((p) => p.z));
+  const maxZ = Math.max(...shellPoly.map((p) => p.z));
+  const midZ = (minZ + maxZ) / 2;
+
+  let best: AcuteLightwellZone | undefined;
+  const n = shellPoly.length;
+  for (let i = 0; i < n; i++) {
+    const prev = shellPoly[(i - 1 + n) % n];
+    const cur = shellPoly[i];
+    const next = shellPoly[(i + 1) % n];
+    // Focus on rear corners (avoid carving the front facade!)
+    if (cur.z > midZ) continue;
+
+    const v1x = prev.x - cur.x;
+    const v1z = prev.z - cur.z;
+    const v2x = next.x - cur.x;
+    const v2z = next.z - cur.z;
+    const len1 = Math.hypot(v1x, v1z);
+    const len2 = Math.hypot(v2x, v2z);
+    if (len1 < 1.2 || len2 < 1.2) continue;
+
+    const dot = (v1x * v2x + v1z * v2z) / (len1 * len2);
+    const angleDeg = (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+    if (angleDeg < 72) {
+      // Carve a ~2.2–2.8m leg along each adjacent edge so the triangular skylight is ~1.8–3.0 m²
+      const leg1 = Math.min(len1 * 0.34, 2.4);
+      const leg2 = Math.min(len2 * 0.34, 2.4);
+      const p1: Point2D = {
+        x: r2(cur.x + (v1x / len1) * leg1),
+        z: r2(cur.z + (v1z / len1) * leg1),
+      };
+      const p2: Point2D = {
+        x: r2(cur.x + (v2x / len2) * leg2),
+        z: r2(cur.z + (v2z / len2) * leg2),
+      };
+      const tri = [cur, p1, p2];
+      const areaM2 = r2(shoelaceArea(tri));
+      if (areaM2 >= 0.8 && (!best || angleDeg < best.angleDeg)) {
+        best = {
+          apex: cur,
+          vertices: tri,
+          cx: r2((cur.x + p1.x + p2.x) / 3),
+          cz: r2((cur.z + p1.z + p2.z) / 3),
+          areaM2,
+          angleDeg: Math.round(angleDeg),
+        };
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Full-Utilization Irregular Plot Architectural Shell Plan:
+ * - Builds the exterior house shell polygon flush against the slanted plot boundaries (minus front setback).
+ * - Preserves squared core rooms inside for ergonomic furniture & 0-error traffic.
+ * - Converts the slanted side pockets into built-in flush cabinetry/storage ("Hệ tủ âm tường vát"),
+ *   the slanted rear zone into integrated interior utility (Bếp ướt/Kho T1, Phòng thay đồ/Góc làm việc T2+),
+ *   and any sharp acute corner (< 72°) into a vertical Skylight Shaft ("Giếng trời góc nhọn").
+ */
+export function buildIrregularShellPlan(
+  landPoly: Point2D[],
+  desiredFrontSetback: number,
+  coreBounds?: { minX: number; maxX: number; minZ: number; maxZ: number }
+): IrregularShellPlan | null {
+  if (!landPoly || landPoly.length < 3) return null;
+  const landAreaM2 = r2(shoelaceArea(landPoly));
+  if (landAreaM2 < 20) return null;
+
+  const polyMinZ = Math.min(...landPoly.map((p) => p.z));
+  const polyMaxZ = Math.max(...landPoly.map((p) => p.z));
+  const totalDepth = polyMaxZ - polyMinZ;
+  const frontSetback = Math.max(1.2, Math.min(desiredFrontSetback, Math.max(1.5, totalDepth * 0.25)));
+  const frontCutZ = coreBounds
+    ? Math.max(coreBounds.maxZ, Math.min(polyMaxZ - 1.0, polyMaxZ - frontSetback))
+    : polyMaxZ - frontSetback;
+
+  const shellPolygon = clipPolygonByMaxZ(landPoly, frontCutZ);
+  if (shellPolygon.length < 3) return null;
+
+  const acuteLightwell = detectAcuteCornerLightwell(shellPolygon);
+  const rawShellArea = shoelaceArea(shellPolygon);
+  const shellAreaM2 = r2(Math.max(12, rawShellArea - (acuteLightwell?.areaM2 || 0)));
+  const utilizationPct = Math.min(96, Math.round((rawShellArea / landAreaM2) * 100));
+
+  const smartWedges: SmartWedgeZone[] = [];
+  if (coreBounds) {
+    // 1. Rear slanted utility wedge (between coreBounds.minZ and rear slanted edge, excluding acute skylight apex)
+    const rearDepth = coreBounds.minZ - polyMinZ;
+    if (rearDepth >= 0.75) {
+      const sampleZ = coreBounds.minZ - Math.min(rearDepth * 0.42, 1.35);
+      const sp = horizontalSpanAtZ(shellPolygon, sampleZ);
+      if (sp) {
+        // Shift center away from acute lightwell apex so utility area & skylight sit side-by-side cleanly!
+        let wedgeMinX = sp[0];
+        let wedgeMaxX = sp[1];
+        if (acuteLightwell) {
+          if (acuteLightwell.cx > (sp[0] + sp[1]) / 2) {
+            wedgeMaxX = Math.max(wedgeMinX + 1.2, acuteLightwell.cx - 0.6);
+          } else {
+            wedgeMinX = Math.min(wedgeMaxX - 1.2, acuteLightwell.cx + 0.6);
+          }
+        }
+        const w = r2(Math.max(1.0, wedgeMaxX - wedgeMinX));
+        const d = r2(Math.min(rearDepth, 2.4));
+        const area = r2(Math.max(1.5, (rawShellArea - (coreBounds.maxX - coreBounds.minX) * (coreBounds.maxZ - coreBounds.minZ)) * 0.52 - (acuteLightwell?.areaM2 || 0)));
+        if (area >= 1.5) {
+          smartWedges.push({
+            id: 'wedge-rear-utility',
+            kind: 'rear-utility',
+            labelFloor1: 'Khu bếp ướt & Giặt kho (tận dụng góc vát)',
+            labelUpper: 'Phòng thay đồ / Góc làm việc (tận dụng góc vát)',
+            cx: r2((wedgeMinX + wedgeMaxX) / 2),
+            cz: r2(sampleZ),
+            width: w,
+            depth: d,
+            areaM2: area,
+          });
+        }
+      }
+    }
+
+    // 2. Left & Right slanted widening strips -> Built-in flush cabinets ("Hệ tủ âm tường vát")
+    const midZ = (coreBounds.minZ + coreBounds.maxZ) / 2;
+    const midSpan = horizontalSpanAtZ(shellPolygon, midZ);
+    if (midSpan) {
+      const leftGap = coreBounds.minX - midSpan[0];
+      if (leftGap >= 0.35) {
+        const w = r2(Math.min(1.1, leftGap));
+        const d = r2(Math.max(2.0, (coreBounds.maxZ - coreBounds.minZ) * 0.62));
+        smartWedges.push({
+          id: 'wedge-cab-left',
+          kind: 'side-cabinet-left',
+          labelFloor1: 'Tủ âm tường & Kệ vát',
+          labelUpper: 'Tủ quần áo âm tường vát',
+          cx: r2(coreBounds.minX - w / 2 - 0.04),
+          cz: r2(midZ),
+          width: w,
+          depth: d,
+          areaM2: r2(w * d),
+        });
+      }
+      const rightGap = midSpan[1] - coreBounds.maxX;
+      if (rightGap >= 0.35) {
+        const w = r2(Math.min(1.1, rightGap));
+        const d = r2(Math.max(2.0, (coreBounds.maxZ - coreBounds.minZ) * 0.62));
+        smartWedges.push({
+          id: 'wedge-cab-right',
+          kind: 'side-cabinet-right',
+          labelFloor1: 'Tủ âm tường & Kho gầm vát',
+          labelUpper: 'Tủ quần áo âm tường vát',
+          cx: r2(coreBounds.maxX + w / 2 + 0.04),
+          cz: r2(midZ),
+          width: w,
+          depth: d,
+          areaM2: r2(w * d),
+        });
+      }
+    }
+  }
+
+  return {
+    shellPolygon,
+    shellAreaM2,
+    landAreaM2,
+    utilizationPct,
+    frontCutZ: r2(frontCutZ),
+    acuteLightwell,
+    smartWedges,
   };
 }

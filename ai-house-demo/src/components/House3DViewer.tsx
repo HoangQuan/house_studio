@@ -340,6 +340,8 @@ import {
 import { createFloorTileTexture, createTVScreenTexture, createWallpaperTexture } from '../utils/interiorTextures';
 import { computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts } from '../utils/layoutEngine';
+import { isIrregularLandPolygon } from '../utils/landPolygon';
+import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
 import { validateRoofTumBlocks } from '../utils/roofTumBlocks';
 import {
   fetchPublicCatalogAssets,
@@ -2456,9 +2458,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         addBox(envGroup, W + 0.4, 0.14, D + 0.4, 0, 0.05, 0, concreteMat);
       }
 
-      // Front yard paving + lighter pedestrian walkway strip
+      // Front yard paving + lighter pedestrian walkway strip (rectangular plots only; irregular plots build full polygon shell + acute skylight!)
+      const hasIrregularPlot = isIrregularLandPolygon(config.landPolygon);
+      const irregularShell3D =
+        hasIrregularPlot && config.landPolygon && buildingLayouts[0]
+          ? buildIrregularShellPlan(config.landPolygon, config.frontSetback, buildingLayouts[0].bounds)
+          : null;
       const yardCenterZ = frontZ + setback / 2;
-      if (setback > 1.2) {
+      if (!hasIrregularPlot && setback > 1.2) {
         addBox(
           envGroup,
           W - 0.24,
@@ -2561,7 +2568,22 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         emissiveIntensity: config.lighting === 'night' ? 2.4 : config.lighting === 'sunset' ? 1.2 : 0.25,
       });
 
-      addBox(houseGroup, houseW + 0.24, 0.38, houseD + 0.24, 0, 0.21, houseCenterZ, graniteMat);
+      if (irregularShell3D && irregularShell3D.shellPolygon.length >= 3) {
+        const plinthShape = new THREE.Shape();
+        irregularShell3D.shellPolygon.forEach((pt, idx) => {
+          if (idx === 0) plinthShape.moveTo(pt.x, -pt.z);
+          else plinthShape.lineTo(pt.x, -pt.z);
+        });
+        plinthShape.closePath();
+        const plinthGeo = new THREE.ExtrudeGeometry(plinthShape, { depth: 0.38, bevelEnabled: false });
+        plinthGeo.rotateX(-Math.PI / 2);
+        const plinthMesh = new THREE.Mesh(plinthGeo, graniteMat);
+        plinthMesh.position.y = 0.02;
+        plinthMesh.receiveShadow = true;
+        houseGroup.add(plinthMesh);
+      } else {
+        addBox(houseGroup, houseW + 0.24, 0.38, houseD + 0.24, 0, 0.21, houseCenterZ, graniteMat);
+      }
 
       // 3-step architectural entrance stairs (Bậc tam cấp)
       const stepW = Math.min(houseW * 0.52, 3.2);
@@ -2602,6 +2624,113 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const fBackZ = flBounds ? flBounds.minZ : backZ;
         const fLeftX = flBounds ? flBounds.minX : -houseW / 2;
         const fRightX = flBounds ? flBounds.maxX : houseW / 2;
+
+        // Full-Utilization Polygon Building Shell (ONLY for irregular plots — zero impact on rectangular houses!):
+        // Extrudes floor slab, slanted boundary exterior walls, roof cap, built-in slanted cabinets & acute-corner skylight!
+        if (irregularShell3D && irregularShell3D.shellPolygon.length >= 3) {
+          const sp = irregularShell3D.shellPolygon;
+          const shellShape = new THREE.Shape();
+          sp.forEach((pt, idx) => {
+            if (idx === 0) shellShape.moveTo(pt.x, -pt.z);
+            else shellShape.lineTo(pt.x, -pt.z);
+          });
+          shellShape.closePath();
+
+          // Extended tiled interior floor slab covering 100% of the irregular shell
+          const shellFloorGeo = new THREE.ExtrudeGeometry(shellShape, { depth: 0.14, bevelEnabled: false });
+          shellFloorGeo.rotateX(-Math.PI / 2);
+          const shellFloorMesh = new THREE.Mesh(shellFloorGeo, f === 0 ? tileFloorMat : woodFloorMat);
+          shellFloorMesh.position.y = yBase - 0.02;
+          shellFloorMesh.receiveShadow = true;
+          shellFloorMesh.userData.walkableFloor = true;
+          shellFloorMesh.userData.floorNumber = f + 1;
+          houseGroup.add(shellFloorMesh);
+
+          // Slanted perimeter exterior walls flush along every side/rear boundary of the irregular plot
+          for (let ei = 0; ei < sp.length; ei++) {
+            const a = sp[ei];
+            const b = sp[(ei + 1) % sp.length];
+            const len = Math.hypot(b.x - a.x, b.z - a.z);
+            if (len < 0.25) continue;
+            // Skip front horizontal cut edge (handled by main front facade with doors/windows!)
+            const isFrontCutEdge =
+              Math.abs(a.z - irregularShell3D.frontCutZ) < 0.15 &&
+              Math.abs(b.z - irregularShell3D.frontCutZ) < 0.15;
+            if (isFrontCutEdge) continue;
+
+            const wallMesh = new THREE.Mesh(new THREE.BoxGeometry(len, wallDisplayH, 0.18), mainWallMat);
+            wallMesh.position.set((a.x + b.x) / 2, wallDisplayMid, (a.z + b.z) / 2);
+            wallMesh.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
+            wallMesh.castShadow = true;
+            wallMesh.receiveShadow = true;
+            houseGroup.add(wallMesh);
+          }
+
+          // Smart interior wedges: built-in flush cabinetry & rear slanted utility furnishings (Cutaway/Inside)
+          if (cameraViewMode !== 'exterior') {
+            const builtInCabMat = new THREE.MeshStandardMaterial({ color: '#B58963', roughness: 0.65 });
+            const utilCounterMat = new THREE.MeshStandardMaterial({ color: '#E2DDD5', roughness: 0.45 });
+            irregularShell3D.smartWedges.forEach((w) => {
+              if (w.kind === 'side-cabinet-left' || w.kind === 'side-cabinet-right') {
+                const cabH = Math.min(wallDisplayH - 0.25, 2.15);
+                addBox(houseGroup, Math.max(0.32, w.width * 0.85), cabH, Math.max(1.2, w.depth * 0.82), w.cx, yBase + 0.12 + cabH / 2, w.cz, builtInCabMat);
+              } else if (w.kind === 'rear-utility') {
+                addBox(houseGroup, Math.max(0.9, w.width * 0.72), 0.85, Math.max(0.55, Math.min(0.85, w.depth * 0.48)), w.cx, yBase + 0.54, w.cz, utilCounterMat);
+              }
+              if (isCutawayTop) {
+                const wLbl = createRoomLabelSprite(
+                  w.kind === 'rear-utility' ? (f === 0 ? 'Khu phụ góc vát' : 'Thay đồ góc vát') : 'Tủ âm tường vát',
+                  `~${w.areaM2} m²`,
+                  0.52
+                );
+                wLbl.position.set(w.cx, yBase + wallDisplayH + 0.3, w.cz);
+                houseGroup.add(wLbl);
+              }
+            });
+
+            // Acute-corner triangular vertical Skylight Shaft + Floor 1 indoor greenery
+            if (irregularShell3D.acuteLightwell) {
+              const lw = irregularShell3D.acuteLightwell;
+              const skyGlassMat = new THREE.MeshStandardMaterial({
+                color: '#7DD3FC',
+                transparent: true,
+                opacity: 0.35,
+                roughness: 0.1,
+              });
+              const p1 = lw.vertices[1];
+              const p2 = lw.vertices[2];
+              const diagLen = Math.hypot(p2.x - p1.x, p2.z - p1.z);
+              if (diagLen > 0.4) {
+                const glassPart = new THREE.Mesh(new THREE.BoxGeometry(diagLen, wallDisplayH, 0.05), skyGlassMat);
+                glassPart.position.set((p1.x + p2.x) / 2, wallDisplayMid, (p1.z + p2.z) / 2);
+                glassPart.rotation.y = -Math.atan2(p2.z - p1.z, p2.x - p1.x);
+                houseGroup.add(glassPart);
+              }
+              if (f === 0) {
+                const plantGreen = new THREE.MeshStandardMaterial({ color: '#3F7D3A', roughness: 0.85 });
+                const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.45, 1), plantGreen);
+                bush.position.set(lw.cx, yBase + 0.65, lw.cz);
+                houseGroup.add(bush);
+              }
+              if (isCutawayTop) {
+                const sLbl = createRoomLabelSprite(`Giếng trời ${lw.angleDeg}°`, `${lw.areaM2} m²`, 0.5);
+                sLbl.position.set(lw.cx, yBase + wallDisplayH + 0.35, lw.cz);
+                houseGroup.add(sLbl);
+              }
+            }
+          }
+
+          // Full polygon roof cap + skylight frame on top floor in Exterior mode
+          if (f === visibleFloors - 1 && cameraViewMode === 'exterior') {
+            const roofSlabGeo = new THREE.ExtrudeGeometry(shellShape, { depth: 0.24, bevelEnabled: false });
+            roofSlabGeo.rotateX(-Math.PI / 2);
+            const roofSlabMesh = new THREE.Mesh(roofSlabGeo, roofMat);
+            roofSlabMesh.position.y = yBase + fH;
+            roofSlabMesh.castShadow = true;
+            roofSlabMesh.receiveShadow = true;
+            houseGroup.add(roofSlabMesh);
+          }
+        }
 
         // Interior floor slab (clickable for Matterport-style click-to-walk!)
         const floorSlabMesh = addBox(
@@ -3207,13 +3336,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           xCuts.push(curFloorSw.cx - curFloorSw.width / 2, curFloorSw.cx + curFloorSw.width / 2);
         }
 
-        // Left, Right & Back exterior walls split cleanly per room!
+        // Left, Right & Back exterior walls split cleanly per room (skipped for irregular polygon houses because the slanted shell walls ARE the single true exterior walls!)
         if (isTumTopFloor) {
           zCuts.push(tumFrontZ);
         }
-        buildSegmentedExteriorWall('left', 'z', fLeftX + wallT / 2, fBackZ, fFrontZ, zCuts);
-        buildSegmentedExteriorWall('right', 'z', fRightX - wallT / 2, fBackZ, fFrontZ, zCuts);
-        buildSegmentedExteriorWall('back', 'x', fBackZ + wallT / 2, fLeftX, fRightX, xCuts);
+        if (!irregularShell3D) {
+          buildSegmentedExteriorWall('left', 'z', fLeftX + wallT / 2, fBackZ, fFrontZ, zCuts);
+          buildSegmentedExteriorWall('right', 'z', fRightX - wallT / 2, fBackZ, fFrontZ, zCuts);
+          buildSegmentedExteriorWall('back', 'x', fBackZ + wallT / 2, fLeftX, fRightX, xCuts);
+        }
 
         // Dedicated Tum Penthouse Architecture on Top Floor — supports BOTH custom Parametric Blocks JSON (`blocks`) AND legacy parameter styles!
         if (isTumTopFloor && hasCustomTumBlocks) {
@@ -3784,7 +3915,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const sideWinH = Math.min(wallDisplayH - 0.7, 1.55 * winScale);
         const winCenterY = yBase + Math.min(wallDisplayH * 0.54, 1.75);
 
-        if (!isFullyOpenRooftop && sideWinCount > 0 && maxSideWinD > 0.55 && sideWinH > 0.5) {
+        if (!irregularShell3D && !isFullyOpenRooftop && sideWinCount > 0 && maxSideWinD > 0.55 && sideWinH > 0.5) {
           const leftRooms = floorRoomsForWin
             .filter((r) => Math.abs((r.cx - r.width / 2) - (fLeftX + wallT)) < 0.45 && r.depth >= 1.4)
             .sort((a, b) => b.cz - a.cz);
@@ -3854,7 +3985,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
 
         // Back wall windows (-Z outward, centered strictly inside each rear room!)
-        if (!isFullyOpenRooftop && sideWinH > 0.5) {
+        if (!irregularShell3D && !isFullyOpenRooftop && sideWinH > 0.5) {
           const backRooms = floorRoomsForWin
             .filter((r) => Math.abs((r.cz - r.depth / 2) - (fBackZ + wallT)) < 0.45 && r.width >= 1.2)
             .sort((a, b) => a.cx - b.cx);
@@ -8510,6 +8641,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         powerOn: meta.isDoor || kind === 'wall-custom' ? false : true,
         doorMechanism: kind === 'door-double' ? 'sliding' : 'swing',
         scaleW: 1,
+        catalogAssetId: dbMeta?.id,
+        pricingMaterialId: dbMeta?.pricing_material_id || undefined,
       };
       onUpdateInterior?.({
         placedItems: [...(config.interior?.placedItems || []), newItem],

@@ -72,10 +72,12 @@ import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES, HouseTemplate } from './data/hous
 import { analyzeInitialDesignPrompt, chatAndPatchHouse, generateLandComposite } from './services/geminiService';
 import {
   fetchDesignFromBackend,
+  fetchPublicCatalogAssets,
   fetchPublicPricingMaterials,
   fetchPublicTemplates,
   getGuestSessionId,
   getSavedServerDesignId,
+  PublicCatalogAssetRow,
   PublicPricingMaterial,
   renameDesignApi,
   syncDesignToBackend,
@@ -1220,6 +1222,7 @@ export default function App() {
   };
 
   const [pricingMaterials, setPricingMaterials] = useState<PublicPricingMaterial[]>([]);
+  const [publicCatalogAssets, setPublicCatalogAssets] = useState<PublicCatalogAssetRow[]>([]);
   const [pendingRoofTradeoff, setPendingRoofTradeoff] = useState<{
     patch: Partial<HouseConfig>;
     beforeBeds: number;
@@ -1266,6 +1269,9 @@ export default function App() {
     fetchPublicPricingMaterials().then((rows) => {
       if (rows.length > 0) setPricingMaterials(rows);
     });
+    fetchPublicCatalogAssets().then((rows) => {
+      if (rows.length > 0) setPublicCatalogAssets(rows);
+    });
   }, []);
 
   const buildingLayouts = useMemo(() => computeBuildingLayout(config), [config]);
@@ -1290,11 +1296,18 @@ export default function App() {
     };
   }, [allRooms, config.bedrooms, config.bathrooms]);
   const floorSummaries = useMemo(() => generateFloorSummaries(config), [config]);
-  const paintEstimate = useMemo(() => calculatePaintEstimate(config, pricingMaterials), [config, pricingMaterials]);
+  const paintEstimate = useMemo(
+    () =>
+      calculatePaintEstimate(config, pricingMaterials, {
+        catalogAssets: publicCatalogAssets,
+      }),
+    [config, pricingMaterials, publicCatalogAssets]
+  );
 
-  const handleLandPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const [isDraggingLandPhoto, setIsDraggingLandPhoto] = useState(false);
+
+  const loadLandPhotoFile = useCallback((file: File) => {
+    if (!file || !file.type.startsWith('image/')) return;
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -1302,9 +1315,47 @@ export default function App() {
         setHasCustomLandPhoto(true);
         setManualLandPreset(null);
         setCompositeImage('');
+        showToast('✓ Đã nhận ảnh khu đất thật!');
       }
     };
     reader.readAsDataURL(file);
+  }, []);
+
+  // Allow Ctrl+V / Cmd+V pasting a land photo directly when on Step 1 -> "Ảnh khu đất" tab
+  useEffect(() => {
+    if (step !== 1 || step1LeftTab !== 'photo') return;
+    const onPaste = (e: ClipboardEvent) => {
+      const cd = e.clipboardData;
+      if (!cd) return;
+      if (cd.files && cd.files.length > 0) {
+        const imgFile = Array.from(cd.files).find((f) => f.type.startsWith('image/'));
+        if (imgFile) {
+          e.preventDefault();
+          loadLandPhotoFile(imgFile);
+          return;
+        }
+      }
+      const items = cd.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type?.startsWith('image/')) {
+          const f = items[i].getAsFile();
+          if (f) {
+            e.preventDefault();
+            loadLandPhotoFile(f);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [step, step1LeftTab, loadLandPhotoFile]);
+
+  const handleLandPhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    loadLandPhotoFile(file);
   };
 
   const handleGenerateComposite = async (switchToCompositeTab = true, forceLocal3DOverlay = false) => {
@@ -1560,6 +1611,24 @@ export default function App() {
           setCutawayFloor(1.5);
         }
       }
+      // Detect when user asked to enable a feature that is ALREADY active on the current design so we give a helpful, clear reply instead of a generic "no change" warning!
+      let alreadyActiveHint = '';
+      if (verifiedChanges.length === 0 && res.patch) {
+        if (res.patch.hasMezzanine === true && config.hasMezzanine) {
+          alreadyActiveHint =
+            'ℹ️ Ngôi nhà hiện đã có sẵn **Tầng lửng** rồi bạn nhé! Bạn có thể bấm tab "Tầng lửng" ở phía trên để xem mặt cắt, hoặc gõ "thêm phòng ngủ trên tầng lửng" / "thêm giường lên tầng lửng".';
+        } else if (res.patch.hasBasement === true && config.hasBasement) {
+          alreadyActiveHint = 'ℹ️ Ngôi nhà hiện đã có sẵn **Tầng bán hầm** rồi bạn nhé!';
+        } else if (res.patch.hasElevator === true && config.hasElevator) {
+          alreadyActiveHint = 'ℹ️ Ngôi nhà hiện đã có sẵn **Thang máy gia đình** rồi bạn nhé!';
+        } else if (res.patch.roofType === 'tum-terrace' && config.roofType === 'tum-terrace') {
+          alreadyActiveHint =
+            'ℹ️ Tầng trên cùng hiện đã là **Tầng tum + Sân thượng mở** rồi bạn nhé! Bạn có thể chọn đổi kiểu tum hoặc đặt thêm giàn phơi / cây xanh lên sân thượng.';
+        } else if (res.patch.hasPool === true && config.hasPool) {
+          alreadyActiveHint = 'ℹ️ Ngôi nhà hiện đã có sẵn **Hồ bơi** rồi bạn nhé!';
+        }
+      }
+
       setMessages((prev) => [
         ...prev,
         {
@@ -1568,7 +1637,8 @@ export default function App() {
           content:
             verifiedChanges.length > 0
               ? res.reply
-              : `⚠️ Hiện chưa có thông số 2D/3D nào thay đổi từ yêu cầu này (hoặc đã trùng với cấu hình hiện tại). Bạn có thể thử yêu cầu cụ thể như "nới hành lang lên 1,2m", "WC rộng 1,3m", "đổi lan can kính", "thêm phòng làm việc tầng 2", hoặc chỉnh trực tiếp trên mặt bằng 2D/3D.`,
+              : alreadyActiveHint ||
+                `⚠️ Hiện chưa có thông số 2D/3D nào thay đổi từ yêu cầu này (hoặc đã trùng với cấu hình hiện tại). Bạn có thể thử yêu cầu cụ thể như "nới hành lang lên 1,2m", "WC rộng 1,3m", "đổi lan can kính", "thêm phòng làm việc tầng 2", hoặc chỉnh trực tiếp trên mặt bằng 2D/3D.`,
           appliedChanges: verifiedChanges.length > 0 ? verifiedChanges : undefined,
           timestamp: Date.now(),
         },
@@ -2739,27 +2809,56 @@ export default function App() {
 
                 {step1LeftTab === 'photo' ? (
                   <>
-                    <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-stone-100 border-2 border-dashed border-stone-300 group">
+                    <div
+                      onDragOver={(e) => {
+                        if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'copy';
+                          if (!isDraggingLandPhoto) setIsDraggingLandPhoto(true);
+                        }
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setIsDraggingLandPhoto(false);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDraggingLandPhoto(false);
+                        const file = e.dataTransfer.files?.[0];
+                        if (file) loadLandPhotoFile(file);
+                      }}
+                      className={`relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-stone-100 border-2 border-dashed group transition-all ${
+                        isDraggingLandPhoto ? 'border-amber-500 ring-2 ring-amber-400/50 bg-amber-50' : 'border-stone-300'
+                      }`}
+                    >
                       {landPhoto ? (
                         <>
                           <img src={landPhoto} alt="Khu đất" className="w-full h-full object-cover" />
                           {!hasCustomLandPhoto && (
                             <div className="absolute top-2 left-2 px-2 py-1 rounded-lg bg-stone-900/80 text-white text-[10px] font-semibold backdrop-blur-xs pointer-events-none">
-                              Ảnh minh họa · AI chỉ đọc ảnh khi bạn tải ảnh đất thật lên
+                              Ảnh minh họa · Tải, kéo thả hoặc dán (Ctrl/Cmd+V) ảnh đất thật
                             </div>
                           )}
                         </>
                       ) : (
                         <div className="w-full h-full flex flex-col items-center justify-center text-stone-400">
                           <ImageIcon className="w-9 h-9 mb-1.5" />
-                          <span className="text-xs">Chưa có ảnh khu đất</span>
+                          <span className="text-xs">Kéo thả hoặc dán (Ctrl/Cmd+V) ảnh khu đất</span>
+                        </div>
+                      )}
+
+                      {isDraggingLandPhoto && (
+                        <div className="pointer-events-none absolute inset-0 z-20 bg-amber-50/90 flex flex-col items-center justify-center gap-1 text-amber-950 font-bold text-xs">
+                          <Upload className="w-6 h-6 text-amber-600 animate-bounce" />
+                          Thả ảnh khu đất vào đây
                         </div>
                       )}
 
                       <label className="absolute inset-0 bg-stone-900/0 group-hover:bg-stone-900/40 transition-all flex items-center justify-center cursor-pointer">
                         <span className="opacity-0 group-hover:opacity-100 transition-opacity bg-white text-stone-900 px-3.5 py-2 rounded-xl text-xs font-semibold shadow-md flex items-center gap-2">
                           <Upload className="w-3.5 h-3.5" />
-                          Tải ảnh khu đất từ máy
+                          Tải / Kéo thả / Dán ảnh khu đất
                         </span>
                         <input type="file" accept="image/*" onChange={handleLandPhotoUpload} className="hidden" />
                       </label>
@@ -4128,6 +4227,40 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Detailed DB-Driven Cost Breakdown Table (bound by pricing_material_id & catalog_asset_id) */}
+                  {paintEstimate.costBreakdown && paintEstimate.costBreakdown.length > 0 && (
+                    <div className="rounded-xl border border-stone-200 overflow-hidden bg-white">
+                      <div className="px-3.5 py-2 bg-stone-50 border-b border-stone-200 flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-stone-800">
+                          Bảng kê chi tiết theo đơn giá hệ thống ({paintEstimate.costBreakdown.length} hạng mục)
+                        </span>
+                        {paintEstimate.catalogItemsCostVND > 0 && (
+                          <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                            Đồ nội thất đặt thêm: {formatVND(paintEstimate.catalogItemsCostVND)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="divide-y divide-stone-100">
+                        {paintEstimate.costBreakdown.map((line) => (
+                          <div
+                            key={line.id}
+                            className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-stone-800 truncate">{line.label}</div>
+                              <div className="text-[10.5px] text-stone-500">
+                                {line.quantity} {line.unit} × {formatVND(line.unitPriceVND)}
+                              </div>
+                            </div>
+                            <span className="font-bold text-stone-900 whitespace-nowrap shrink-0">
+                              {formatVND(line.subtotalVND)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="p-3.5 rounded-xl bg-stone-900 text-stone-100 flex flex-wrap items-center justify-between gap-2">
                     <div>

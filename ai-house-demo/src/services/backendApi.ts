@@ -472,11 +472,13 @@ export interface PublicPricingMaterial {
   unit_price: number;
   coverage_rate?: number | null;
   description: string;
+  owner_company_id?: string | null;
 }
 
-export async function fetchPublicPricingMaterials(): Promise<PublicPricingMaterial[]> {
+export async function fetchPublicPricingMaterials(companyId?: string | null): Promise<PublicPricingMaterial[]> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/catalog/pricing`);
+    const qs = companyId ? `?company_id=${encodeURIComponent(companyId)}` : '';
+    const res = await fetch(`${API_BASE}/api/v1/catalog/pricing${qs}`);
     if (!res.ok) return [];
     return (await res.json()) as PublicPricingMaterial[];
   } catch {
@@ -560,6 +562,9 @@ export interface PublicCatalogAssetRow {
   thumbnail_url: string;
   default_color?: string | null;
   metadata_json?: Record<string, unknown>;
+  pricing_material_id?: string | null;
+  unit_price?: number | null;
+  owner_company_id?: string | null;
 }
 
 let cachedCatalogAssets: PublicCatalogAssetRow[] | null = null;

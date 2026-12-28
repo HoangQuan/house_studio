@@ -124,6 +124,10 @@ export interface PlacedCatalogItem {
   doorMechanism?: DoorMechanism;
   doorMaterial?: DoorMaterial;
   scaleW?: number;
+  /** Exact DB ID of the catalog_assets row (supports per-company custom items) */
+  catalogAssetId?: string;
+  /** Exact DB ID of the linked pricing_materials row for cost estimation */
+  pricingMaterialId?: string;
 }
 export type TVChannel = 'nature' | 'cinema' | 'art';
 export type TVMountType = 'wall' | 'stand';
@@ -425,6 +429,20 @@ export interface FloorSummary {
   rooms: string[];
 }
 
+export interface CostLineItem {
+  id: string;
+  label: string;
+  category: 'construction' | 'paint' | 'finishing' | 'addon' | 'furniture';
+  pricingMaterialId?: string;
+  catalogAssetId?: string;
+  pricingCode?: string;
+  quantity: number;
+  unit: string;
+  unitPriceVND: number;
+  subtotalVND: number;
+  isCompanyCustom?: boolean;
+}
+
 export interface PaintEstimate {
   exteriorWallAreaM2: number;
   interiorWallAreaM2: number;
@@ -436,6 +454,8 @@ export interface PaintEstimate {
   estimatedPaintCostVND: number;
   railingLengthM: number;
   estimatedRailingCostVND: number;
+  catalogItemsCostVND: number;
   estimatedBuildCostMinVND: number;
   estimatedBuildCostMaxVND: number;
+  costBreakdown: CostLineItem[];
 }

@@ -46,6 +46,10 @@ def _ensure_incremental_columns() -> None:
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS address VARCHAR(300)",
         "ALTER TABLE house_templates ADD COLUMN IF NOT EXISTS view_count INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE pricing_materials ADD COLUMN IF NOT EXISTS owner_company_id VARCHAR(120)",
+        "ALTER TABLE catalog_assets ADD COLUMN IF NOT EXISTS pricing_material_id UUID",
+        "ALTER TABLE catalog_assets ADD COLUMN IF NOT EXISTS unit_price DOUBLE PRECISION",
+        "ALTER TABLE catalog_assets ADD COLUMN IF NOT EXISTS owner_company_id VARCHAR(120)",
     ]
     with engine.begin() as conn:
         for sql in stmts:

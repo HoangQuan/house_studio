@@ -1876,6 +1876,51 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   className="mt-1 w-full px-3 py-2 rounded-xl border border-stone-200 font-mono"
                 />
               </label>
+
+              {/* Cost Estimation Binding: Link directly to a pricing_materials row ID OR set per-item unit_price */}
+              <div className="col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                <label className="block">
+                  <span className="font-semibold text-emerald-950 text-[11px]">
+                    💰 Gắn hạng mục đơn giá dự toán (ID)
+                  </span>
+                  <select
+                    value={editingCat.pricing_material_id || ''}
+                    onChange={(e) =>
+                      setEditingCat({
+                        ...editingCat,
+                        pricing_material_id: e.target.value || null,
+                      })
+                    }
+                    className="mt-1 w-full px-2.5 py-2 rounded-xl border border-emerald-300 bg-white text-xs text-stone-800"
+                  >
+                    <option value="">— Không gắn (dùng đơn giá riêng bên cạnh) —</option>
+                    {pricingItems.map((pm) => (
+                      <option key={pm.id} value={pm.id}>
+                        {pm.name} ({pm.unit_price.toLocaleString('vi-VN')} {pm.unit})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-emerald-950 text-[11px]">
+                    Hoặc Đơn giá riêng của vật phẩm (VNĐ)
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={50000}
+                    placeholder="VD: 15000000"
+                    value={editingCat.unit_price ?? ''}
+                    onChange={(e) =>
+                      setEditingCat({
+                        ...editingCat,
+                        unit_price: e.target.value === '' ? null : Math.max(0, Number(e.target.value)),
+                      })
+                    }
+                    className="mt-1 w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white font-mono text-xs"
+                  />
+                </label>
+              </div>
               <div className="block col-span-2">
                 <span className="font-semibold text-stone-600">URL Ảnh xem trước (`thumbnail_url`)</span>
                 <div className="mt-1.5 flex items-center gap-2.5">

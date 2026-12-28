@@ -1,14 +1,18 @@
-import React, { useRef, useState } from 'react';
-import { Check, MousePointer2, PenTool, Pencil, RotateCcw, Undo2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Camera, Check, Loader2, MousePointer2, PenTool, Pencil, RotateCcw, Undo2 } from 'lucide-react';
 import { Point2D } from '../types/house';
+import { extractLandPolygonFromPhoto } from '../services/geminiService';
 import {
   computePolygonArea,
   createLandPreset,
+  createQuadFromEdgesAndAngles,
   createRectPolygon,
   edgeLength,
+  isIrregularLandPolygon,
   LandPresetType,
   simplifyFreehandPolygon,
 } from '../utils/landPolygon';
+import { buildIrregularShellPlan, solveInscribedHouseFootprint } from '../utils/layoutEngine/polygonSolver';
 
 interface LandPolygonEditorProps {
   polygon: Point2D[];
@@ -23,6 +27,7 @@ const PRESETS: Array<{ id: LandPresetType; label: string }> = [
   { id: 'rectangle', label: 'Vuông' },
   { id: 'wider-back', label: 'Nở hậu' },
   { id: 'narrower-back', label: 'Tóp hậu' },
+  { id: 'skewed-trapezoid', label: 'Thang lệch' },
   { id: 'chamfer', label: 'Vát góc' },
   { id: 'l-shape', label: 'Chữ L' },
 ];
@@ -37,6 +42,122 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
   const initialDimsRef = useRef({ w: landWidth, d: landDepth });
   const [tool, setTool] = useState<DrawTool>('edit');
   const [snapGrid, setSnapGrid] = useState<boolean>(true);
+  const [showQuadInput, setShowQuadInput] = useState<boolean>(false);
+  const [quadFront, setQuadFront] = useState<string>('4.2');
+  const [quadLeft, setQuadLeft] = useState<string>('13');
+  const [quadRight, setQuadRight] = useState<string>('17');
+  const [quadAngleA, setQuadAngleA] = useState<string>('95');
+  const [quadAngleB, setQuadAngleB] = useState<string>('95');
+  const [isReadingPhoto, setIsReadingPhoto] = useState<boolean>(false);
+  const [isDraggingPhotoOver, setIsDraggingPhotoOver] = useState<boolean>(false);
+  const [photoScanMsg, setPhotoScanMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+
+  const processLandSketchFile = useCallback(
+    async (file: File) => {
+      if (!file || !file.type.startsWith('image/')) {
+        setPhotoScanMsg({ kind: 'err', text: 'Vui lòng chọn, kéo thả hoặc dán tệp hình ảnh (PNG, JPG, WebP...).' });
+        return;
+      }
+      setIsReadingPhoto(true);
+      setPhotoScanMsg(null);
+      try {
+        // Compress camera/sketch photo to <= 1280px JPEG so mobile uploads are fast & reliable
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('Không đọc được file ảnh'));
+          reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => resolve(String(reader.result));
+            img.onload = () => {
+              const maxDim = 1280;
+              const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+              const canvas = document.createElement('canvas');
+              canvas.width = Math.max(1, Math.round(img.width * scale));
+              canvas.height = Math.max(1, Math.round(img.height * scale));
+              const ctx = canvas.getContext('2d');
+              if (!ctx) {
+                resolve(String(reader.result));
+                return;
+              }
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+              resolve(canvas.toDataURL('image/jpeg', 0.85));
+            };
+            img.src = String(reader.result);
+          };
+          reader.readAsDataURL(file);
+        });
+
+        const res = await extractLandPolygonFromPhoto(dataUrl);
+        if (res.ok && res.polygon && res.polygon.length >= 3) {
+          onChange(res.polygon);
+          setTool('edit');
+          if (res.quad) {
+            setQuadFront(String(res.quad.frontW));
+            setQuadLeft(String(res.quad.leftLen));
+            setQuadRight(String(res.quad.rightLen));
+            setQuadAngleA(String(res.quad.angleA));
+            setQuadAngleB(String(res.quad.angleB));
+            setShowQuadInput(true);
+          }
+          setPhotoScanMsg({ kind: 'ok', text: `✨ ${res.summary}` });
+        } else {
+          setPhotoScanMsg({
+            kind: 'err',
+            text: res.errorNotice || 'Chưa đọc được kích thước mảnh đất từ ảnh này.',
+          });
+        }
+      } catch {
+        setPhotoScanMsg({
+          kind: 'err',
+          text: 'Không thể xử lý ảnh tải lên. Bạn hãy thử ảnh khác hoặc nhập số đo thủ công nhé.',
+        });
+      } finally {
+        setIsReadingPhoto(false);
+      }
+    },
+    [onChange]
+  );
+
+  const handleLandSketchPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processLandSketchFile(file);
+  };
+
+  // Allow Ctrl+V / Cmd+V pasting an image directly (supports BOTH screenshots in clipboardData.items AND copied files from Finder/Explorer in clipboardData.files!)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const cd = e.clipboardData;
+      if (!cd) return;
+      if (cd.files && cd.files.length > 0) {
+        const imgFile = Array.from(cd.files).find((f) => f.type.startsWith('image/'));
+        if (imgFile) {
+          e.preventDefault();
+          void processLandSketchFile(imgFile);
+          return;
+        }
+      }
+      const items = cd.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void processLandSketchFile(file);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [processLandSketchFile]);
 
   // Edit mode states
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
@@ -210,6 +331,22 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
   };
 
   const areaM2 = computePolygonArea(polygon);
+  const isIrregular = isIrregularLandPolygon(polygon);
+  const inscribedPreview = isIrregular ? solveInscribedHouseFootprint(polygon, 2.2, 1.0) : null;
+  const shellPreview = isIrregular
+    ? buildIrregularShellPlan(
+        polygon,
+        2.2,
+        inscribedPreview
+          ? {
+              minX: inscribedPreview.minX,
+              maxX: inscribedPreview.maxX,
+              minZ: inscribedPreview.minZ,
+              maxZ: inscribedPreview.maxZ,
+            }
+          : undefined
+      )
+    : null;
   const pointsAttr = polygon.map((p) => `${toSvgX(p.x)},${toSvgY(p.z)}`).join(' ');
   const isNearStartPoint =
     tool === 'polyline' &&
@@ -218,10 +355,45 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
     Math.hypot(hoverWorld.x - draftPoints[0].x, hoverWorld.z - draftPoints[0].z) <= 0.9;
 
   return (
-    <div className="space-y-2.5">
-      {/* Mode Toolbar: Edit | Click-by-Click Bent Draw | Freehand Sketch */}
+    <div
+      className={`relative space-y-2.5 rounded-2xl transition-all ${
+        isDraggingPhotoOver ? 'ring-2 ring-amber-500 ring-offset-2 bg-amber-50/40' : ''
+      }`}
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!isDraggingPhotoOver) setIsDraggingPhotoOver(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsDraggingPhotoOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingPhotoOver(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file) {
+          void processLandSketchFile(file);
+        }
+      }}
+    >
+      {isDraggingPhotoOver && (
+        <div className="pointer-events-none absolute inset-0 z-30 rounded-2xl bg-amber-50/92 border-2 border-dashed border-amber-500 flex flex-col items-center justify-center gap-2 p-4 text-center">
+          <Camera className="w-8 h-8 text-amber-600 animate-bounce" />
+          <div className="text-sm font-extrabold text-amber-950">
+            Thả ảnh sổ đỏ hoặc bản vẽ tay vào đây
+          </div>
+          <div className="text-xs text-amber-800">
+            AI sẽ tự đọc kích thước cạnh &amp; góc rồi dựng mảnh đất 2D ngay!
+          </div>
+        </div>
+      )}
+      {/* Mode Toolbar: Edit | Click-by-Click Bent Draw | Freehand Sketch | AI Photo Scan */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+        <div className="flex flex-wrap items-center gap-1 bg-stone-100 p-1 rounded-xl">
           <button
             type="button"
             onClick={() => {
@@ -261,6 +433,27 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
             <Pencil className="w-3.5 h-3.5" />
             Vẽ tay tự do
           </button>
+          <button
+            type="button"
+            disabled={isReadingPhoto}
+            onClick={() => photoInputRef.current?.click()}
+            title="Chụp ảnh sổ đỏ hoặc bản vẽ tay kích thước mảnh đất để AI tự dựng đa giác 2D"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-600 hover:to-amber-500 text-stone-950 shadow-xs disabled:opacity-60 transition-all cursor-pointer"
+          >
+            {isReadingPhoto ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Camera className="w-3.5 h-3.5" />
+            )}
+            <span>{isReadingPhoto ? 'AI đang đọc ảnh...' : 'Chụp sổ đỏ / Vẽ tay'}</span>
+          </button>
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleLandSketchPhotoUpload}
+            className="hidden"
+          />
         </div>
 
         <label className="flex items-center gap-1.5 text-[11px] font-medium text-stone-600 cursor-pointer select-none">
@@ -274,30 +467,156 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
         </label>
       </div>
 
-      {/* Sub-bar: Presets (in Edit mode) OR Polyline Actions (in Polyline mode) */}
-      {tool === 'edit' ? (
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex flex-wrap gap-1">
-            {PRESETS.map((pr) => (
-              <button
-                key={pr.id}
-                type="button"
-                onClick={() => onChange(createLandPreset(pr.id, Math.max(4, landWidth), Math.max(10, landDepth)))}
-                className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-stone-100 hover:bg-stone-900 hover:text-white text-stone-700 transition-colors cursor-pointer"
-              >
-                {pr.label}
-              </button>
-            ))}
-          </div>
+      <div className="text-[10.5px] text-amber-900 bg-amber-50/70 border border-amber-200/80 rounded-lg px-2.5 py-1 flex items-center justify-between gap-2">
+        <span>💡 Mẹo: <strong>Dán (Ctrl/Cmd+V)</strong> hoặc <strong>kéo thả ảnh sổ đỏ / bản vẽ tay</strong> thẳng vào khung này để AI tự vẽ!</span>
+      </div>
+
+      {photoScanMsg && (
+        <div
+          className={`flex items-start justify-between gap-2 px-3 py-2 rounded-xl text-[11px] border ${
+            photoScanMsg.kind === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-950 font-medium'
+              : 'bg-amber-50 border-amber-300 text-amber-950 font-medium'
+          }`}
+        >
+          <span>{photoScanMsg.text}</span>
           <button
             type="button"
-            onClick={() => onChange(createRectPolygon(initialDimsRef.current.w, initialDimsRef.current.d))}
-            title={`Đặt lại hình chữ nhật gốc (${initialDimsRef.current.w}×${initialDimsRef.current.d}m)`}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-stone-500 hover:bg-stone-100 cursor-pointer"
+            onClick={() => setPhotoScanMsg(null)}
+            className="text-stone-500 hover:text-stone-800 cursor-pointer shrink-0 font-bold"
           >
-            <RotateCcw className="w-3 h-3" />
-            Reset
+            ✕
           </button>
+        </div>
+      )}
+
+      {/* Sub-bar: Presets (in Edit mode) OR Polyline Actions (in Polyline mode) */}
+      {tool === 'edit' ? (
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap gap-1">
+              {PRESETS.map((pr) => (
+                <button
+                  key={pr.id}
+                  type="button"
+                  onClick={() => onChange(createLandPreset(pr.id, Math.max(4, landWidth), Math.max(10, landDepth)))}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                    pr.id === 'skewed-trapezoid'
+                      ? 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-500 hover:text-white'
+                      : 'bg-stone-100 hover:bg-stone-900 hover:text-white text-stone-700'
+                  }`}
+                >
+                  {pr.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowQuadInput((v) => !v)}
+                className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                  showQuadInput
+                    ? 'bg-stone-900 text-amber-300 border-stone-900'
+                    : 'bg-white text-stone-700 border-stone-200 hover:border-stone-400'
+                }`}
+              >
+                📐 Nhập sổ đỏ
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChange(createRectPolygon(initialDimsRef.current.w, initialDimsRef.current.d))}
+              title={`Đặt lại hình chữ nhật gốc (${initialDimsRef.current.w}×${initialDimsRef.current.d}m)`}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-stone-500 hover:bg-stone-100 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset
+            </button>
+          </div>
+
+          {showQuadInput && (
+            <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-2.5 space-y-2">
+              <div className="text-[11px] font-bold text-amber-950">
+                Nhập 4 cạnh &amp; 2 góc mặt tiền theo sổ đỏ (đất méo / hình thang lệch):
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                <label className="text-[10px] text-stone-600 flex flex-col gap-0.5">
+                  <span>Mặt tiền (m)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={quadFront}
+                    onChange={(e) => setQuadFront(e.target.value)}
+                    className="px-1.5 py-1 rounded-lg bg-white border border-stone-300 text-xs font-semibold text-stone-900"
+                  />
+                </label>
+                <label className="text-[10px] text-stone-600 flex flex-col gap-0.5">
+                  <span>Cạnh trái (m)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={quadLeft}
+                    onChange={(e) => setQuadLeft(e.target.value)}
+                    className="px-1.5 py-1 rounded-lg bg-white border border-stone-300 text-xs font-semibold text-stone-900"
+                  />
+                </label>
+                <label className="text-[10px] text-stone-600 flex flex-col gap-0.5">
+                  <span>Cạnh phải (m)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={quadRight}
+                    onChange={(e) => setQuadRight(e.target.value)}
+                    className="px-1.5 py-1 rounded-lg bg-white border border-stone-300 text-xs font-semibold text-stone-900"
+                  />
+                </label>
+                <label className="text-[10px] text-stone-600 flex flex-col gap-0.5">
+                  <span>Góc trái (°)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={quadAngleA}
+                    onChange={(e) => setQuadAngleA(e.target.value)}
+                    className="px-1.5 py-1 rounded-lg bg-white border border-stone-300 text-xs font-semibold text-stone-900"
+                  />
+                </label>
+                <label className="text-[10px] text-stone-600 flex flex-col gap-0.5">
+                  <span>Góc phải (°)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={quadAngleB}
+                    onChange={(e) => setQuadAngleB(e.target.value)}
+                    className="px-1.5 py-1 rounded-lg bg-white border border-stone-300 text-xs font-semibold text-stone-900"
+                  />
+                </label>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-amber-800">
+                  Mẹo: góc &gt; 90° là nở hậu, góc &lt; 90° là tóp hậu.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = (s: string, fb: number) => {
+                      const v = parseFloat(s.replace(',', '.'));
+                      return Number.isFinite(v) ? v : fb;
+                    };
+                    onChange(
+                      createQuadFromEdgesAndAngles(
+                        p(quadFront, 4.2),
+                        p(quadLeft, 13),
+                        p(quadRight, 17),
+                        p(quadAngleA, 95),
+                        p(quadAngleB, 95)
+                      )
+                    );
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Áp dụng sổ đỏ
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : tool === 'polyline' ? (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-xl">
@@ -598,15 +917,106 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
             />
           )}
 
+          {/* Live Full-Utilization Polygon Shell + Squared Core + Acute Skylight Preview (ONLY when land polygon is irregular!) */}
+          {tool === 'edit' && shellPreview && (
+            <g pointerEvents="none">
+              {/* Full built shell polygon flush with slanted plot boundaries */}
+              <polygon
+                points={shellPreview.shellPolygon.map((p) => `${toSvgX(p.x)},${toSvgY(p.z)}`).join(' ')}
+                fill="rgba(16, 185, 129, 0.16)"
+                stroke="#059669"
+                strokeWidth={2.2}
+              />
+              {/* Squared ergonomic interior core rooms */}
+              {inscribedPreview && (
+                <rect
+                  x={toSvgX(inscribedPreview.minX)}
+                  y={toSvgY(inscribedPreview.minZ)}
+                  width={Math.max(4, toSvgX(inscribedPreview.maxX) - toSvgX(inscribedPreview.minX))}
+                  height={Math.max(4, toSvgY(inscribedPreview.maxZ) - toSvgY(inscribedPreview.minZ))}
+                  fill="rgba(255, 255, 255, 0.35)"
+                  stroke="#047857"
+                  strokeWidth={1.3}
+                  strokeDasharray="5 4"
+                  rx={2}
+                />
+              )}
+              {/* Acute corner skylight shaft */}
+              {shellPreview.acuteLightwell && (
+                <g>
+                  <polygon
+                    points={shellPreview.acuteLightwell.vertices.map((p) => `${toSvgX(p.x)},${toSvgY(p.z)}`).join(' ')}
+                    fill="rgba(14, 165, 233, 0.25)"
+                    stroke="#0284C7"
+                    strokeWidth={1.5}
+                  />
+                  <text
+                    x={toSvgX(shellPreview.acuteLightwell.cx)}
+                    y={toSvgY(shellPreview.acuteLightwell.cz) + 3}
+                    textAnchor="middle"
+                    fontSize="8.5"
+                    fontWeight="800"
+                    fill="#0369A1"
+                  >
+                    ☀️ Giếng trời {shellPreview.acuteLightwell.angleDeg}°
+                  </text>
+                </g>
+              )}
+              {inscribedPreview && (
+                <>
+                  <text
+                    x={toSvgX(inscribedPreview.centerX)}
+                    y={toSvgY(inscribedPreview.centerZ) - 4}
+                    textAnchor="middle"
+                    fontSize="10.5"
+                    fontWeight="800"
+                    fill="#065F46"
+                  >
+                    Xây bám ranh đất: {shellPreview.shellAreaM2} m²/sàn
+                  </text>
+                  <text
+                    x={toSvgX(inscribedPreview.centerX)}
+                    y={toSvgY(inscribedPreview.centerZ) + 10}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fontWeight="700"
+                    fill="#047857"
+                  >
+                    Tận dụng {shellPreview.utilizationPct}% đất • Lõi vuông + Tủ âm &amp; Khu phụ góc vát
+                  </text>
+                </>
+              )}
+            </g>
+          )}
+
           {/* Top Area Badge */}
           <g pointerEvents="none">
-            <rect x={svgW / 2 - 74} y={10} width={148} height={26} rx={8} fill="#1C1917" />
-            <text x={svgW / 2} y={27} textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#FCD34D">
+            <rect x={svgW / 2 - 86} y={10} width={172} height={26} rx={8} fill="#1C1917" />
+            <text x={svgW / 2} y={27} textAnchor="middle" fontSize="11" fontWeight="700" fill="#FCD34D">
               Diện tích: {areaM2} m² ({polygon.length} góc)
             </text>
           </g>
         </svg>
       </div>
+
+      {shellPreview && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] text-emerald-950 leading-relaxed">
+          <div className="font-bold text-emerald-900">
+            ✓ Xây bám ranh đất méo: ~{shellPreview.shellAreaM2} m²/sàn (tận dụng {shellPreview.utilizationPct}% đất)
+          </div>
+          <div className="text-[10.5px] text-emerald-800 mt-0.5">
+            Lõi phòng chính vuông vắn · Tận dụng phần vát làm:{' '}
+            {[
+              ...shellPreview.smartWedges.map((w) => `${w.labelFloor1} (~${w.areaM2}m²)`),
+              shellPreview.acuteLightwell
+                ? `Giếng trời góc nhọn ${shellPreview.acuteLightwell.angleDeg}° (${shellPreview.acuteLightwell.areaM2}m²)`
+                : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </div>
+        </div>
+      )}
 
       <div className="text-[11px] text-stone-500 bg-stone-50 px-3 py-2 rounded-xl leading-relaxed">
         {tool === 'edit' ? (

@@ -15,9 +15,11 @@ import {
   HouseConfigPatch,
   PaintSwatch,
   PaintZone,
+  Point2D,
   RoomAction,
   RoomType,
 } from '../types/house';
+import { createQuadFromEdgesAndAngles } from '../utils/landPolygon';
 import { computeBuildingLayout, recommendedFloorsForBedrooms } from '../utils/roomLayout';
 
 // Helper: load live Roof & Tum catalog items from Admin DB to inject directly into AI prompts!
@@ -1780,5 +1782,180 @@ Output ONLY the final photorealistic composited photograph.`;
     imageUrl: landPhotoUrl,
     usedRealAI: false,
     note: 'Chưa có ảnh chụp mô hình 3D để ghép.',
+  };
+}
+
+export interface LandPhotoExtractionResult {
+  ok: boolean;
+  polygon?: Point2D[];
+  summary: string;
+  quad?: {
+    frontW: number;
+    leftLen: number;
+    rightLen: number;
+    angleA: number;
+    angleB: number;
+  };
+  errorNotice?: string;
+}
+
+/**
+ * Uses server-side Vision AI (Muse AI first -> fallback Gemini Flash-Lite) to read
+ * a photo of a Vietnamese land certificate (Sổ đỏ / GCNQSDĐ) or hand-drawn land sketch
+ * and extract exact 2D polygon vertices (in meters) for LandPolygonEditor.
+ */
+export async function extractLandPolygonFromPhoto(
+  photoDataUrl: string,
+  fallbackConfig?: HouseConfig
+): Promise<LandPhotoExtractionResult> {
+  const prompt = `${CONSTRUCTION_SCOPE_POLICY_BLOCK}Bạn là kỹ sư trắc địa & kiến trúc sư tại Việt Nam.
+Người dùng vừa CHỤP ẢNH SỔ ĐỎ (Sơ đồ thửa đất) hoặc ẢNH VẼ TAY kích thước mảnh đất.
+Hãy đọc thật chính xác TẤT CẢ các số đo chiều dài cạnh (đơn vị mét), các góc (độ °) nếu có, đường trước nhà (mặt tiền ở cạnh dưới), và diện tích (m²) trong ảnh!
+
+Trả về DUY NHẤT một JSON object hợp lệ (không markdown, không giải thích ngoài JSON):
+{
+  "shapeType": "quad" | "polygon",
+  "summary": "Tóm tắt ngắn gọn tiếng Việt kích thước đã đọc được (VD: Đất hình thang lệch: Mặt tiền 4,2m · Cạnh trái 13m · Cạnh phải 17m · Đáy sau 7,8m · Diện tích ~81,2m²)",
+  "quad": {
+    "frontW": 4.2,
+    "leftLen": 13.0,
+    "rightLen": 17.0,
+    "angleA": 95,
+    "angleB": 95
+  },
+  "points": [
+    { "x": -3.2, "z": -6.5 },
+    { "x": 3.5, "z": -8.5 },
+    { "x": 2.1, "z": 8.5 },
+    { "x": -2.1, "z": 8.5 }
+  ]
+}
+
+QUY TẮC QUAN TRỌNG:
+- Hệ tọa độ 2D tính bằng MÉT (m), tâm mảnh đất gần (0, 0):
+  - Trục X: trái là âm (-), phải là dương (+).
+  - Trục Z: phía SAU (đáy hậu) là âm (-), phía TRƯỚC (mặt tiền giáp đường) là dương (+).
+- Nếu thửa đất có 4 cạnh (vuông, chữ nhật, nở hậu, tóp hậu, hình thang lệch): ĐẶT "shapeType": "quad" và điền chính xác "quad": { frontW (mặt tiền AB), leftLen (cạnh trái AD), rightLen (cạnh phải BC), angleA (góc trong tại A phía trái mặt tiền, >90 là nở hậu, <90 là tóp hậu, mặc định 90), angleB (góc trong tại B phía phải mặt tiền, >90 là nở hậu, <90 là tóp hậu, mặc định 90) }.
+- Nếu thửa đất có từ 5 cạnh trở lên (chữ L, vát góc, đa giác gấp khúc): ĐẶT "shapeType": "polygon" và điền mảng "points" theo chiều kim đồng hồ từ góc sau-trái, đơn vị mét chính xác theo tỷ lệ hình vẽ.
+- Nếu ảnh quá mờ hoặc không phải sơ đồ/vẽ tay mảnh đất, trả về { "shapeType": "invalid", "summary": "Không đọc được sơ đồ mảnh đất rõ ràng từ ảnh này." }.`;
+
+  const backendRes = await callBackendAIAnalyze({
+    prompt,
+    config_json: (fallbackConfig || {}) as HouseConfig,
+    land_photo_url: photoDataUrl,
+    design_id: getSavedServerDesignId(),
+  });
+
+  if (!backendRes) {
+    return {
+      ok: false,
+      summary: '',
+      errorNotice: 'Không thể kết nối máy chủ AI để đọc ảnh lúc này. Bạn có thể dùng nút "📐 Nhập sổ đỏ" để nhập tay nhé.',
+    };
+  }
+
+  if (backendRes.quota_exceeded) {
+    return {
+      ok: false,
+      summary: '',
+      errorNotice:
+        backendRes.error_notice ||
+        'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Bạn vẫn có thể nhập số đo thủ công bằng nút "📐 Nhập sổ đỏ" hoặc liên hệ Admin để nâng cấp.',
+    };
+  }
+
+  if (!backendRes.ok || !backendRes.parsed_json) {
+    return {
+      ok: false,
+      summary: '',
+      errorNotice:
+        backendRes.error_notice ||
+        'AI chưa đọc rõ kích thước từ ảnh này — hãy chụp thẳng, đủ sáng hoặc nhập 4 cạnh bằng nút "📐 Nhập sổ đỏ".',
+    };
+  }
+
+  const parsed = backendRes.parsed_json as {
+    shapeType?: string;
+    summary?: string;
+    quad?: {
+      frontW?: number;
+      leftLen?: number;
+      rightLen?: number;
+      angleA?: number;
+      angleB?: number;
+    };
+    points?: Array<{ x?: number; z?: number }>;
+  };
+
+  if (parsed.shapeType === 'invalid') {
+    return {
+      ok: false,
+      summary: '',
+      errorNotice: parsed.summary || 'Ảnh chưa rõ kích thước mảnh đất. Hãy chụp thẳng sơ đồ sổ đỏ hoặc bản vẽ tay rõ nét hơn.',
+    };
+  }
+
+  // Case 1: 4-edge quad (most accurate for sổ đỏ & hand-drawn trapezoids!)
+  if (
+    parsed.shapeType === 'quad' &&
+    parsed.quad &&
+    Number(parsed.quad.frontW) >= 2.5 &&
+    Number(parsed.quad.leftLen) >= 5 &&
+    Number(parsed.quad.rightLen) >= 5
+  ) {
+    const q = {
+      frontW: Math.max(3.0, Math.min(25, Number(parsed.quad.frontW))),
+      leftLen: Math.max(6.0, Math.min(35, Number(parsed.quad.leftLen))),
+      rightLen: Math.max(6.0, Math.min(35, Number(parsed.quad.rightLen))),
+      angleA: Math.max(55, Math.min(135, Number(parsed.quad.angleA ?? 90))),
+      angleB: Math.max(55, Math.min(135, Number(parsed.quad.angleB ?? 90))),
+    };
+    const poly = createQuadFromEdgesAndAngles(q.frontW, q.leftLen, q.rightLen, q.angleA, q.angleB);
+    return {
+      ok: true,
+      polygon: poly,
+      quad: q,
+      summary:
+        parsed.summary ||
+        `Đã đọc từ ảnh: Mặt tiền ${q.frontW}m · Trái ${q.leftLen}m · Phải ${q.rightLen}m (Góc ${q.angleA}°/${q.angleB}°)`,
+    };
+  }
+
+  // Case 2: General polygon (5+ vertices: L-shape, chamfer, multi-corner)
+  if (Array.isArray(parsed.points) && parsed.points.length >= 3) {
+    const cleanPts: Point2D[] = parsed.points
+      .filter((p) => Number.isFinite(Number(p?.x)) && Number.isFinite(Number(p?.z)))
+      .slice(0, 20)
+      .map((p) => ({
+        x: Math.round(Number(p.x) * 100) / 100,
+        z: Math.round(Number(p.z) * 100) / 100,
+      }));
+    if (cleanPts.length >= 3) {
+      const minX = Math.min(...cleanPts.map((p) => p.x));
+      const maxX = Math.max(...cleanPts.map((p) => p.x));
+      const minZ = Math.min(...cleanPts.map((p) => p.z));
+      const maxZ = Math.max(...cleanPts.map((p) => p.z));
+      const spanX = maxX - minX;
+      const spanZ = maxZ - minZ;
+      if (spanX >= 2.5 && spanZ >= 4.0 && spanX <= 40 && spanZ <= 50) {
+        const midX = (minX + maxX) / 2;
+        const midZ = (minZ + maxZ) / 2;
+        const centered = cleanPts.map((p) => ({
+          x: Math.round((p.x - midX) * 100) / 100,
+          z: Math.round((p.z - midZ) * 100) / 100,
+        }));
+        return {
+          ok: true,
+          polygon: centered,
+          summary: parsed.summary || `AI đã dựng đa giác ${centered.length} góc từ ảnh tải lên.`,
+        };
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    summary: '',
+    errorNotice: 'AI chưa trích xuất được tọa độ chuẩn từ ảnh — bạn hãy thử chụp rõ nét hơn hoặc nhập số đo thủ công bằng nút "📐 Nhập sổ đỏ".',
   };
 }

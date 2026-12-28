@@ -36,6 +36,9 @@ class CatalogAssetOut(BaseModel):
     thumbnail_url: str
     default_color: Optional[str] = None
     metadata_json: Dict[str, Any]
+    pricing_material_id: Optional[UUID] = None
+    unit_price: Optional[float] = None
+    owner_company_id: Optional[str] = None
     sort_order: int
 
     model_config = {"from_attributes": True}

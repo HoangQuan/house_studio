@@ -26,7 +26,7 @@ def get_gemini_client() -> Optional[genai.Client]:
     if _client is None:
         _client = genai.Client(
             api_key=api_key,
-            http_options={"api_version": "v1beta", "timeout": 180000},
+            http_options={"api_version": "v1beta", "timeout": 90000},
         )
     return _client
 

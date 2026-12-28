@@ -1,7 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
-import { computePolygonArea, edgeLength, getPolygonBounds } from '../utils/landPolygon';
+import { computePolygonArea, edgeLength, getPolygonBounds, isIrregularLandPolygon } from '../utils/landPolygon';
+import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
 import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
@@ -758,6 +759,118 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
               >
                 (Đất đa giác: {computePolygonArea(customPoly)} m²)
               </text>
+              {/* Full-Utilization Built Polygon Shell + Smart Interior Wedges + Acute Skylight (ONLY for irregular plots!) */}
+              {isIrregularLandPolygon(customPoly) &&
+                (() => {
+                  const shell = buildIrregularShellPlan(customPoly, config.frontSetback, floorLayout.bounds);
+                  if (!shell) return null;
+                  const isFl1 = activeFloorNum === 1 && auxFloorMode === 'none';
+                  return (
+                    <g pointerEvents="none">
+                      {/* Exterior slanted building shell walls & extended interior floor flush with plot boundary */}
+                      <polygon
+                        points={shell.shellPolygon.map((p) => `${toX(p.x)},${toY(p.z)}`).join(' ')}
+                        fill="#FFFFFF"
+                        fillOpacity={0.92}
+                        stroke="#1C1917"
+                        strokeWidth={4.5}
+                        strokeLinejoin="round"
+                      />
+                      {/* Triangular Acute Corner Skylight Shaft */}
+                      {shell.acuteLightwell && (
+                        <g>
+                          <polygon
+                            points={shell.acuteLightwell.vertices.map((p) => `${toX(p.x)},${toY(p.z)}`).join(' ')}
+                            fill="rgba(14, 165, 233, 0.22)"
+                            stroke="#0284C7"
+                            strokeWidth={1.8}
+                            strokeDasharray="4 3"
+                          />
+                          <text
+                            x={toX(shell.acuteLightwell.cx)}
+                            y={toY(shell.acuteLightwell.cz) - 2}
+                            textAnchor="middle"
+                            fontSize="8"
+                            fontWeight="800"
+                            fill="#0369A1"
+                          >
+                            ☀️ Giếng trời {shell.acuteLightwell.angleDeg}°
+                          </text>
+                          <text
+                            x={toX(shell.acuteLightwell.cx)}
+                            y={toY(shell.acuteLightwell.cz) + 8}
+                            textAnchor="middle"
+                            fontSize="7.5"
+                            fontWeight="700"
+                            fill="#0284C7"
+                          >
+                            {shell.acuteLightwell.areaM2} m²
+                          </text>
+                        </g>
+                      )}
+                      {/* Smart Interior Utility & Built-in Slanted Cabinet Wedges */}
+                      {shell.smartWedges.map((w) => {
+                        const isCab = w.kind !== 'rear-utility';
+                        const lbl = isFl1 ? w.labelFloor1 : w.labelUpper;
+                        return (
+                          <g key={w.id}>
+                            <rect
+                              x={toX(w.cx - w.width / 2)}
+                              y={toY(w.cz - w.depth / 2)}
+                              width={Math.max(12, toS(w.width))}
+                              height={Math.max(12, toS(w.depth))}
+                              rx={3}
+                              fill={isCab ? 'rgba(217, 119, 6, 0.14)' : 'rgba(16, 185, 129, 0.14)'}
+                              stroke={isCab ? '#D97706' : '#059669'}
+                              strokeWidth={1.2}
+                              strokeDasharray="4 3"
+                            />
+                            <text
+                              x={toX(w.cx)}
+                              y={toY(w.cz) - 1}
+                              textAnchor="middle"
+                              fontSize="7.5"
+                              fontWeight="800"
+                              fill={isCab ? '#92400E' : '#065F46'}
+                            >
+                              {isCab ? '🗄️ Tủ âm vát' : isFl1 ? '🧺 Khu phụ / Kho vát' : '👔 Thay đồ / Góc vát'}
+                            </text>
+                            <text
+                              x={toX(w.cx)}
+                              y={toY(w.cz) + 8}
+                              textAnchor="middle"
+                              fontSize="7"
+                              fontWeight="600"
+                              fill={isCab ? '#B45309' : '#047857'}
+                            >
+                              ~{w.areaM2}m²
+                            </text>
+                            <title>{lbl}</title>
+                          </g>
+                        );
+                      })}
+                      {/* Summary Pill: Built Area & Utilization */}
+                      <rect
+                        x={toX(0) - 118}
+                        y={padTop + 4}
+                        width={236}
+                        height={18}
+                        rx={9}
+                        fill="#064E3B"
+                      />
+                      <text
+                        x={toX(0)}
+                        y={padTop + 16}
+                        textAnchor="middle"
+                        fontSize="8.5"
+                        fontWeight="700"
+                        fill="#A7F3D0"
+                      >
+                        ✓ Xây bám ranh đất: {shell.shellAreaM2}m²/sàn (tận dụng {shell.utilizationPct}%)
+                      </text>
+                    </g>
+                  );
+                })()}
             </g>
           ) : (
             <rect

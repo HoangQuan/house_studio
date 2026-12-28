@@ -77,6 +77,9 @@ export interface AdminCatalogItem {
   thumbnail_url: string;
   default_color?: string | null;
   metadata_json: Record<string, unknown>;
+  pricing_material_id?: string | null;
+  unit_price?: number | null;
+  owner_company_id?: string | null;
   sort_order: number;
   is_active: boolean;
   updated_at: string;
@@ -91,6 +94,7 @@ export interface PricingMaterialItem {
   unit_price: number;
   coverage_rate?: number | null;
   description: string;
+  owner_company_id?: string | null;
   sort_order: number;
   is_active: boolean;
   updated_at: string;

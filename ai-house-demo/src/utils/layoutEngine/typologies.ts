@@ -7,6 +7,7 @@ import {
   EngineWindow,
   TypologyId,
 } from './types';
+import { isIrregularLandPolygon } from '../landPolygon';
 import { solveInscribedHouseFootprint } from './polygonSolver';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -1360,11 +1361,18 @@ export function buildIrregularPolygonHouse(program: DesignProgram): EngineDesign
     return buildNarrowTownhouse(program);
   }
 
+  // Reserve 0.36m wall thickness on BOTH width & depth so outerW = houseW + 0.36 <= inscribed.width
+  // and outerD = houseD + 0.36 <= inscribed.depth (100% guaranteed ZERO POLYGON_OVERFLOW!)
+  const safeLotW = r2(Math.max(3.6, inscribed.width));
+  const safeInnerD = r2(Math.max(5.0, inscribed.depth - 0.38));
+  const safeFrontYard = r2(Math.max(1.5, Math.min(inscribed.frontSetbackActual, 5.0)));
+  const safeRearYard = 1.0;
+
   const subProgram: DesignProgram = {
     ...program,
-    lotW: inscribed.width,
-    lotD: r2(inscribed.depth + inscribed.frontSetbackActual + inscribed.rearSetbackActual),
-    frontYard: inscribed.frontSetbackActual,
+    lotW: safeLotW,
+    lotD: r2(safeInnerD + safeFrontYard + safeRearYard),
+    frontYard: safeFrontYard,
     landPolygon: undefined,
   };
 
@@ -1373,7 +1381,7 @@ export function buildIrregularPolygonHouse(program: DesignProgram): EngineDesign
   return {
     ...base,
     typology: 'dat_meo',
-    title: `Nhà trên đất đa giác (${inscribed.width}×${inscribed.depth}m lọt lòng) — ${program.floors} tầng`,
+    title: `Nhà trên đất méo (${r2(base.houseW + 0.36)}×${r2(base.houseD + 0.36)}m lọt lòng) — ${program.floors} tầng`,
     offsetX: inscribed.centerX,
     offsetZ: inscribed.centerZ,
     landPolygon: poly,
@@ -1381,7 +1389,7 @@ export function buildIrregularPolygonHouse(program: DesignProgram): EngineDesign
 }
 
 export function selectTypologyId(program: DesignProgram): TypologyId {
-  if (program.landPolygon && program.landPolygon.length >= 3) return 'dat_meo';
+  if (isIrregularLandPolygon(program.landPolygon)) return 'dat_meo';
   if (program.houseShape === 'l-shape') return 'nha_chu_l';
   if (program.floors <= 1) return 'nha_cap_4';
   if (program.hasElevator && program.lotW <= 7.2) return 'nha_pho_thang_may';

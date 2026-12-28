@@ -1,6 +1,62 @@
 import { Point2D } from '../types/house';
 
-export type LandPresetType = 'rectangle' | 'wider-back' | 'narrower-back' | 'chamfer' | 'l-shape';
+export type LandPresetType = 'rectangle' | 'wider-back' | 'narrower-back' | 'skewed-trapezoid' | 'chamfer' | 'l-shape';
+
+/**
+ * Constructs an exact 4-vertex clockwise land polygon [Back-Left D, Back-Right C, Front-Right B, Front-Left A]
+ * from real Vietnamese land-certificate (sổ đỏ) measurements:
+ * frontW (AB), leftLen (AD), rightLen (BC), interior angle at A (deg), interior angle at B (deg).
+ */
+export function createQuadFromEdgesAndAngles(
+  frontW: number,
+  leftLen: number,
+  rightLen: number,
+  angleADeg = 90,
+  angleBDeg = 90
+): Point2D[] {
+  const w = Math.max(3.0, Math.min(25, frontW));
+  const l = Math.max(6.0, Math.min(35, leftLen));
+  const r = Math.max(6.0, Math.min(35, rightLen));
+  const radA = (Math.max(55, Math.min(135, angleADeg)) * Math.PI) / 180;
+  const radB = (Math.max(55, Math.min(135, angleBDeg)) * Math.PI) / 180;
+
+  const ax = -w / 2;
+  const az = 0;
+  const bx = w / 2;
+  const bz = 0;
+  // Interior angle at A between AB (+X) and AD (-Z upward)
+  const dx = ax + l * Math.cos(radA);
+  const dz = az - l * Math.sin(radA);
+  // Interior angle at B between BA (-X) and BC (-Z upward)
+  const cx = bx - r * Math.cos(radB);
+  const cz = bz - r * Math.sin(radB);
+
+  const raw: Point2D[] = [
+    { x: dx, z: dz }, // D: Back-Left
+    { x: cx, z: cz }, // C: Back-Right
+    { x: bx, z: bz }, // B: Front-Right
+    { x: ax, z: az }, // A: Front-Left
+  ];
+  // Re-center around bounding box midpoint for clean 2D/3D world coordinates
+  const minX = Math.min(...raw.map((p) => p.x));
+  const maxX = Math.max(...raw.map((p) => p.x));
+  const minZ = Math.min(...raw.map((p) => p.z));
+  const maxZ = Math.max(...raw.map((p) => p.z));
+  const midX = (minX + maxX) / 2;
+  const midZ = (minZ + maxZ) / 2;
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+  return raw.map((p) => ({ x: round2(p.x - midX), z: round2(p.z - midZ) }));
+}
+
+export function isIrregularLandPolygon(pts?: Point2D[]): boolean {
+  if (!pts || pts.length < 3) return false;
+  if (pts.length !== 4) return true;
+  const xs = pts.map((p) => p.x);
+  const zs = pts.map((p) => p.z);
+  const uniqueX = new Set(xs.map((v) => Math.round(v * 20) / 20));
+  const uniqueZ = new Set(zs.map((v) => Math.round(v * 20) / 20));
+  return uniqueX.size > 2 || uniqueZ.size > 2;
+}
 
 export function createRectPolygon(w: number, d: number): Point2D[] {
   const hw = Math.round((w / 2) * 10) / 10;
@@ -36,6 +92,10 @@ export function createLandPreset(type: LandPresetType, w: number, d: number): Po
       { x: r(hw * 1.1), z: r(hd) },
       { x: r(-hw * 1.1), z: r(hd) },
     ];
+  }
+  if (type === 'skewed-trapezoid') {
+    // Đất méo hình thang lệch thực tế (VD: Mặt tiền 4,2m · Trái 13m · Phải 17m · Góc 95°/95° → Đáy sau vát ~7,8m, ~81m²)
+    return createQuadFromEdgesAndAngles(4.2, 13.0, 17.0, 95, 95);
   }
   if (type === 'chamfer') {
     // Vát góc ngã tư (5 cạnh)
