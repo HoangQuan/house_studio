@@ -22,6 +22,36 @@ import {
 import { createQuadFromEdgesAndAngles } from '../utils/landPolygon';
 import { computeBuildingLayout, recommendedFloorsForBedrooms } from '../utils/roomLayout';
 
+/**
+ * Hard negation enforcement BEFORE and AFTER AI: explicit Vietnamese negations
+ * ("không hồ bơi", "không gara", "bỏ ô tô", "không tum", "không thang máy", "không hầm", "không lửng")
+ * ALWAYS lock those features OFF — AI or keyword matching can NEVER override them!
+ */
+export function applyHardNegationsToPatch(promptText: string, patch: HouseConfigPatch): HouseConfigPatch {
+  const t = promptText.toLowerCase();
+  const out: HouseConfigPatch = { ...patch };
+  if (/kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?(h[oồ]\s*b[oơ]i|b[eể]\s*b[oơ]i|h[oồ]\s*c[aá])|b[oỏ]\s*(h[oồ]\s*b[oơ]i|b[eể]\s*b[oơ]i|h[oồ])/.test(t)) {
+    out.hasPool = false;
+  }
+  if (/kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?(gara|garage|[oô]\s*t[oô]|oto|ch[oỗ]\s*[dđ][eể]\s*xe)|b[oỏ]\s*(gara|garage|[oô]\s*t[oô]|oto|xe)/.test(t)) {
+    out.hasGarage = false;
+    out.hasCar = false;
+  }
+  if (/kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?(t[aầ]ng\s*)?tum|b[oỏ]\s*(t[aầ]ng\s*)?tum/.test(t)) {
+    if (out.roofType === 'tum-terrace') out.roofType = 'flat';
+  }
+  if (/kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?thang\s*m[aá]y|b[oỏ]\s*thang\s*m[aá]y/.test(t)) {
+    out.hasElevator = false;
+  }
+  if (/kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?(b[aá]n\s*h[aầ]m|t[aầ]ng\s*h[aầ]m)|b[oỏ]\s*(b[aá]n\s*)?h[aầ]m/.test(t)) {
+    out.hasBasement = false;
+  }
+  if (/kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?(t[aầ]ng\s*l[uử]ng|g[aá]c\s*l[uử]ng)|b[oỏ]\s*(t[aầ]ng\s*|g[aá]c\s*)?l[uử]ng/.test(t)) {
+    out.hasMezzanine = false;
+  }
+  return out;
+}
+
 // Helper: load live Roof & Tum catalog items from Admin DB to inject directly into AI prompts!
 async function loadDynamicCatalogForAI(): Promise<{
   promptBlock: string;
@@ -442,32 +472,28 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     changes.push('Hiển thị cổng & hàng rào');
   }
 
-  // Garage & Car
-  if (text.includes('bỏ ô tô') || text.includes('bỏ oto') || text.includes('bỏ xe')) {
+  // Garage & Car (respects hard negations!)
+  const negGarage = /kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?(gara|garage|[oô]\s*t[oô]|oto|ch[oỗ]\s*[dđ][eể]\s*xe)|b[oỏ]\s*(gara|garage|[oô]\s*t[oô]|oto|xe)/.test(text);
+  const negPool = /kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?(h[oồ]\s*b[oơ]i|b[eể]\s*b[oơ]i|h[oồ]\s*c[aá])|b[oỏ]\s*(h[oồ]\s*b[oơ]i|b[eể]\s*b[oơ]i|h[oồ])/.test(text);
+
+  if (negGarage) {
     patch.hasCar = false;
-    changes.push('Ẩn xe ô tô');
-  } else if (text.includes('ô tô') || text.includes('oto') || text.includes('xe hơi') || text.includes('chỗ để xe') || text.includes('để xe')) {
+    patch.hasGarage = false;
+    changes.push('Không bố trí gara / chỗ để ô tô theo yêu cầu');
+  } else if (text.includes('ô tô') || text.includes('oto') || text.includes('xe hơi') || text.includes('chỗ để xe') || text.includes('để xe') || text.includes('gara') || text.includes('garage')) {
     patch.hasCar = true;
     patch.hasGarage = true;
     if (current.frontSetback < 4.5) patch.frontSetback = 4.5;
-    changes.push('Thêm chỗ để ô tô (sân 4.5m + mái che) & xe ô tô 3D');
+    changes.push('Thêm gara/chỗ để ô tô (sân 4.5m + mái che) & xe 3D');
   }
 
-  if (text.includes('gara') || text.includes('garage')) {
-    patch.hasGarage = !text.includes('bỏ gara');
-    if (patch.hasGarage) {
-      patch.hasCar = true;
-      if (current.frontSetback < 4.5) patch.frontSetback = 4.5;
-      changes.push('Thêm gara/mái che ô tô & xe 3D');
-    } else {
-      changes.push('Ẩn mái che gara');
-    }
-  }
-
-  // Pool
-  if (text.includes('hồ bơi') || text.includes('bể bơi') || text.includes('hồ cá')) {
-    patch.hasPool = !text.includes('bỏ hồ');
-    changes.push(patch.hasPool ? 'Thêm hồ bơi / tiểu cảnh nước sân trước' : 'Ẩn hồ nước');
+  // Pool (respects hard negation "không hồ bơi / bỏ bể bơi"!)
+  if (negPool) {
+    patch.hasPool = false;
+    changes.push('Không bố trí hồ bơi theo yêu cầu');
+  } else if (text.includes('hồ bơi') || text.includes('bể bơi') || text.includes('hồ cá')) {
+    patch.hasPool = true;
+    changes.push('Thêm hồ bơi / tiểu cảnh nước sân trước');
   }
 
   // Open plan & staircase position
@@ -889,7 +915,7 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
         };
       };
       return {
-        patch: { ...localParsed.patch, ...(parsed.patch || {}) },
+        patch: applyHardNegationsToPatch(prompt, { ...localParsed.patch, ...(parsed.patch || {}) }),
         appliedChanges:
           Array.isArray(parsed.appliedChanges) && parsed.appliedChanges.length > 0
             ? parsed.appliedChanges

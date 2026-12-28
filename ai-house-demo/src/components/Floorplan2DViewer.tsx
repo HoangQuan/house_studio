@@ -320,7 +320,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
             message: `Tầng ${activeFloorNum}: Tổng kho/bếp ướt góc vát (${activeIrregularShell.storageTotalAreaM2}m²) vượt trần cho phép (${activeIrregularShell.storageCapM2}m² = min(6m², 14% sàn)) — nên tách phần thừa thành sân/ban công mở`,
           });
         }
-        if (irregularMetrics) {
+        if (!v2Solve && irregularMetrics) {
           if (irregularMetrics.deadAreaPct > 10) {
             issues.push({
               severity: 'error',
@@ -331,6 +331,14 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
               severity: 'warn',
               message: `Diện tích chết ${irregularMetrics.deadAreaPct}% (${irregularMetrics.deadAreaM2}m²) vượt mức lý tưởng 5%`,
             });
+          }
+        }
+        if (v2Solve) {
+          for (const vw of v2Solve.validation.warnings) {
+            if (vw.floor != null && vw.floor !== activeFloorNum) continue;
+            if (!issues.some((i) => i.message === vw.message)) {
+              issues.push({ severity: 'warn', message: `[V2] ${vw.message}` });
+            }
           }
         }
       }
@@ -672,7 +680,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                     : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
                 }`}
               >
-                Tầng {fl.floor} ({getUnifiedFloorAreaM2(fl, activeIrregularShell)}m²)
+                Tầng {fl.floor} ({v2Solve ? fl.totalAreaM2 : getUnifiedFloorAreaM2(fl, activeIrregularShell)}m²)
               </button>
               {fl.floor === 1 && auxLayouts.mezzanine && (
                 <button
@@ -1076,7 +1084,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 (() => {
                   const shell = activeIrregularShell;
                   const isFl1 = activeFloorNum === 1 && auxFloorMode === 'none';
-                  const unifiedFloorM2 = getUnifiedFloorAreaM2(floorLayout, shell);
+                  const unifiedFloorM2 = v2Solve ? floorLayout.totalAreaM2 : getUnifiedFloorAreaM2(floorLayout, shell);
                   return (
                     <g>
                       {/* Exterior slanted building shell walls & extended interior floor flush with plot boundary */}

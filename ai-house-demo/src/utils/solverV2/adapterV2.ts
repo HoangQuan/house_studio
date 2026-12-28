@@ -34,6 +34,9 @@ export function solveIrregularConfigV2(
     activeFeatures,
     rates: options?.rates,
     isFallbackMode: options?.isFallbackMode,
+    floorOverrides: config.floorOverrides,
+    customRoomsByFloor: config.customRoomsByFloor,
+    irregularWedgeOverrides: config.irregularWedgeOverrides,
   });
 }
 

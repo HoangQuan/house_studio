@@ -343,6 +343,7 @@ import { computeAuxiliaryFloorLayouts } from '../utils/layoutEngine';
 import { isIrregularLandPolygon } from '../utils/landPolygon';
 import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
 import { getUnifiedFloorAreaM2 } from '../utils/calculations';
+import { shouldUseSolverV2ForConfig } from '../utils/solverV2/adapterV2';
 import { validateRoofTumBlocks } from '../utils/roofTumBlocks';
 import {
   fetchPublicCatalogAssets,
@@ -7937,7 +7938,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         // Floor overall dimensions badge in Cutaway mode (Single Source of Truth!)
         if (cameraViewMode === 'cutaway' && isCutawayTop) {
           const unifiedFlArea = buildingLayouts[f]
-            ? getUnifiedFloorAreaM2(buildingLayouts[f], irregularShell3D)
+            ? shouldUseSolverV2ForConfig(config)
+              ? buildingLayouts[f].totalAreaM2
+              : getUnifiedFloorAreaM2(buildingLayouts[f], irregularShell3D)
             : Math.round(fW * fD * 10) / 10;
           const widthBadge = createRoomLabelSprite(
             `Tầng ${f + 1}: lõi ${fW}m × ${fD.toFixed(1)}m`,

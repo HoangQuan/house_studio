@@ -201,6 +201,9 @@ export function solveFloorPlanV2(
     activeFeatures?: ForbiddenFeature[];
     isFallbackMode?: boolean;
     rates?: PricingRatesV2;
+    floorOverrides?: HouseConfig['floorOverrides'];
+    customRoomsByFloor?: HouseConfig['customRoomsByFloor'];
+    irregularWedgeOverrides?: HouseConfig['irregularWedgeOverrides'];
   }
 ): SolveV2Result {
   const activeFeatures: ForbiddenFeature[] = (options?.activeFeatures || []).filter(
@@ -261,18 +264,15 @@ export function solveFloorPlanV2(
     return { model: infeasibleModel, derived, validation };
   }
 
-  const core = {
+  const baseCore = {
     minX: mToMm(inscribed.minX),
     maxX: mToMm(inscribed.maxX),
     minY: mToMm(inscribed.minZ),
     maxY: mToMm(inscribed.maxZ),
   };
-  const coreW = core.maxX - core.minX;
-  const coreD = core.maxY - core.minY;
-  const coreAreaM2 = (coreW * coreD) / 1_000_000;
-
-  // Step 4: Exact disjoint partition of `buildableEnvelope \ core` into non-overlapping wedge pieces!
-  const wedges = partitionEnvelopeAroundCoreMm(buildableEnvelope, core);
+  const baseCoreW = baseCore.maxX - baseCore.minX;
+  const baseCoreD = baseCore.maxY - baseCore.minY;
+  const baseCoreAreaM2 = (baseCoreW * baseCoreD) / 1_000_000;
 
   const cells: Cell[] = [];
   const openings: Opening[] = [];
@@ -289,22 +289,103 @@ export function solveFloorPlanV2(
   let bedIndex = 1;
   let wcIndex = 1;
 
-  const cabCapM2 = Math.min(2.5, coreAreaM2 * 0.05);
-  const storageCapM2 = Math.min(6.0, coreAreaM2 * 0.14);
+  const cabCapM2 = Math.min(2.5, baseCoreAreaM2 * 0.05);
+  const storageCapM2 = Math.min(6.0, baseCoreAreaM2 * 0.14);
 
   for (let fl = 1; fl <= floorsCount; fl++) {
+    // Apply per-floor wall-drag overrides (`floorOverrides`) directly to this floor's core!
+    const ov = options?.floorOverrides?.[fl];
+    const core = {
+      minX: baseCore.minX - mToMm(ov?.leftDelta || 0),
+      maxX: baseCore.maxX + mToMm(ov?.rightDelta || 0),
+      minY: baseCore.minY - mToMm(ov?.backDelta || 0),
+      maxY: baseCore.maxY + mToMm(ov?.frontDelta || 0),
+    };
+    const coreW = Math.max(1500, core.maxX - core.minX);
+    const coreD = Math.max(2000, core.maxY - core.minY);
+    const wedges = partitionEnvelopeAroundCoreMm(buildableEnvelope, core);
+
     const corrId = `fl${fl}-corridor`;
     const stairId = `fl${fl}-stair`;
     const corrAccess: string[] = [stairId];
 
     // Exact disjoint rectangular slicing of `core` (ZERO overlap, ZERO gap!)
-    // Corridor spine along left edge (1050mm wide) when floors > 1 or multiple rooms, stair in middle-left
     const corrW = Math.min(1150, Math.max(950, Math.round(coreW * 0.22)));
     const stairD = floorsCount > 1 ? Math.min(2800, Math.max(2000, Math.round(coreD * 0.24))) : 0;
     const midY0 = Math.round(core.minY + (coreD - stairD) / 2);
     const midY1 = midY0 + stairD;
 
-    if (fl === 1) {
+    const customSpecs = options?.customRoomsByFloor?.[fl];
+    if (customSpecs && customSpecs.length > 0) {
+      // Honor user room additions/deletions on this floor directly (NEVER silently resurrect deleted Kitchen/WC/Bedrooms!)
+      const spineX = core.minX + corrW;
+      if (midY0 > core.minY) {
+        cells.push({
+          id: `${corrId}-rear`,
+          floor: fl,
+          kind: 'corridor',
+          label: 'Hành lang sau',
+          polygon: rectToPolygonMm(core.minX, spineX, core.minY, midY0),
+          enclosed: true,
+          accessCellIds: [stairId, corrId],
+        });
+      }
+      if (stairD > 0) {
+        cells.push({
+          id: stairId,
+          floor: fl,
+          kind: 'stair',
+          label: 'Cầu thang',
+          polygon: rectToPolygonMm(core.minX, spineX, midY0, midY1),
+          enclosed: true,
+          accessCellIds: [corrId, `${corrId}-rear`],
+        });
+      }
+      cells.push({
+        id: corrId,
+        floor: fl,
+        kind: 'corridor',
+        label: 'Hành lang chung',
+        polygon: rectToPolygonMm(core.minX, spineX, stairD > 0 ? midY1 : core.minY, core.maxY),
+        enclosed: true,
+        accessCellIds: corrAccess,
+      });
+
+      const totalWt = customSpecs.reduce((s, r) => s + Math.max(0.4, r.weight || 1), 0);
+      let curY = core.minY;
+      customSpecs.forEach((sp, idx) => {
+        const nextY =
+          idx === customSpecs.length - 1
+            ? core.maxY
+            : Math.round(curY + (coreD * Math.max(0.4, sp.weight || 1)) / totalWt);
+        const isWc = sp.type === 'bathroom';
+        const roomType: Cell['roomType'] =
+          sp.type === 'living'
+            ? 'living'
+            : sp.type === 'kitchen'
+            ? 'kitchen'
+            : sp.type === 'bedroom'
+            ? 'bedroom'
+            : sp.type === 'bathroom'
+            ? 'wc'
+            : sp.type === 'altar'
+            ? 'worship'
+            : 'other';
+        const cid = sp.id || `fl${fl}-custom-${idx + 1}`;
+        cells.push({
+          id: cid,
+          floor: fl,
+          kind: isWc ? 'wc' : 'room',
+          roomType,
+          label: sp.label,
+          polygon: rectToPolygonMm(spineX, core.maxX, curY, nextY),
+          enclosed: true,
+          accessCellIds: [corrId, `${corrId}-rear`],
+        });
+        corrAccess.push(cid);
+        curY = nextY;
+      });
+    } else if (fl === 1) {
       // Floor 1: Front = Living (full width), Middle = Stair (left) + Corridor (center) + WC1 (right), Rear = Kitchen (full width)
       const livingD = Math.max(2800, Math.round((coreD - Math.max(1800, stairD)) * 0.52));
       const midBandD = Math.max(1800, stairD);
@@ -540,12 +621,77 @@ export function solveFloorPlanV2(
       });
     }
 
-    // Step 5: Assign the 4 exact disjoint exterior wedge pieces (`rear`, `front`, `left`, `right`) by value & strict caps!
+    // Step 5: Assign the 4 exact disjoint exterior wedge pieces (`rear`, `front`, `left`, `right`) by value, strict caps & user overrides!
     let usedCabM2 = 0;
+    const wOverrides = options?.irregularWedgeOverrides || {};
     const assignWedge = (idSuffix: string, poly: PolygonMm, side: 'rear' | 'front' | 'left' | 'right') => {
       const a = areaM2(poly);
       if (a < 0.05) return;
       const b = getBoundsMm(poly);
+
+      // Map user wedge override IDs (`wedge-cab-left`, `wedge-cab-right`, `wedge-rear-utility`) directly into V2 cells!
+      const overrideKey =
+        side === 'left'
+          ? 'wedge-cab-left'
+          : side === 'right'
+          ? 'wedge-cab-right'
+          : side === 'rear'
+          ? 'wedge-rear-utility'
+          : '';
+      const userRole = overrideKey ? wOverrides[overrideKey] : undefined;
+      if (userRole === 'hidden') {
+        cells.push({
+          id: `fl${fl}-w-${idSuffix}`,
+          floor: fl,
+          kind: 'unassigned',
+          label: 'Vùng nêm đã xóa (diện tích chết)',
+          polygon: poly,
+          enclosed: false,
+          isWedge: true,
+          accessCellIds: [],
+        });
+        return;
+      }
+      if (userRole === 'planter' || userRole === 'open-balcony') {
+        cells.push({
+          id: `fl${fl}-w-${idSuffix}`,
+          floor: fl,
+          kind: fl === 1 ? 'yard' : fl === 2 ? 'balcony' : 'drying',
+          label: userRole === 'planter' ? 'Bồn cây & Tiểu cảnh vát' : fl === 1 ? 'Sân cây mở' : fl === 2 ? 'Ban công mở' : 'Sân phơi mở',
+          polygon: poly,
+          enclosed: false,
+          isWedge: true,
+          accessCellIds: [corrId],
+        });
+        return;
+      }
+      if (userRole === 'cabinet') {
+        cells.push({
+          id: `fl${fl}-w-${idSuffix}`,
+          floor: fl,
+          kind: 'cabinet',
+          label: 'Tủ nông áp tường (≤0,6m)',
+          polygon: poly,
+          enclosed: true,
+          isWedge: true,
+          maxDepthMm: Math.min(600, b.widthMm),
+          accessCellIds: [corrId],
+        });
+        return;
+      }
+      if (userRole === 'storage' || userRole === 'wet-kitchen') {
+        cells.push({
+          id: `fl${fl}-w-${idSuffix}`,
+          floor: fl,
+          kind: 'storage',
+          label: userRole === 'wet-kitchen' ? 'Bếp ướt & Khu giặt' : 'Kho nhỏ có cửa',
+          polygon: poly,
+          enclosed: true,
+          isWedge: true,
+          accessCellIds: [corrId],
+        });
+        return;
+      }
 
       if (side === 'front') {
         cells.push({

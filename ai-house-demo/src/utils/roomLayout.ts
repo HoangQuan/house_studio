@@ -10,6 +10,7 @@ import {
   RoomRect,
 } from '../types/house';
 import { computeAuxiliaryFloorLayouts, tryBuildParametricFloorLayouts } from './layoutEngine';
+import { shouldUseSolverV2ForConfig, solveIrregularConfigV2, v2ResultToFloorLayouts } from './solverV2/adapterV2';
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
@@ -837,7 +838,15 @@ function buildFloorDoorsWindowsAndValidate(
  * Packs explicit rooms per floor with zero overlap, explicit door/window graph & 100% boundary compliance!
  */
 export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
-  // Primary engine: Parametric Typology Layout Engine v2 (zero-error guaranteed geometry & doors)
+  // Primary Irregular Engine: Solver V2 (disjoint integer-mm cell partition — drives 2D, 3D, Share, Validator & Cost from ONE FloorPlanModel!)
+  if (shouldUseSolverV2ForConfig(config)) {
+    const v2 = solveIrregularConfigV2(config);
+    if (v2.model.cells.length > 0) {
+      return v2ResultToFloorLayouts(v2, config);
+    }
+  }
+
+  // Primary Regular Engine: Parametric Typology Layout Engine v2 (zero-error guaranteed geometry & doors)
   const hasCustomFloors =
     config.customRoomsByFloor && Object.keys(config.customRoomsByFloor).length > 0;
   const baseParametricLayouts = tryBuildParametricFloorLayouts(
