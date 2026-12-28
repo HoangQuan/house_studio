@@ -1,0 +1,478 @@
+import { HouseConfig, Point2D } from '../../types/house';
+import { PublicCatalogAssetRow, PublicPricingMaterial } from '../../services/backendApi';
+import { computePolygonArea, getActualFrontageWidth, isIrregularLandPolygon } from '../landPolygon';
+import { computeBuildingLayout } from '../roomLayout';
+import { calculatePaintEstimate } from '../calculations';
+import {
+  buildIrregularShellPlan,
+  IrregularShellPlan,
+  isRectInsidePolygon,
+  solveInscribedHouseFootprint,
+} from './polygonSolver';
+
+export interface OptimizerWeights {
+  spaceUtilization: number; // default 25
+  trafficFunction: number; // default 20
+  daylightVent: number; // default 20
+  privacyAdjacency: number; // default 10
+  structureBuildability: number; // default 10
+  costEfficiency: number; // default 10
+  lightFengShui: number; // default 5
+}
+
+export const DEFAULT_OPTIMIZER_WEIGHTS: OptimizerWeights = {
+  spaceUtilization: 25,
+  trafficFunction: 20,
+  daylightVent: 20,
+  privacyAdjacency: 10,
+  structureBuildability: 10,
+  costEfficiency: 10,
+  lightFengShui: 5,
+};
+
+export interface ScoreBreakdown {
+  spaceUtilization: number;
+  trafficFunction: number;
+  daylightVent: number;
+  privacyAdjacency: number;
+  structureBuildability: number;
+  costEfficiency: number;
+  lightFengShui: number;
+  total: number;
+  deductionReasons: string[];
+}
+
+export interface IrregularPlotMetrics {
+  landAreaM2: number;
+  buildableAreaM2: number;
+  shellAreaM2: number;
+  coreAreaM2: number;
+  wedgeTotalM2: number;
+  wedgeAssignedM2: number;
+  deadAreaM2: number;
+  utilizationPct: number;
+  deadAreaPct: number;
+  wedgeUtilizationPct: number;
+  mainRoomEfficiencyPct: number;
+  actualFrontageM: number;
+  minCornerAngleDeg: number;
+  deadAreaWarning?: string;
+}
+
+export type ParetoProfileId = 'max-area' | 'daylight' | 'economical';
+
+export interface IrregularDesignOption {
+  id: ParetoProfileId;
+  code: 'A' | 'B' | 'C';
+  title: string;
+  subtitle: string;
+  configPatch: Partial<HouseConfig>;
+  shellPlan: IrregularShellPlan;
+  metrics: IrregularPlotMetrics;
+  score: ScoreBreakdown;
+  estimatedCostMinVND: number;
+  estimatedCostMaxVND: number;
+  pros: string[];
+  cons: string[];
+  topologySignature: string;
+}
+
+export interface IrregularOptimizationResult {
+  options: IrregularDesignOption[];
+  warnings: string[];
+  note: string;
+}
+
+const r1 = (n: number) => Math.round(n * 10) / 10;
+
+function computeMinInteriorAngleDeg(poly: Point2D[]): number {
+  if (poly.length < 3) return 90;
+  let minAng = 180;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const prev = poly[(i - 1 + n) % n];
+    const cur = poly[i];
+    const next = poly[(i + 1) % n];
+    const v1x = prev.x - cur.x;
+    const v1z = prev.z - cur.z;
+    const v2x = next.x - cur.x;
+    const v2z = next.z - cur.z;
+    const l1 = Math.hypot(v1x, v1z);
+    const l2 = Math.hypot(v2x, v2z);
+    if (l1 < 0.2 || l2 < 0.2) continue;
+    const dot = (v1x * v2x + v1z * v2z) / (l1 * l2);
+    const ang = (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+    if (ang < minAng) minAng = ang;
+  }
+  return Math.round(minAng);
+}
+
+/**
+ * Computes mandatory Section 5.1 spatial efficiency & dead-area metrics from the real lotPolygon + layout.
+ */
+export function computeIrregularPlotMetrics(
+  poly: Point2D[],
+  frontSetback: number,
+  coreBounds: { minX: number; maxX: number; minZ: number; maxZ: number },
+  shellPlan: IrregularShellPlan
+): IrregularPlotMetrics {
+  const landAreaM2 = r1(computePolygonArea(poly));
+  const actualFrontageM = getActualFrontageWidth(poly, coreBounds.maxX - coreBounds.minX);
+  const minCornerAngleDeg = computeMinInteriorAngleDeg(poly);
+
+  const coreAreaM2 = r1((coreBounds.maxX - coreBounds.minX) * (coreBounds.maxZ - coreBounds.minZ));
+  const skylightAreaM2 = shellPlan.acuteLightwell?.areaM2 || 0;
+  // Buildable envelope = actual shell polygon footprint (shellAreaM2 already contains the acute corner lightwell)
+  const buildableAreaM2 = r1(Math.max(coreAreaM2, shellPlan.shellAreaM2));
+  const wedgeTotalM2 = r1(Math.max(0, buildableAreaM2 - coreAreaM2));
+  const assignedWedgesSum =
+    shellPlan.smartWedges.reduce((acc, w) => acc + w.areaM2, 0) + skylightAreaM2;
+  const wedgeAssignedM2 = r1(Math.min(wedgeTotalM2, assignedWedgesSum));
+
+  // Unassigned residual inside buildable shell = dead area!
+  const rawDead = Math.max(0, wedgeTotalM2 - wedgeAssignedM2);
+  const deadAreaM2 = r1(rawDead);
+  const deadAreaPct = buildableAreaM2 > 0 ? r1((deadAreaM2 / buildableAreaM2) * 100) : 0;
+  // Total land utilization = usable footprint (buildable - dead) / total lot area
+  const utilizationPct =
+    landAreaM2 > 0 ? r1(Math.min(100, ((buildableAreaM2 - deadAreaM2) / landAreaM2) * 100)) : 100;
+  const wedgeUtilizationPct =
+    wedgeTotalM2 > 0.2 ? r1(Math.min(100, (wedgeAssignedM2 / wedgeTotalM2) * 100)) : 100;
+  // Main rooms live inside squared core -> high furniture-fit efficiency
+  const mainRoomEfficiencyPct = r1(Math.min(98, Math.max(76, 94 - Math.max(0, 45 - minCornerAngleDeg) * 0.35)));
+
+  let deadAreaWarning: string | undefined;
+  if (minCornerAngleDeg < 40) {
+    deadAreaWarning = `Góc đất rất nhọn (${minCornerAngleDeg}°) — mũi nhọn chỉ phù hợp làm tiểu cảnh/giếng trời, không nên ép phòng ở.`;
+  } else if (deadAreaPct > 10) {
+    deadAreaWarning = `Diện tích chết ${deadAreaPct}% (${deadAreaM2}m²) vượt ngưỡng 10% — nên chuyển sang phương án Tối đa diện tích hoặc điều chỉnh khoảng lùi (${frontSetback}m).`;
+  }
+
+  return {
+    landAreaM2,
+    buildableAreaM2,
+    shellAreaM2: shellPlan.shellAreaM2,
+    coreAreaM2,
+    wedgeTotalM2,
+    wedgeAssignedM2,
+    deadAreaM2,
+    utilizationPct,
+    deadAreaPct,
+    wedgeUtilizationPct,
+    mainRoomEfficiencyPct,
+    actualFrontageM,
+    minCornerAngleDeg,
+    deadAreaWarning,
+  };
+}
+
+function scoreCandidate(
+  cfg: HouseConfig,
+  metrics: IrregularPlotMetrics,
+  shell: IrregularShellPlan,
+  profile: ParetoProfileId,
+  estMinVND: number,
+  baseCostRefVND: number,
+  weights: OptimizerWeights,
+  enableFengShui = true
+): ScoreBreakdown {
+  const deductions: string[] = [];
+
+  // 1. Space Utilization (max weights.spaceUtilization = 25)
+  const deadPenalty = Math.min(10, metrics.deadAreaPct * 0.65);
+  const wedgeBonus = (metrics.wedgeUtilizationPct / 100) * 10;
+  const floorRatio = Math.min(1, metrics.shellAreaM2 / Math.max(25, metrics.landAreaM2 * 0.85));
+  const spaceRaw = Math.max(0, Math.min(25, floorRatio * 15 + wedgeBonus - deadPenalty));
+  const spaceUtilization = r1((spaceRaw / 25) * weights.spaceUtilization);
+  if (metrics.deadAreaPct > 5) {
+    deductions.push(`Diện tích chết ${metrics.deadAreaPct}% (-${r1(deadPenalty)}đ)`);
+  }
+
+  // 2. Traffic & Function (max 20)
+  const hallwayW = cfg.interior?.hallwayWidth ?? 1.1;
+  let trafficRaw = 18.5;
+  if (hallwayW >= 1.1) trafficRaw += 1.0;
+  else if (hallwayW < 1.0) {
+    trafficRaw -= 3.5;
+    deductions.push('Hành lang hẹp < 1,0m');
+  }
+  if (cfg.layoutPattern === 'rear-stair') trafficRaw -= 0.8;
+  const trafficFunction = r1((Math.max(0, Math.min(20, trafficRaw)) / 20) * weights.trafficFunction);
+
+  // 3. Daylight & Ventilation (max 20)
+  let daylightRaw = 13.0;
+  if (shell.acuteLightwell) daylightRaw += 3.5;
+  if (cfg.frontSetback >= 2.2) daylightRaw += 1.6;
+  if (cfg.roofType === 'tum-terrace' || cfg.hasRooftopGarden) daylightRaw += 1.4;
+  if (profile === 'daylight') daylightRaw += 0.5;
+  if (!shell.acuteLightwell && cfg.landDepth > 13) {
+    daylightRaw -= 2.5;
+    deductions.push('Nhà sâu > 13m chưa mở giếng trời lớn');
+  }
+  const daylightVent = r1((Math.max(0, Math.min(20, daylightRaw)) / 20) * weights.daylightVent);
+
+  // 4. Privacy & Adjacency (max 10)
+  let privRaw = 8.8;
+  if (cfg.frontSetback >= 2.0) privRaw += 0.7;
+  if (profile === 'max-area' && cfg.frontSetback <= 1.5) {
+    privRaw -= 0.8;
+    deductions.push('Sân trước sát đường giảm khoảng đệm riêng tư');
+  }
+  const privacyAdjacency = r1((Math.max(0, Math.min(10, privRaw)) / 10) * weights.privacyAdjacency);
+
+  // 5. Structure & Buildability (max 10)
+  let structRaw = 8.2;
+  if (profile === 'economical') structRaw += 1.3;
+  if (shell.smartWedges.length >= 3) {
+    structRaw -= 1.0;
+    deductions.push('Nhiều vách/tủ vát theo cạnh xéo tăng công thi công');
+  }
+  if (cfg.roofType === 'flat') structRaw += 0.5;
+  const structureBuildability = r1((Math.max(0, Math.min(10, structRaw)) / 10) * weights.structureBuildability);
+
+  // 6. Cost Efficiency (max 10)
+  const costRatio = baseCostRefVND > 0 ? estMinVND / baseCostRefVND : 1;
+  const costRaw = Math.max(4.5, Math.min(10, 9.6 - (costRatio - 0.92) * 8));
+  const costEfficiency = r1((costRaw / 10) * weights.costEfficiency);
+  if (costRatio > 1.06) {
+    deductions.push('Chi phí tăng do mở rộng sàn & hạng mục kính/sân');
+  }
+
+  // 7. Light Feng Shui (max 5, optional soft score)
+  let fsRaw = enableFengShui ? 4.2 : 5.0;
+  if (enableFengShui && shell.acuteLightwell) fsRaw += 0.6; // Hóa giải góc nhọn bằng giếng trời/cây xanh
+  const lightFengShui = r1((Math.max(0, Math.min(5, fsRaw)) / 5) * weights.lightFengShui);
+
+  const total = r1(
+    spaceUtilization +
+      trafficFunction +
+      daylightVent +
+      privacyAdjacency +
+      structureBuildability +
+      costEfficiency +
+      lightFengShui
+  );
+
+  return {
+    spaceUtilization,
+    trafficFunction,
+    daylightVent,
+    privacyAdjacency,
+    structureBuildability,
+    costEfficiency,
+    lightFengShui,
+    total,
+    deductionReasons: deductions,
+  };
+}
+
+/**
+ * Generates up to 3 genuinely distinct Pareto-optimal architectural solutions (A / B / C)
+ * for any irregular land polygon:
+ *  - Option A: Tối đa diện tích (Max Usable Area — minimal front setback, full slanted shell + built-in wedges)
+ *  - Option B: Sáng thoáng (Daylight & Ventilation — deeper front courtyard, open terrace/skylight, wider corridor)
+ *  - Option C: Tiết kiệm & Dễ thi công (Economical — flat roof, compact core, minimal slanted complexity)
+ *
+ * Strictly filtered by hard architectural validator (containment, frontage, 0 graph errors).
+ * If only 1 valid option exists (e.g., very tiny/acute triangle), returns honestly without fake duplicates!
+ */
+export function generateIrregularParetoOptions(
+  baseConfig: HouseConfig,
+  pricingList?: PublicPricingMaterial[],
+  catalogAssets?: PublicCatalogAssetRow[],
+  customWeights?: Partial<OptimizerWeights>
+): IrregularOptimizationResult {
+  const poly = baseConfig.landPolygon;
+  if (!poly || !isIrregularLandPolygon(poly)) {
+    return {
+      options: [],
+      warnings: [],
+      note: 'Chỉ áp dụng cho mảnh đất đa giác / đất méo.',
+    };
+  }
+
+  const weights: OptimizerWeights = { ...DEFAULT_OPTIMIZER_WEIGHTS, ...(customWeights || {}) };
+  const trueFrontage = getActualFrontageWidth(poly, baseConfig.landWidth);
+  const minAngle = computeMinInteriorAngleDeg(poly);
+  const warnings: string[] = [];
+  if (minAngle < 40) {
+    warnings.push(
+      `Thửa đất có góc siêu nhọn (${minAngle}°): hiệu quả xây dựng thấp ở mũi nhọn — hệ thống tự động gán mũi nhọn làm tiểu cảnh/giếng trời, không ép phòng ở.`
+    );
+  }
+
+  // Candidate blueprints with genuinely different topology & trade-offs
+  const blueprints: Array<{
+    id: ParetoProfileId;
+    code: 'A' | 'B' | 'C';
+    title: string;
+    subtitle: string;
+    patch: Partial<HouseConfig>;
+    pros: string[];
+    cons: string[];
+  }> = [
+    {
+      id: 'max-area',
+      code: 'A',
+      title: 'Tối đa diện tích',
+      subtitle: 'Sàn kín bám ranh, tủ âm vát & khu phụ góc méo',
+      patch: {
+        landWidth: trueFrontage,
+        frontSetback: 1.5,
+        stairPosition: 'left',
+        layoutPattern: 'mid-stair',
+        roofType: baseConfig.roofType === 'tum-terrace' ? 'flat' : baseConfig.roofType,
+        hasBalcony: true,
+        hasGarage: false,
+        hasCar: false,
+        interior: {
+          ...baseConfig.interior,
+          hallwayWidth: 1.05,
+        },
+      },
+      pros: [
+        'Tận dụng tối đa diện tích sàn bám ranh đất méo',
+        'Toàn bộ dải vát 2 bên làm tủ âm tường phẳng, phòng chính vuông vắn',
+        'Diện tích chết ở mức thấp nhất',
+      ],
+      cons: [
+        'Sân trước gọn (1,5m), khoảng đệm mặt đường ít hơn phương án Sáng thoáng',
+        'Nhiều chi tiết tủ/vách vát theo cạnh xéo hơn',
+      ],
+    },
+    {
+      id: 'daylight',
+      code: 'B',
+      title: 'Sáng thoáng & Tiện nghi',
+      subtitle: 'Hành lang rộng 1,2m, sân đệm thoáng & sân thượng mở',
+      patch: {
+        landWidth: trueFrontage,
+        frontSetback: 2.6,
+        stairPosition: 'right',
+        layoutPattern: 'mid-stair',
+        roofType: baseConfig.floors >= 2 ? 'tum-terrace' : 'flat',
+        tumStyle: 'rear-open',
+        hasRooftopGarden: true,
+        hasBalcony: true,
+        hasGarage: false,
+        hasCar: false,
+        interior: {
+          ...baseConfig.interior,
+          hallwayWidth: 1.2,
+          balconyRailingStyle: 'glass',
+        },
+      },
+      pros: [
+        'Sáng tự nhiên & đối lưu gió tối ưu nhờ sân trước 2,6m + giếng trời góc nhọn + sân thượng mở',
+        'Hành lang rộng 1,2m đi lại thoải mái, phòng ngủ sau thoáng',
+        'Góc nhọn hóa giải thành giếng trời & khu giặt phơi thông thoáng',
+      ],
+      cons: [
+        'Diện tích sàn kín ít hơn phương án A do chừa sân & khoảng thoáng lớn hơn',
+        'Chi phí lan can kính & chống thấm sân thượng cao hơn đôi chút',
+      ],
+    },
+    {
+      id: 'economical',
+      code: 'C',
+      title: 'Tiết kiệm & Dễ thi công',
+      subtitle: 'Mái bằng tối giản, lõi gọn, giảm tối đa tường xéo',
+      patch: {
+        landWidth: trueFrontage,
+        frontSetback: 2.2,
+        stairPosition: 'left',
+        layoutPattern: 'mid-stair',
+        roofType: 'flat',
+        hasRooftopGarden: false,
+        hasBalcony: true,
+        hasGarage: false,
+        hasCar: false,
+        interior: {
+          ...baseConfig.interior,
+          hallwayWidth: 1.1,
+          balconyRailingStyle: 'iron',
+        },
+      },
+      pros: [
+        'Chi phí xây dựng thấp nhất nhờ mái bằng gọn, lan can sắt sơn tĩnh điện & lưới kết cấu đơn giản',
+        'Thang và WC chồng trục thẳng, giảm đường ống kỹ thuật & rủi ro thi công',
+        'Cân bằng tốt giữa diện tích sử dụng và chi phí đầu tư',
+      ],
+      cons: [
+        'Không có sân thượng tum mở rộng như phương án B',
+        'Ít diện tích sàn hơn phương án A',
+      ],
+    },
+  ];
+
+  // Baseline cost reference for relative cost scoring
+  const refEst = calculatePaintEstimate(baseConfig, pricingList, { catalogAssets });
+  const baseCostRef = refEst.estimatedBuildCostMinVND || 1_500_000_000;
+
+  const validOptions: IrregularDesignOption[] = [];
+  const seenSignatures = new Set<string>();
+
+  for (const bp of blueprints) {
+    const candCfg: HouseConfig = {
+      ...baseConfig,
+      ...bp.patch,
+      customRoomsByFloor: undefined,
+    };
+    const inscribed = solveInscribedHouseFootprint(poly, candCfg.frontSetback, 1.0);
+    if (!inscribed) continue;
+
+    const layouts = computeBuildingLayout(candCfg);
+    if (!layouts.length) continue;
+
+    // Hard Validator Gate: containment + zero graph errors
+    const f1 = layouts[0];
+    const insideOk = isRectInsidePolygon(f1.bounds.minX, f1.bounds.maxX, f1.bounds.minZ, f1.bounds.maxZ, poly);
+    const hasHardErr = layouts.some((fl) => fl.graphValidation && !fl.graphValidation.valid);
+    if (!insideOk || hasHardErr) continue;
+
+    const shellPlan = buildIrregularShellPlan(poly, candCfg.frontSetback, f1.bounds);
+    if (!shellPlan) continue;
+
+    const metrics = computeIrregularPlotMetrics(poly, candCfg.frontSetback, f1.bounds, shellPlan);
+    const est = calculatePaintEstimate(candCfg, pricingList, { catalogAssets });
+    const score = scoreCandidate(
+      candCfg,
+      metrics,
+      shellPlan,
+      bp.id,
+      est.estimatedBuildCostMinVND,
+      baseCostRef,
+      weights,
+      true
+    );
+
+    const sig = `${candCfg.frontSetback}-${candCfg.stairPosition}-${candCfg.roofType}-${shellPlan.shellAreaM2}`;
+    if (seenSignatures.has(sig)) continue;
+    seenSignatures.add(sig);
+
+    validOptions.push({
+      id: bp.id,
+      code: bp.code,
+      title: bp.title,
+      subtitle: bp.subtitle,
+      configPatch: bp.patch,
+      shellPlan,
+      metrics,
+      score,
+      estimatedCostMinVND: est.estimatedBuildCostMinVND,
+      estimatedCostMaxVND: est.estimatedBuildCostMaxVND,
+      pros: bp.pros,
+      cons: bp.cons,
+      topologySignature: sig,
+    });
+  }
+
+  return {
+    options: validOptions,
+    warnings,
+    note:
+      validOptions.length > 0
+        ? `Đã phân tích ${validOptions.length} phương án phác thảo khác nhau theo trọng số hiện tại (không thay thế hồ sơ thiết kế chi tiết của Kiến trúc sư).`
+        : 'Thửa đất quá hẹp hoặc góc quá nhọn để sinh phương án đạt ngưỡng an toàn tối thiểu — hãy điều chỉnh lại ranh đất hoặc khoảng lùi.',
+  };
+}

@@ -3,6 +3,7 @@ import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
 import { computePolygonArea, edgeLength, getActualFrontageWidth, getPolygonBounds, isIrregularLandPolygon } from '../utils/landPolygon';
 import { buildIrregularShellPlan, isRectInsidePolygon } from '../utils/layoutEngine/polygonSolver';
+import { computeIrregularPlotMetrics } from '../utils/layoutEngine/irregularOptimizer';
 import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
@@ -101,6 +102,12 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
 
   const customPoly = config.landPolygon && config.landPolygon.length >= 3 ? config.landPolygon : null;
   const polyBounds = customPoly ? getPolygonBounds(customPoly) : null;
+  const irregularMetrics = useMemo(() => {
+    if (!customPoly || !isIrregularLandPolygon(customPoly)) return null;
+    const shell = buildIrregularShellPlan(customPoly, config.frontSetback, floorLayout.bounds);
+    if (!shell) return null;
+    return computeIrregularPlotMetrics(customPoly, config.frontSetback, floorLayout.bounds, shell);
+  }, [customPoly, config.frontSetback, floorLayout.bounds]);
   // Tighter auto-fit bounds + larger scale so the 2D floorplan fills the canvas cleanly!
   const viewW = Math.max(W + 0.8, floorLayout.bounds.width + 0.8, polyBounds ? polyBounds.width + 0.6 : W + 0.8);
   const viewD = Math.max(D + 0.8, floorLayout.bounds.depth + 1.6, polyBounds ? polyBounds.depth + 0.6 : D + 0.8);
@@ -735,6 +742,36 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
           >
             <RotateCcw className="w-3 h-3" /> Reset T{activeFloorNum}
           </button>
+        </div>
+      )}
+
+      {/* Irregular Plot Spatial Efficiency & Dead-Area Explainability Bar */}
+      {irregularMetrics && (
+        <div className="px-3 py-1.5 bg-gradient-to-r from-emerald-50/70 via-stone-50 to-amber-50/60 border-b border-stone-200 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+          <span className="font-bold text-stone-800">📐 Chỉ số đất méo:</span>
+          <span className="text-stone-700">
+            Tận dụng đất: <strong>{irregularMetrics.utilizationPct}%</strong> ({irregularMetrics.shellAreaM2}/{irregularMetrics.landAreaM2}m²)
+          </span>
+          <span className="text-emerald-800">
+            Tận dụng góc nêm: <strong>{irregularMetrics.wedgeUtilizationPct}%</strong> ({irregularMetrics.wedgeAssignedM2}m²)
+          </span>
+          <span
+            className={`px-1.5 py-0.5 rounded font-semibold ${
+              irregularMetrics.deadAreaPct <= 5
+                ? 'bg-emerald-100 text-emerald-800'
+                : irregularMetrics.deadAreaPct <= 10
+                ? 'bg-amber-100 text-amber-800'
+                : 'bg-rose-100 text-rose-800'
+            }`}
+          >
+            Diện tích chết: {irregularMetrics.deadAreaPct}% ({irregularMetrics.deadAreaM2}m²)
+          </span>
+          <span className="text-stone-700">
+            Hiệu quả phòng chính: <strong>{irregularMetrics.mainRoomEfficiencyPct}%</strong>
+          </span>
+          {irregularMetrics.deadAreaWarning && (
+            <span className="text-rose-700 font-semibold">⚠️ {irregularMetrics.deadAreaWarning}</span>
+          )}
         </div>
       )}
 

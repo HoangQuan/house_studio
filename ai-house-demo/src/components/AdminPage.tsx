@@ -181,6 +181,57 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [assetTypeFilter, setAssetTypeFilter] = useState('all');
   const [catalogTierFilter, setCatalogTierFilter] = useState<'all' | 'free' | 'login' | 'paid'>('all');
   const [pricingCategoryFilter, setPricingCategoryFilter] = useState('all');
+  const [optWeightArea, setOptWeightArea] = useState<number>(25);
+  const [optWeightDaylight, setOptWeightDaylight] = useState<number>(20);
+  const [optWeightCost, setOptWeightCost] = useState<number>(10);
+  const [optWeightSaving, setOptWeightSaving] = useState(false);
+  const [optWeightMsg, setOptWeightMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const a = pricingItems.find((p) => p.code === 'opt_weight_area');
+    const d = pricingItems.find((p) => p.code === 'opt_weight_daylight');
+    const c = pricingItems.find((p) => p.code === 'opt_weight_cost');
+    if (a && a.unit_price > 0) setOptWeightArea(a.unit_price);
+    if (d && d.unit_price > 0) setOptWeightDaylight(d.unit_price);
+    if (c && c.unit_price > 0) setOptWeightCost(c.unit_price);
+  }, [pricingItems]);
+
+  const handleSaveOptimizerWeights = async () => {
+    setOptWeightSaving(true);
+    setOptWeightMsg(null);
+    try {
+      const specs = [
+        { code: 'opt_weight_area', name: 'Trọng số Tối ưu Đất méo: Diện tích & Vùng nêm', value: Math.max(5, Math.min(50, Math.round(optWeightArea))) },
+        { code: 'opt_weight_daylight', name: 'Trọng số Tối ưu Đất méo: Ánh sáng & Thông gió', value: Math.max(5, Math.min(50, Math.round(optWeightDaylight))) },
+        { code: 'opt_weight_cost', name: 'Trọng số Tối ưu Đất méo: Hiệu quả Chi phí', value: Math.max(5, Math.min(40, Math.round(optWeightCost))) },
+      ];
+      for (const sp of specs) {
+        const existing = pricingItems.find((p) => p.code === sp.code);
+        if (existing) {
+          await adminUpdatePricingMaterial(existing.id, { unit_price: sp.value, is_active: true });
+        } else {
+          await adminCreatePricingMaterial({
+            code: sp.code,
+            name: sp.name,
+            category: 'system',
+            unit: 'điểm',
+            unit_price: sp.value,
+            coverage_rate: null,
+            description: 'Cấu hình trọng số chấm điểm đa mục tiêu (Pareto Optimizer) cho đất méo.',
+            sort_order: 99,
+            is_active: true,
+          });
+        }
+      }
+      const fresh = await adminListPricingMaterials();
+      setPricingItems(fresh);
+      setOptWeightMsg('✓ Đã lưu trọng số tối ưu đất méo vào database!');
+    } catch (e: unknown) {
+      setOptWeightMsg(`Lỗi: ${e instanceof Error ? e.message : 'Không thể lưu'}`);
+    } finally {
+      setOptWeightSaving(false);
+    }
+  };
 
   const getCatalogTier = (meta?: Record<string, unknown>): 'free' | 'login' | 'paid' => {
     const t = meta?.access_tier;
@@ -1264,6 +1315,64 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
         {/* ==================== TAB: PRICING & MATERIALS ==================== */}
         {tab === 'pricing' && (
+          <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-stone-200 p-4 shadow-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-stone-900">⚙️ Trọng số Tối ưu Đất méo (Pareto Optimizer)</h3>
+                <p className="text-[11px] text-stone-500">
+                  Điều chỉnh trọng số chấm điểm 3 phương án đất méo A/B/C mà không cần sửa code. Áp dụng ngay trên Studio.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={optWeightSaving}
+                onClick={handleSaveOptimizerWeights}
+                className="px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+              >
+                {optWeightSaving ? 'Đang lưu...' : 'Lưu trọng số'}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <label className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2">
+                <span className="font-medium text-stone-700">Diện tích &amp; Vùng nêm</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={50}
+                  value={optWeightArea}
+                  onChange={(e) => setOptWeightArea(Number(e.target.value) || 25)}
+                  className="w-16 px-2 py-1 rounded-lg border border-stone-300 bg-white text-right font-bold"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2">
+                <span className="font-medium text-stone-700">Ánh sáng &amp; Thông gió</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={50}
+                  value={optWeightDaylight}
+                  onChange={(e) => setOptWeightDaylight(Number(e.target.value) || 20)}
+                  className="w-16 px-2 py-1 rounded-lg border border-stone-300 bg-white text-right font-bold"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2">
+                <span className="font-medium text-stone-700">Hiệu quả Chi phí</span>
+                <input
+                  type="number"
+                  min={5}
+                  max={40}
+                  value={optWeightCost}
+                  onChange={(e) => setOptWeightCost(Number(e.target.value) || 10)}
+                  className="w-16 px-2 py-1 rounded-lg border border-stone-300 bg-white text-right font-bold"
+                />
+              </label>
+            </div>
+            {optWeightMsg && (
+              <div className="text-[11px] font-semibold text-emerald-700">{optWeightMsg}</div>
+            )}
+          </div>
+
           <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
             <div className="px-4 py-3 bg-amber-50/70 border-b border-amber-200/70 text-xs text-amber-950 flex items-center justify-between gap-2">
               <span>
@@ -1344,6 +1453,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 )}
               </tbody>
             </table>
+          </div>
           </div>
         )}
 

@@ -98,7 +98,13 @@ import {
   RoofType,
 } from './types/house';
 import { calculatePaintEstimate, formatVND, formatVNDExact, generateFloorSummaries } from './utils/calculations';
-import { createRectPolygon, getActualFrontageWidth, getPolygonBounds } from './utils/landPolygon';
+import { createRectPolygon, getActualFrontageWidth, getPolygonBounds, isIrregularLandPolygon } from './utils/landPolygon';
+import {
+  DEFAULT_OPTIMIZER_WEIGHTS,
+  generateIrregularParetoOptions,
+  OptimizerWeights,
+  ParetoProfileId,
+} from './utils/layoutEngine/irregularOptimizer';
 import {
   applyRoomActionsWithValidation,
   computeBuildingLayout,
@@ -1303,6 +1309,42 @@ export default function App() {
       }),
     [config, pricingMaterials, publicCatalogAssets]
   );
+
+  // ==================== IRREGULAR PLOT PARETO OPTIMIZER (Đợt 2) ====================
+  const [irregularPriorityPreset, setIrregularPriorityPreset] = useState<'balanced' | 'area' | 'daylight' | 'cost'>('balanced');
+  const [activeIrregularOptionId, setActiveIrregularOptionId] = useState<ParetoProfileId | null>(null);
+  const [showParetoPanel, setShowParetoPanel] = useState(true);
+  const [expandedScoreOptId, setExpandedScoreOptId] = useState<ParetoProfileId | null>(null);
+
+  const effectiveOptimizerWeights = useMemo<OptimizerWeights>(() => {
+    const base: OptimizerWeights = { ...DEFAULT_OPTIMIZER_WEIGHTS };
+    const areaRow = pricingMaterials.find((m) => m.code === 'opt_weight_area');
+    const lightRow = pricingMaterials.find((m) => m.code === 'opt_weight_daylight');
+    const costRow = pricingMaterials.find((m) => m.code === 'opt_weight_cost');
+    if (areaRow && areaRow.unit_price > 0) base.spaceUtilization = areaRow.unit_price;
+    if (lightRow && lightRow.unit_price > 0) base.daylightVent = lightRow.unit_price;
+    if (costRow && costRow.unit_price > 0) base.costEfficiency = costRow.unit_price;
+
+    if (irregularPriorityPreset === 'area') {
+      base.spaceUtilization += 15;
+    } else if (irregularPriorityPreset === 'daylight') {
+      base.daylightVent += 15;
+    } else if (irregularPriorityPreset === 'cost') {
+      base.costEfficiency += 12;
+      base.structureBuildability += 6;
+    }
+    return base;
+  }, [pricingMaterials, irregularPriorityPreset]);
+
+  const irregularPareto = useMemo(() => {
+    if (step !== 2 || !isIrregularLandPolygon(config.landPolygon)) return null;
+    return generateIrregularParetoOptions(
+      config,
+      pricingMaterials,
+      publicCatalogAssets,
+      effectiveOptimizerWeights
+    );
+  }, [step, config, pricingMaterials, publicCatalogAssets, effectiveOptimizerWeights]);
 
   const [isDraggingLandPhoto, setIsDraggingLandPhoto] = useState(false);
 
@@ -3046,6 +3088,221 @@ export default function App() {
                     </span>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* ==================== IRREGULAR PLOT 3-OPTION PARETO COMPARISON (ONLY FOR IRREGULAR PLOTS) ==================== */}
+            {step === 2 && irregularPareto && (
+              <div className="bg-white rounded-2xl border border-amber-200/90 shadow-sm overflow-hidden">
+                <div className="px-4 py-3 bg-gradient-to-r from-amber-50 via-stone-50 to-emerald-50/50 border-b border-amber-200/70 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-amber-500 text-white text-xs font-bold shrink-0">
+                      A/B/C
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-xs sm:text-sm font-bold text-stone-900 truncate">
+                        So sánh Phương án Tối ưu Đất méo ({irregularPareto.options.length} phương án Pareto)
+                      </h3>
+                      <p className="text-[11px] text-stone-500 truncate">
+                        Chấm điểm đa mục tiêu theo diện tích sử dụng, vùng nêm, diện tích chết, sáng thoáng &amp; chi phí
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        ['balanced', 'Cân bằng'],
+                        ['area', 'Ưu tiên Diện tích'],
+                        ['daylight', 'Ưu tiên Sáng thoáng'],
+                        ['cost', 'Ưu tiên Tiết kiệm'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setIrregularPriorityPreset(id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                          irregularPriorityPreset === id
+                            ? 'bg-stone-900 text-white shadow-xs'
+                            : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setShowParetoPanel((v) => !v)}
+                      className="px-2 py-1 rounded-lg text-[11px] font-semibold text-stone-500 hover:text-stone-900 hover:bg-white/80 cursor-pointer"
+                    >
+                      {showParetoPanel ? 'Thu gọn' : 'Mở rộng'}
+                    </button>
+                  </div>
+                </div>
+
+                {showParetoPanel && (
+                  <div className="p-3 sm:p-4 space-y-3">
+                    {irregularPareto.warnings.length > 0 && (
+                      <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900 space-y-0.5">
+                        {irregularPareto.warnings.map((w, i) => (
+                          <div key={i}>⚠️ {w}</div>
+                        ))}
+                      </div>
+                    )}
+
+                    {irregularPareto.options.length > 0 && (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        {irregularPareto.options.map((opt) => {
+                          const isSelected = activeIrregularOptionId === opt.id;
+                          const isExpanded = expandedScoreOptId === opt.id;
+                          const deadColor =
+                            opt.metrics.deadAreaPct <= 5
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : opt.metrics.deadAreaPct <= 10
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-rose-50 text-rose-800 border-rose-200';
+                          return (
+                            <div
+                              key={opt.id}
+                              className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition-all ${
+                                isSelected
+                                  ? 'border-amber-500 bg-amber-50/35 ring-2 ring-amber-400/30 shadow-sm'
+                                  : 'border-stone-200 bg-stone-50/40 hover:border-stone-300'
+                              }`}
+                            >
+                              <div className="space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-stone-900 text-white text-[10px] font-bold shrink-0">
+                                        {opt.code}
+                                      </span>
+                                      <span className="text-xs font-bold text-stone-900 truncate">{opt.title}</span>
+                                    </div>
+                                    <p className="text-[11px] text-stone-500 mt-0.5 leading-snug">{opt.subtitle}</p>
+                                  </div>
+                                  <div className="shrink-0 text-right">
+                                    <span className="inline-flex items-baseline gap-0.5 px-2 py-0.5 rounded-lg bg-stone-900 text-amber-300 text-xs font-extrabold">
+                                      {opt.score.total}
+                                      <span className="text-[9px] text-stone-400 font-normal">/100</span>
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {/* Mandatory Spatial Metrics Grid */}
+                                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                                  <div className="rounded-lg bg-white border border-stone-200/80 px-2 py-1">
+                                    <div className="text-stone-400">Tận dụng đất</div>
+                                    <div className="font-bold text-stone-800">
+                                      {opt.metrics.shellAreaM2}m²/T ({opt.metrics.utilizationPct}%)
+                                    </div>
+                                  </div>
+                                  <div className="rounded-lg bg-white border border-stone-200/80 px-2 py-1">
+                                    <div className="text-stone-400">Tận dụng vùng nêm</div>
+                                    <div className="font-bold text-emerald-700">
+                                      {opt.metrics.wedgeUtilizationPct}% ({opt.metrics.wedgeAssignedM2}m²)
+                                    </div>
+                                  </div>
+                                  <div className={`rounded-lg border px-2 py-1 ${deadColor}`}>
+                                    <div className="opacity-80">Diện tích chết</div>
+                                    <div className="font-bold">
+                                      {opt.metrics.deadAreaPct}% ({opt.metrics.deadAreaM2}m²)
+                                    </div>
+                                  </div>
+                                  <div className="rounded-lg bg-white border border-stone-200/80 px-2 py-1">
+                                    <div className="text-stone-400">Hiệu quả phòng chính</div>
+                                    <div className="font-bold text-stone-800">{opt.metrics.mainRoomEfficiencyPct}%</div>
+                                  </div>
+                                </div>
+
+                                {/* Cost Range */}
+                                <div className="text-[11px] bg-white rounded-lg border border-stone-200/80 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                                  <span className="text-stone-500">Dự toán sơ bộ:</span>
+                                  <span className="font-bold text-stone-900">
+                                    {formatVND(opt.estimatedCostMinVND)} – {formatVND(opt.estimatedCostMaxVND)}
+                                  </span>
+                                </div>
+
+                                {/* Pros & Cons */}
+                                <div className="space-y-0.5 text-[10px] leading-snug">
+                                  {opt.pros.slice(0, 2).map((p, idx) => (
+                                    <div key={idx} className="text-emerald-800">✓ {p}</div>
+                                  ))}
+                                  {opt.cons.slice(0, 2).map((c, idx) => (
+                                    <div key={idx} className="text-amber-800">• {c}</div>
+                                  ))}
+                                </div>
+
+                                {/* Expandable 7-Component Score Breakdown */}
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedScoreOptId(isExpanded ? null : opt.id)}
+                                    className="text-[10px] font-semibold text-stone-600 hover:text-stone-900 underline cursor-pointer"
+                                  >
+                                    {isExpanded ? 'Ẩn chi tiết 7 tiêu chí điểm' : 'Xem chi tiết 7 tiêu chí điểm'}
+                                  </button>
+                                  {isExpanded && (
+                                    <div className="mt-1.5 rounded-lg bg-white border border-stone-200 p-2 text-[10px] space-y-1">
+                                      <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-stone-700">
+                                        <span>1. Tận dụng đất &amp; nêm:</span>
+                                        <strong className="text-right">{opt.score.spaceUtilization}đ</strong>
+                                        <span>2. Giao thông &amp; công năng:</span>
+                                        <strong className="text-right">{opt.score.trafficFunction}đ</strong>
+                                        <span>3. Sáng &amp; thông gió:</span>
+                                        <strong className="text-right">{opt.score.daylightVent}đ</strong>
+                                        <span>4. Riêng tư &amp; liền kề:</span>
+                                        <strong className="text-right">{opt.score.privacyAdjacency}đ</strong>
+                                        <span>5. Kết cấu &amp; dễ thi công:</span>
+                                        <strong className="text-right">{opt.score.structureBuildability}đ</strong>
+                                        <span>6. Hiệu quả chi phí:</span>
+                                        <strong className="text-right">{opt.score.costEfficiency}đ</strong>
+                                        <span>7. Phong thủy ánh sáng:</span>
+                                        <strong className="text-right">{opt.score.lightFengShui}đ</strong>
+                                      </div>
+                                      {opt.score.deductionReasons.length > 0 && (
+                                        <div className="pt-1 border-t border-stone-100 text-rose-700 space-y-0.5">
+                                          <div className="font-semibold">Lý do trừ điểm:</div>
+                                          {opt.score.deductionReasons.map((r, idx) => (
+                                            <div key={idx}>– {r}</div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfig((prev) => ({
+                                    ...prev,
+                                    ...opt.configPatch,
+                                    customRoomsByFloor: undefined,
+                                  }));
+                                  setActiveIrregularOptionId(opt.id);
+                                  showToast(`✓ Đã áp dụng Phương án ${opt.code}: ${opt.title}`);
+                                }}
+                                className={`w-full py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-emerald-600 text-white shadow-xs'
+                                    : 'bg-stone-900 hover:bg-stone-800 text-white'
+                                }`}
+                              >
+                                {isSelected ? `✓ Đang chọn Phương án ${opt.code}` : `Áp dụng Phương án ${opt.code}`}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="text-[10px] text-stone-500 flex items-center justify-between gap-2 pt-1 border-t border-stone-100">
+                      <span>ℹ️ {irregularPareto.note}</span>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
