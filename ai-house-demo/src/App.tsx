@@ -105,6 +105,7 @@ import {
   OptimizerWeights,
   ParetoProfileId,
 } from './utils/layoutEngine/irregularOptimizer';
+import { getSolverFeatureFlags } from './utils/solverV2/featureFlags';
 import {
   applyRoomActionsWithValidation,
   computeBuildingLayout,
@@ -1344,6 +1345,8 @@ export default function App() {
   }, [pricingMaterials, irregularPriorityPreset]);
 
   const irregularPareto = useMemo(() => {
+    const flags = getSolverFeatureFlags();
+    if (!flags.irregularLotEnabled || !flags.paretoOptionsEnabled) return null;
     if (step !== 2 || !isIrregularLandPolygon(config.landPolygon)) return null;
     return generateIrregularParetoOptions(
       config,

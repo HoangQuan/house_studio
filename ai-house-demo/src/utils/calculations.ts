@@ -2,7 +2,7 @@ import { CostLineItem, FloorLayout, FloorSummary, HouseConfig, PaintEstimate } f
 import { PublicCatalogAssetRow, PublicPricingMaterial } from '../services/backendApi';
 import { computeBuildingLayout } from './roomLayout';
 import { computeAuxiliaryFloorLayouts } from './layoutEngine';
-import { getActualFrontageWidth, isIrregularLandPolygon } from './landPolygon';
+import { computePolygonArea, getActualFrontageWidth, isIrregularLandPolygon } from './landPolygon';
 import { buildIrregularShellPlan, IrregularShellPlan, isPolygonInsidePolygon, isRectInsidePolygon } from './layoutEngine/polygonSolver';
 
 /**
@@ -123,7 +123,12 @@ export function validateDesignForSave(config: HouseConfig): {
         )
       : null;
 
-  // 1. Containment check (core + every active wedge)
+  // 1. Containment check (core + every active wedge) + Floor <= Lot Area
+  const lotAreaM2 =
+    hasIrregular && config.landPolygon
+      ? computePolygonArea(config.landPolygon)
+      : Math.round(config.landWidth * config.landDepth * 10) / 10;
+
   if (hasIrregular && config.landPolygon) {
     for (const fl of layouts) {
       if (!isRectInsidePolygon(fl.bounds.minX, fl.bounds.maxX, fl.bounds.minZ, fl.bounds.maxZ, config.landPolygon)) {
@@ -137,17 +142,20 @@ export function validateDesignForSave(config: HouseConfig): {
         }
       }
       if (shell.cabinetExceedsCap) {
-        warnings.push(`Tổng tủ âm (${shell.cabinetTotalAreaM2}m²) vượt trần ${shell.cabinetCapM2}m²/tầng.`);
+        errors.push(`Tổng tủ âm (${shell.cabinetTotalAreaM2}m²) vượt trần ${shell.cabinetCapM2}m²/tầng.`);
       }
       if (shell.storageExceedsCap) {
-        warnings.push(`Tổng kho/bếp ướt góc vát (${shell.storageTotalAreaM2}m²) vượt trần ${shell.storageCapM2}m²/tầng.`);
+        errors.push(`Tổng kho/bếp ướt góc vát (${shell.storageTotalAreaM2}m²) vượt trần ${shell.storageCapM2}m²/tầng.`);
       }
     }
   }
 
-  // 2. Floor area partition consistency (<= 1%) & graph connectivity
+  // 2. Floor area partition consistency (<= 0.5%), Floor <= Lot Area & graph connectivity
   for (const fl of layouts) {
     const audit = getFloorSpaceAudit(fl, shell);
+    if (audit.totalFloorAreaM2 > lotAreaM2 + 0.2) {
+      errors.push(`Tầng ${fl.floor}: Diện tích sàn (${audit.totalFloorAreaM2}m²) lớn hơn diện tích đất (${lotAreaM2}m²).`);
+    }
     const sum =
       audit.roomsAreaM2 +
       audit.stairAreaM2 +
@@ -155,18 +163,26 @@ export function validateDesignForSave(config: HouseConfig): {
       audit.rearWedgeAreaM2 +
       audit.wallAndCircResidualM2 +
       audit.unassignedCoreGapM2;
-    if (audit.totalFloorAreaM2 > 0 && Math.abs(sum - audit.totalFloorAreaM2) / audit.totalFloorAreaM2 > 0.015) {
-      errors.push(`Tầng ${fl.floor}: Tổng thành phần diện tích (${sum.toFixed(1)}m²) không khớp diện tích sàn (${audit.totalFloorAreaM2}m²).`);
+    if (audit.totalFloorAreaM2 > 0 && Math.abs(sum - audit.totalFloorAreaM2) / audit.totalFloorAreaM2 > 0.005) {
+      errors.push(`Tầng ${fl.floor}: Tổng thành phần diện tích (${sum.toFixed(1)}m²) lệch diện tích sàn (${audit.totalFloorAreaM2}m²) quá 0,5%.`);
     }
     if (fl.graphValidation && !fl.graphValidation.valid && fl.graphValidation.errors.length > 0) {
       errors.push(`Tầng ${fl.floor}: ${fl.graphValidation.errors[0]}`);
     }
   }
 
-  // 3. Required program check (block silent loss of bedrooms/bathrooms on multi-floor houses)
+  // 3. Required program check (block saving when Living, Kitchen, Bedrooms, or WC are deleted/missing!)
   const allRooms = layouts.flatMap((fl) => fl.rooms);
+  const actualLiving = allRooms.filter((r) => r.type === 'living').length;
+  const actualKitchen = allRooms.filter((r) => r.type === 'kitchen').length;
   const actualBedrooms = allRooms.filter((r) => r.type === 'bedroom').length;
   const actualBathrooms = allRooms.filter((r) => r.type === 'bathroom').length;
+  if (actualLiving === 0) {
+    errors.push('Thiếu phòng bắt buộc: Thiết kế đang bị mất Phòng khách.');
+  }
+  if (actualKitchen === 0) {
+    errors.push('Thiếu phòng bắt buộc: Thiết kế đang bị mất Bếp & Phòng ăn.');
+  }
   if (config.bedrooms >= 1 && actualBedrooms === 0) {
     errors.push(`Thiết kế đang bị mất hết phòng ngủ (yêu cầu ${config.bedrooms} PN, hiện có 0 PN).`);
   } else if (config.bedrooms >= 2 && actualBedrooms < config.bedrooms - 1) {
