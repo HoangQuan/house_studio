@@ -1171,7 +1171,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                         <g pointerEvents="none">
                           <rect x={toX(0) - 148} y={padTop + 4} width={296} height={18} rx={9} fill="#064E3B" />
                           <text x={toX(0)} y={padTop + 16} textAnchor="middle" fontSize="8.3" fontWeight="700" fill="#A7F3D0">
-                            ⚡ V2.1 • {v2Solve.model.topologyTag || 'Phân hoạch mm'} • Sàn kín T{activeFloorNum}: {flV2.enclosedFloorAreaM2}m²
+                            ⚡ V2.2 (1 lớp tường) • {v2Solve.model.topologyTag || 'Phân hoạch mm'} • Sàn kín T{activeFloorNum}: {flV2.enclosedFloorAreaM2}m²
                           </text>
                         </g>
                       )}
@@ -1587,17 +1587,29 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 }}
                 className="cursor-pointer"
               >
-                <rect
-                  x={rx}
-                  y={ry}
-                  width={rw}
-                  height={rd}
-                  fill={hasTrafficIssue ? '#FEF2F2' : isSelected2D ? '#FEF3C7' : isHovered ? '#FFFBEB' : ROOM_FILLS[room.type]}
-                  stroke={hasTrafficIssue ? '#DC2626' : isSelected2D ? '#D97706' : '#57534E'}
-                  strokeWidth={hasTrafficIssue || isSelected2D ? 2.4 : 1.6}
-                  strokeDasharray={hasTrafficIssue ? '6 3' : undefined}
-                  className="transition-colors"
-                />
+                {room.polygon && room.polygon.length >= 3 ? (
+                  <polygon
+                    points={room.polygon.map((p) => `${toX(p.x)},${toY(p.z)}`).join(' ')}
+                    fill={hasTrafficIssue ? '#FEF2F2' : isSelected2D ? '#FEF3C7' : isHovered ? '#FFFBEB' : ROOM_FILLS[room.type]}
+                    stroke={hasTrafficIssue ? '#DC2626' : isSelected2D ? '#D97706' : '#57534E'}
+                    strokeWidth={hasTrafficIssue || isSelected2D ? 2.4 : 1.6}
+                    strokeDasharray={hasTrafficIssue ? '6 3' : undefined}
+                    strokeLinejoin="round"
+                    className="transition-colors"
+                  />
+                ) : (
+                  <rect
+                    x={rx}
+                    y={ry}
+                    width={rw}
+                    height={rd}
+                    fill={hasTrafficIssue ? '#FEF2F2' : isSelected2D ? '#FEF3C7' : isHovered ? '#FFFBEB' : ROOM_FILLS[room.type]}
+                    stroke={hasTrafficIssue ? '#DC2626' : isSelected2D ? '#D97706' : '#57534E'}
+                    strokeWidth={hasTrafficIssue || isSelected2D ? 2.4 : 1.6}
+                    strokeDasharray={hasTrafficIssue ? '6 3' : undefined}
+                    className="transition-colors"
+                  />
+                )}
 
                 {/* CAD Furniture */}
                 {renderFurniture(room)}
@@ -1757,8 +1769,8 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
             );
           })()}
 
-          {/* Reference dashed footprint of Floor 1 when viewing Upper Floors so overhangs/setbacks are crystal clear! */}
-          {activeFloorNum > 1 && (
+          {/* Reference dashed footprint of Floor 1 when viewing Upper Floors (regular plots only — irregular plots draw exact polygon shell) */}
+          {!v2Solve && !activeIrregularShell && activeFloorNum > 1 && (
             <rect
               x={toX(floor1Bounds.minX)}
               y={toY(floor1Bounds.minZ)}
@@ -1772,17 +1784,19 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
             />
           )}
 
-          {/* Thick Outer Structural Walls of Active Floor (drawn BEFORE doors & windows so openings cut cleanly through!) */}
-          <rect
-            x={toX(floorLayout.bounds.minX)}
-            y={toY(floorLayout.bounds.minZ)}
-            width={toS(floorLayout.bounds.width)}
-            height={toS(floorLayout.bounds.depth)}
-            fill="none"
-            stroke="#1C1917"
-            strokeWidth={5}
-            pointerEvents="none"
-          />
+          {/* Thick Outer Structural Walls of Active Floor (regular plots only; irregular plots already render ONE single polygon outer wall!) */}
+          {!v2Solve && !activeIrregularShell && (
+            <rect
+              x={toX(floorLayout.bounds.minX)}
+              y={toY(floorLayout.bounds.minZ)}
+              width={toS(floorLayout.bounds.width)}
+              height={toS(floorLayout.bounds.depth)}
+              fill="none"
+              stroke="#1C1917"
+              strokeWidth={5}
+              pointerEvents="none"
+            />
+          )}
 
           {/* ================= REAL DOORS FROM FLOOR GRAPH (Main Entrance, Interior Doors, Open Arches) ================= */}
           {floorLayout.doors.map((door) => {

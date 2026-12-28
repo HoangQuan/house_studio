@@ -2,7 +2,7 @@ import { FloorDoor, FloorLayout, FloorWindow, HouseConfig, Point2D, RoomRect, Ro
 import { isIrregularLandPolygon } from '../landPolygon';
 import { PricingRatesV2 } from './derive';
 import { getSolverFeatureFlags } from './featureFlags';
-import { areaM2, fromPolygonMm, getBoundsMm, mmToM, polygonCentroidMm } from './geometryMm';
+import { areaM2, extractSharedWallSegmentMm, fromPolygonMm, getBoundsMm, mmToM, polygonCentroidMm } from './geometryMm';
 import { configToLotModel, configToRoomProgram, solveFloorPlanV2, SolveV2Result } from './solverV2';
 import { Cell, ForbiddenFeature, StrategyId } from './types';
 
@@ -93,11 +93,13 @@ export function v2ResultToFloorLayouts(v2: SolveV2Result, config: HouseConfig): 
 
     for (const c of coreCells) {
       const b = getBoundsMm(c.polygon);
-      const cx = mmToM((b.minX + b.maxX) / 2);
-      const cz = mmToM((b.minY + b.maxY) / 2);
+      const cent = polygonCentroidMm(c.polygon);
+      const cx = mmToM(cent.x);
+      const cz = mmToM(cent.y);
       const w = mmToM(b.widthMm);
       const d = mmToM(b.depthMm);
       const aM2 = areaM2(c.polygon);
+      const polyM = fromPolygonMm(c.polygon);
 
       if (c.kind === 'stair') {
         stairwellRect = { cx, cz, width: w, depth: d, orientation: 'left-strip' };
@@ -117,6 +119,7 @@ export function v2ResultToFloorLayouts(v2: SolveV2Result, config: HouseConfig): 
           width: w,
           depth: d,
           areaM2: aM2,
+          polygon: polyM,
         });
         continue;
       }
@@ -130,6 +133,7 @@ export function v2ResultToFloorLayouts(v2: SolveV2Result, config: HouseConfig): 
         width: w,
         depth: d,
         areaM2: aM2,
+        polygon: polyM,
       });
     }
 
@@ -232,6 +236,69 @@ export interface V2WedgeRenderItem {
 
 export function getV2ShellPolygonM(v2: SolveV2Result): Point2D[] {
   return fromPolygonMm(v2.model.buildableEnvelope);
+}
+
+export interface V2PartitionWallM {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  isGlass: boolean; // true for diagonal wall separating open acute corner/skylight from room!
+  doorCenterFrac?: number; // 0..1 where a doorway cutout sits
+  doorWidthM?: number;
+}
+
+/**
+ * Extracts exact shared interior partition walls between V2.2 polygonal cells on a floor
+ * (reaching all the way from the slanted left exterior wall to the slanted right exterior wall — ZERO double walls!).
+ */
+export function getV2SharedInteriorWallsM(v2: SolveV2Result, floorNum: number): V2PartitionWallM[] {
+  const flCells = v2.model.cells.filter((c) => c.floor === floorNum && c.polygon.length >= 3);
+  const flDoors = v2.model.openings.filter((o) => o.floor === floorNum && o.type !== 'window');
+  const walls: V2PartitionWallM[] = [];
+
+  for (let i = 0; i < flCells.length; i++) {
+    for (let j = i + 1; j < flCells.length; j++) {
+      const a = flCells[i];
+      const b = flCells[j];
+      // Skip open-to-open or corridor-to-corridor/living open-arch walls
+      if (!a.enclosed && !b.enclosed) continue;
+      if (a.kind === 'corridor' && b.kind === 'corridor') continue;
+      if (a.kind === 'stair' && b.kind === 'corridor') continue;
+      if (b.kind === 'stair' && a.kind === 'corridor') continue;
+      if (floorNum === 1 && ((a.roomType === 'living' && b.kind === 'corridor') || (b.roomType === 'living' && a.kind === 'corridor'))) {
+        continue;
+      }
+
+      const shared = extractSharedWallSegmentMm(a.polygon, b.polygon, 400, 95);
+      if (!shared) continue;
+
+      const x1 = mmToM(shared.segment[0].x);
+      const z1 = mmToM(shared.segment[0].y);
+      const x2 = mmToM(shared.segment[1].x);
+      const z2 = mmToM(shared.segment[1].y);
+      const lenM = Math.hypot(x2 - x1, z2 - z1);
+      if (lenM < 0.4) continue;
+
+      const isGlass = a.enclosed !== b.enclosed;
+      const door = flDoors.find(
+        (d) =>
+          (d.fromCellId === a.id && d.toCellId === b.id) ||
+          (d.fromCellId === b.id && d.toCellId === a.id)
+      );
+
+      walls.push({
+        x1,
+        z1,
+        x2,
+        z2,
+        isGlass,
+        doorCenterFrac: door ? 0.5 : undefined,
+        doorWidthM: door ? Math.min(lenM * 0.65, mmToM(door.widthMm)) : undefined,
+      });
+    }
+  }
+  return walls;
 }
 
 export function getV2WedgeRenderItems(v2: SolveV2Result, floorNum: number): V2WedgeRenderItem[] {

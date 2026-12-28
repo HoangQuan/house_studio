@@ -256,6 +256,8 @@ export interface RoomRect {
   width: number; // meters (X)
   depth: number; // meters (Z)
   areaM2: number;
+  /** Optional exact polygon footprint in world meters (used by Solver V2.2 direct-polygon partitioning so rooms flush cleanly to slanted walls). */
+  polygon?: Array<{ x: number; z: number }>;
 }
 
 export interface FloorWallOverride {

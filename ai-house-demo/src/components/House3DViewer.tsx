@@ -343,7 +343,7 @@ import { computeAuxiliaryFloorLayouts } from '../utils/layoutEngine';
 import { isIrregularLandPolygon } from '../utils/landPolygon';
 import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
 import { getUnifiedFloorAreaM2 } from '../utils/calculations';
-import { getV2ShellPolygonM, getV2WedgeRenderItems, shouldUseSolverV2ForConfig, solveIrregularConfigV2 } from '../utils/solverV2/adapterV2';
+import { getV2SharedInteriorWallsM, getV2ShellPolygonM, getV2WedgeRenderItems, shouldUseSolverV2ForConfig, solveIrregularConfigV2 } from '../utils/solverV2/adapterV2';
 import { validateRoofTumBlocks } from '../utils/roofTumBlocks';
 import {
   fetchPublicCatalogAssets,
@@ -2463,6 +2463,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       // Front yard paving + lighter pedestrian walkway strip (rectangular plots only; irregular plots build full polygon shell + acute skylight!)
       const hasIrregularPlot = isIrregularLandPolygon(config.landPolygon);
       const v2Solve3D = shouldUseSolverV2ForConfig(config) ? solveIrregularConfigV2(config) : null;
+      const v2ShellPolyM = v2Solve3D && v2Solve3D.model.buildableEnvelope.length >= 3 ? getV2ShellPolygonM(v2Solve3D) : null;
       const irregularShell3D =
         !v2Solve3D && hasIrregularPlot && config.landPolygon && buildingLayouts[0]
           ? buildIrregularShellPlan(
@@ -2472,6 +2473,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               config.irregularWedgeOverrides
             )
           : null;
+      const hasPolygonShell = Boolean(v2ShellPolyM || irregularShell3D);
       const yardCenterZ = frontZ + setback / 2;
       if (!hasIrregularPlot && setback > 1.2) {
         addBox(
@@ -2576,9 +2578,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         emissiveIntensity: config.lighting === 'night' ? 2.4 : config.lighting === 'sunset' ? 1.2 : 0.25,
       });
 
-      if (irregularShell3D && irregularShell3D.shellPolygon.length >= 3) {
+      const plinthPoly = v2ShellPolyM || (irregularShell3D && irregularShell3D.shellPolygon.length >= 3 ? irregularShell3D.shellPolygon : null);
+      if (plinthPoly) {
         const plinthShape = new THREE.Shape();
-        irregularShell3D.shellPolygon.forEach((pt, idx) => {
+        plinthPoly.forEach((pt, idx) => {
           if (idx === 0) plinthShape.moveTo(pt.x, -pt.z);
           else plinthShape.lineTo(pt.x, -pt.z);
         });
@@ -2593,14 +2596,28 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         addBox(houseGroup, houseW + 0.24, 0.38, houseD + 0.24, 0, 0.21, houseCenterZ, graniteMat);
       }
 
-      // 3-step architectural entrance stairs (Bậc tam cấp)
-      const stepW = Math.min(houseW * 0.52, 3.2);
-      addBox(houseGroup, stepW + 0.5, 0.13, 1.05, 0, 0.08, frontZ + 0.58, graniteMat);
-      addBox(houseGroup, stepW + 0.25, 0.13, 0.72, 0, 0.21, frontZ + 0.42, stairStoneMat);
-      addBox(houseGroup, stepW, 0.13, 0.38, 0, 0.34, frontZ + 0.25, stairStoneMat);
+      // 3-step architectural entrance stairs (Bậc tam cấp) — aligned cleanly to front edge (exact front span for V2 polygon shell!)
+      let entranceCx = 0;
+      let entranceW = houseW;
+      let entranceFrontZ = frontZ;
+      if (v2ShellPolyM && v2ShellPolyM.length >= 3) {
+        const v2MaxZ = Math.max(...v2ShellPolyM.map((p) => p.z));
+        const frontPts = v2ShellPolyM.filter((p) => Math.abs(p.z - v2MaxZ) < 0.28);
+        if (frontPts.length >= 2) {
+          const flx = Math.min(...frontPts.map((p) => p.x));
+          const frx = Math.max(...frontPts.map((p) => p.x));
+          entranceCx = (flx + frx) / 2;
+          entranceW = Math.max(1.6, frx - flx);
+          entranceFrontZ = v2MaxZ;
+        }
+      }
+      const stepW = Math.min(entranceW * 0.56, 3.2);
+      addBox(houseGroup, stepW + 0.5, 0.13, 1.05, entranceCx, 0.08, entranceFrontZ + 0.58, graniteMat);
+      addBox(houseGroup, stepW + 0.25, 0.13, 0.72, entranceCx, 0.21, entranceFrontZ + 0.42, stairStoneMat);
+      addBox(houseGroup, stepW, 0.13, 0.38, entranceCx, 0.34, entranceFrontZ + 0.25, stairStoneMat);
 
       // Natural stone base cladding strip on ground floor facade
-      addBox(houseGroup, houseW + 0.08, 0.55, 0.1, 0, 0.68, frontZ + 0.02, graniteMat);
+      addBox(houseGroup, entranceW + 0.08, 0.55, 0.1, entranceCx, 0.68, entranceFrontZ + 0.02, graniteMat);
 
       // Semi-Basement Garage Plinth & Driveway Ramp (Tầng bán hầm để xe)
       if (config.hasBasement) {
@@ -2669,6 +2686,57 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           }
 
           if (cameraViewMode !== 'exterior') {
+            // Single-wall interior partitions stretching cleanly from slanted left wall to slanted right wall (with doorway cutouts!)
+            const v2InnerWalls = getV2SharedInteriorWallsM(v2Solve3D, f + 1);
+            const v2PartWallMat = new THREE.MeshStandardMaterial({
+              color: config.interiorWallColor || '#F7F4EC',
+              roughness: 0.88,
+            });
+            const v2GlassPartMat = new THREE.MeshStandardMaterial({
+              color: '#7DD3FC',
+              transparent: true,
+              opacity: 0.36,
+              roughness: 0.12,
+            });
+            const partWallH = isCutawayTop ? fH * 0.68 : fH - 0.16;
+            const partWallMidY = yBase + 0.12 + partWallH / 2;
+            v2InnerWalls.forEach((pw) => {
+              const dx = pw.x2 - pw.x1;
+              const dz = pw.z2 - pw.z1;
+              const len = Math.hypot(dx, dz);
+              if (len < 0.35) return;
+              const angY = -Math.atan2(dz, dx);
+              const mat = pw.isGlass ? v2GlassPartMat : v2PartWallMat;
+              const thick = pw.isGlass ? 0.06 : 0.12;
+
+              if (pw.doorWidthM && pw.doorWidthM > 0.5 && len > pw.doorWidthM + 0.35) {
+                const segLen = (len - pw.doorWidthM) / 2;
+                const ux = dx / len;
+                const uz = dz / len;
+                // Left segment before door
+                const m1 = new THREE.Mesh(new THREE.BoxGeometry(segLen, partWallH, thick), mat);
+                m1.position.set(pw.x1 + ux * (segLen / 2), partWallMidY, pw.z1 + uz * (segLen / 2));
+                m1.rotation.y = angY;
+                m1.castShadow = true;
+                m1.receiveShadow = true;
+                houseGroup.add(m1);
+                // Right segment after door
+                const m2 = new THREE.Mesh(new THREE.BoxGeometry(segLen, partWallH, thick), mat);
+                m2.position.set(pw.x2 - ux * (segLen / 2), partWallMidY, pw.z2 - uz * (segLen / 2));
+                m2.rotation.y = angY;
+                m2.castShadow = true;
+                m2.receiveShadow = true;
+                houseGroup.add(m2);
+              } else {
+                const m = new THREE.Mesh(new THREE.BoxGeometry(len, partWallH, thick), mat);
+                m.position.set((pw.x1 + pw.x2) / 2, partWallMidY, (pw.z1 + pw.z2) / 2);
+                m.rotation.y = angY;
+                m.castShadow = true;
+                m.receiveShadow = true;
+                houseGroup.add(m);
+              }
+            });
+
             const v2Wedges = getV2WedgeRenderItems(v2Solve3D, f + 1);
             const cabMat = new THREE.MeshStandardMaterial({ color: '#C49A6C', roughness: 0.55 });
             const storMat = new THREE.MeshStandardMaterial({ color: '#D6CFC7', roughness: 0.52 });
@@ -3535,7 +3603,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         if (isTumTopFloor) {
           zCuts.push(tumFrontZ);
         }
-        if (!irregularShell3D) {
+        if (!hasPolygonShell) {
           buildSegmentedExteriorWall('left', 'z', fLeftX + wallT / 2, fBackZ, fFrontZ, zCuts);
           buildSegmentedExteriorWall('right', 'z', fRightX - wallT / 2, fBackZ, fFrontZ, zCuts);
           buildSegmentedExteriorWall('back', 'x', fBackZ + wallT / 2, fLeftX, fRightX, xCuts);
@@ -4110,7 +4178,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const sideWinH = Math.min(wallDisplayH - 0.7, 1.55 * winScale);
         const winCenterY = yBase + Math.min(wallDisplayH * 0.54, 1.75);
 
-        if (!irregularShell3D && !isFullyOpenRooftop && sideWinCount > 0 && maxSideWinD > 0.55 && sideWinH > 0.5) {
+        if (!hasPolygonShell && !isFullyOpenRooftop && sideWinCount > 0 && maxSideWinD > 0.55 && sideWinH > 0.5) {
           const leftRooms = floorRoomsForWin
             .filter((r) => Math.abs((r.cx - r.width / 2) - (fLeftX + wallT)) < 0.45 && r.depth >= 1.4)
             .sort((a, b) => b.cz - a.cz);
@@ -4180,7 +4248,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
 
         // Back wall windows (-Z outward, centered strictly inside each rear room!)
-        if (!irregularShell3D && !isFullyOpenRooftop && sideWinH > 0.5) {
+        if (!hasPolygonShell && !isFullyOpenRooftop && sideWinH > 0.5) {
           const backRooms = floorRoomsForWin
             .filter((r) => Math.abs((r.cz - r.depth / 2) - (fBackZ + wallT)) < 0.45 && r.width >= 1.2)
             .sort((a, b) => a.cx - b.cx);
@@ -4219,33 +4287,49 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         }
 
         // Pre-compute Ground Floor Main Door dimensions & movable horizontal position (mainDoorOffsetX)
+        // For V2.2 irregular polygon shell, align front facade wall EXACTLY to the polygon's front cut edge (zero overhang!)
+        let frontLeftX = fLeftX;
+        let frontRightX = fRightX;
+        let frontEdgeZ = fFrontZ;
+        if (v2ShellPolyM && v2ShellPolyM.length >= 3) {
+          const v2MaxZ = Math.max(...v2ShellPolyM.map((p) => p.z));
+          const frontPts = v2ShellPolyM.filter((p) => Math.abs(p.z - v2MaxZ) < 0.28);
+          if (frontPts.length >= 2) {
+            frontLeftX = Math.min(...frontPts.map((p) => p.x));
+            frontRightX = Math.max(...frontPts.map((p) => p.x));
+            frontEdgeZ = v2MaxZ;
+          }
+        }
+        const frontW = Math.max(1.4, frontRightX - frontLeftX);
+        const frontCx = (frontLeftX + frontRightX) / 2;
+
         const removedDoorSet = new Set(interiorCfg.removedDoors || []);
         const isMainDoorRemoved = removedDoorSet.has('main-door');
-        const mainDoorW = Math.min(houseW * 0.78, Math.max(1.2, interiorCfg.doorWidth || 2.6));
+        const mainDoorW = Math.min(frontW * 0.72, Math.max(1.2, interiorCfg.doorWidth || 2.6));
         const mainDoorH = Math.min(fH - 0.32, Math.max(2.0, interiorCfg.doorHeight || 2.55));
-        const maxDoorShift = Math.max(0, (fW - mainDoorW) / 2 - 0.35);
+        const maxDoorShift = Math.max(0, (frontW - mainDoorW) / 2 - 0.35);
         const mainDoorCenterX =
           f === 0
-            ? fCx + Math.max(-maxDoorShift, Math.min(maxDoorShift, interiorCfg.mainDoorOffsetX || 0))
-            : fCx;
+            ? frontCx + Math.max(-maxDoorShift, Math.min(maxDoorShift, interiorCfg.mainDoorOffsetX || 0))
+            : frontCx;
 
         // Front wall: in cutaway mode, render at full cutaway height (`wallDisplayH`) with interactive door/windows & interior liner
         // by default so users can edit doors/windows, paint, or hang TV/artwork on the front wall; user can toggle low sill anytime!
         const frontWallH = isCutawayTop ? wallDisplayH : fH;
         const frontWallMid = yBase + frontWallH / 2;
         if (isCutawayTop && !showCutawayFrontWall) {
-          addBox(houseGroup, fW, 0.55, wallT, fCx, yBase + 0.275, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+          addBox(houseGroup, frontW, 0.55, wallT, frontCx, yBase + 0.275, frontEdgeZ - wallT / 2, mainWallMat, 'mainWall');
         } else if (f === 0) {
           const effMainDoorH = Math.min(frontWallH - 0.12, mainDoorH);
           if (isMainDoorRemoved) {
             const fwMesh = addBox(
               houseGroup,
-              fW,
+              frontW,
               frontWallH,
               wallT,
-              fCx,
+              frontCx,
               frontWallMid,
-              fFrontZ - wallT / 2,
+              frontEdgeZ - wallT / 2,
               mainWallMat,
               'mainWall',
               cameraViewMode !== 'exterior' ? 'interiorWall' : undefined
@@ -4255,16 +4339,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             // Dynamic Front Wall segments framing the movable Main Entrance Door opening!
             const doorLeftEdge = mainDoorCenterX - mainDoorW / 2;
             const doorRightEdge = mainDoorCenterX + mainDoorW / 2;
-            const leftWallW = Math.max(0.25, doorLeftEdge - fLeftX);
-            const rightWallW = Math.max(0.25, fRightX - doorRightEdge);
+            const leftWallW = Math.max(0.25, doorLeftEdge - frontLeftX);
+            const rightWallW = Math.max(0.25, frontRightX - doorRightEdge);
             const lwMesh = addBox(
               houseGroup,
               leftWallW,
               frontWallH,
               wallT,
-              fLeftX + leftWallW / 2,
+              frontLeftX + leftWallW / 2,
               frontWallMid,
-              fFrontZ - wallT / 2,
+              frontEdgeZ - wallT / 2,
               mainWallMat,
               'mainWall',
               cameraViewMode !== 'exterior' ? 'interiorWall' : undefined
@@ -4275,9 +4359,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               rightWallW,
               frontWallH,
               wallT,
-              fRightX - rightWallW / 2,
+              frontRightX - rightWallW / 2,
               frontWallMid,
-              fFrontZ - wallT / 2,
+              frontEdgeZ - wallT / 2,
               mainWallMat,
               'mainWall',
               cameraViewMode !== 'exterior' ? 'interiorWall' : undefined
@@ -4286,12 +4370,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             if (cameraViewMode !== 'exterior') {
               const linerH = Math.max(0.2, frontWallH - 0.14);
               const linerMid = yBase + 0.1 + linerH / 2;
-              addBox(houseGroup, leftWallW, linerH, 0.015, fLeftX + leftWallW / 2, linerMid, fFrontZ - wallT - 0.01, interiorWallMat, undefined, 'interiorWall');
-              addBox(houseGroup, rightWallW, linerH, 0.015, fRightX - rightWallW / 2, linerMid, fFrontZ - wallT - 0.01, interiorWallMat, undefined, 'interiorWall');
+              addBox(houseGroup, leftWallW, linerH, 0.015, frontLeftX + leftWallW / 2, linerMid, frontEdgeZ - wallT - 0.01, interiorWallMat, undefined, 'interiorWall');
+              addBox(houseGroup, rightWallW, linerH, 0.015, frontRightX - rightWallW / 2, linerMid, frontEdgeZ - wallT - 0.01, interiorWallMat, undefined, 'interiorWall');
             }
             const headerH = frontWallH - effMainDoorH;
             if (headerH > 0.12) {
-              addBox(houseGroup, mainDoorW + 0.08, headerH, wallT, mainDoorCenterX, yBase + effMainDoorH + headerH / 2, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+              addBox(houseGroup, mainDoorW + 0.08, headerH, wallT, mainDoorCenterX, yBase + effMainDoorH + headerH / 2, frontEdgeZ - wallT / 2, mainWallMat, 'mainWall');
             }
             // In cutaway mode with front wall shown, also render the interactive Main Entrance Door leaves!
             if (isCutawayTop) {
@@ -4302,14 +4386,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 m.userData.doorId = 'main-door';
                 return m;
               };
-              addCutDoorBox(houseGroup, 0.09, effMainDoorH + 0.06, 0.18, dCx - mainDoorW / 2 - 0.045, yBase + effMainDoorH / 2, fFrontZ - wallT / 2, frameMat);
-              addCutDoorBox(houseGroup, 0.09, effMainDoorH + 0.06, 0.18, dCx + mainDoorW / 2 + 0.045, yBase + effMainDoorH / 2, fFrontZ - wallT / 2, frameMat);
+              addCutDoorBox(houseGroup, 0.09, effMainDoorH + 0.06, 0.18, dCx - mainDoorW / 2 - 0.045, yBase + effMainDoorH / 2, frontEdgeZ - wallT / 2, frameMat);
+              addCutDoorBox(houseGroup, 0.09, effMainDoorH + 0.06, 0.18, dCx + mainDoorW / 2 + 0.045, yBase + effMainDoorH / 2, frontEdgeZ - wallT / 2, frameMat);
               const mainDoorSt = getDoorState('main-door');
               ([-1, 1] as const).forEach((side) => {
                 const pGrp = new THREE.Group();
                 const hingeX = dCx + side * (mainDoorW / 2);
                 const slideShift = mainDoorSt.mechanism === 'sliding' && mainDoorSt.open ? side * (leafW * 0.88) : 0;
-                pGrp.position.set(hingeX + slideShift, yBase + effMainDoorH / 2, fFrontZ - wallT / 2);
+                pGrp.position.set(hingeX + slideShift, yBase + effMainDoorH / 2, frontEdgeZ - wallT / 2);
                 if (mainDoorSt.mechanism === 'swing' && mainDoorSt.open) {
                   pGrp.rotation.y = -side * 1.32;
                 }
@@ -4321,9 +4405,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         } else if (!isTumTopFloor) {
           if (isCutawayTop) {
             // Cutaway upper floor front wall: solid segmented wall + room-aligned interactive front windows!
-            buildSegmentedExteriorWall('front', 'x', fFrontZ - wallT / 2, fLeftX, fRightX, xCuts);
+            buildSegmentedExteriorWall('front', 'x', frontEdgeZ - wallT / 2, frontLeftX, frontRightX, xCuts);
             const frontRooms = floorRoomsForWin
-              .filter((r) => Math.abs((r.cz + r.depth / 2) - (fFrontZ - wallT)) < 0.45 && r.width >= 1.4)
+              .filter((r) => Math.abs((r.cz + r.depth / 2) - (frontEdgeZ - wallT)) < 0.45 && r.width >= 1.4)
               .sort((a, b) => a.cx - b.cx);
             if (frontRooms.length > 0 && sideWinH > 0.5) {
               frontRooms.forEach((rm, fwi) => {
@@ -4334,7 +4418,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   `win-f${f + 1}-front-${fwi}`,
                   rm.cx,
                   winCenterY,
-                  fFrontZ - wallT / 2,
+                  frontEdgeZ - wallT / 2,
                   fwLen,
                   sideWinH,
                   0,
@@ -4344,16 +4428,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               });
             }
           } else {
-            const sideWallW = fW * 0.22;
-            addBox(houseGroup, sideWallW, fH, wallT, fLeftX + sideWallW / 2, yMid, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
-            addBox(houseGroup, sideWallW, fH, wallT, fRightX - sideWallW / 2, yMid, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
-            addBox(houseGroup, fW - sideWallW * 2, 0.72, wallT, fCx, yBase + fH - 0.36, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
-            addBox(houseGroup, fW - sideWallW * 2, 0.55, wallT, fCx, yBase + 0.275, fFrontZ - wallT / 2, mainWallMat, 'mainWall');
+            const sideWallW = frontW * 0.22;
+            addBox(houseGroup, sideWallW, fH, wallT, frontLeftX + sideWallW / 2, yMid, frontEdgeZ - wallT / 2, mainWallMat, 'mainWall');
+            addBox(houseGroup, sideWallW, fH, wallT, frontRightX - sideWallW / 2, yMid, frontEdgeZ - wallT / 2, mainWallMat, 'mainWall');
+            addBox(houseGroup, frontW - sideWallW * 2, 0.72, wallT, frontCx, yBase + fH - 0.36, frontEdgeZ - wallT / 2, mainWallMat, 'mainWall');
+            addBox(houseGroup, frontW - sideWallW * 2, 0.55, wallT, frontCx, yBase + 0.275, frontEdgeZ - wallT / 2, mainWallMat, 'mainWall');
           }
         }
 
-        // Ceiling / floor slab trim + Bright Customizable Interior Ceiling (hidden on cutaway top floor AND open Tum top floor so open-air rooftops NEVER get a full-footprint ceiling slab!)
-        if (!isCutawayTop && !isTumTopFloor) {
+        // Ceiling / floor slab trim + Bright Customizable Interior Ceiling (hidden on cutaway top floor, open Tum top floor, and polygonal V2 shells!)
+        if (!isCutawayTop && !isTumTopFloor && !hasPolygonShell) {
           addBox(houseGroup, fW + 0.22, 0.22, fD + 0.22, fCx, yBase + fH - 0.04, fCz, trimMat, 'trim');
 
           // Interior Ceiling Liner (fixes dark trim slab showing inside rooms + clickable to customize ceiling!)
@@ -4783,11 +4867,11 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const isHorizontal =
             sw.orientation === 'center-band' || opensToLeftCorridor || opensToRightCorridor;
 
-          // Keep staircase compact (<= 2.4m wide) and tucked cleanly against outer wall with an open entry landing
-          const availW = isHorizontal ? sw.depth - 0.28 : sw.width - 0.24;
-          const availD = isHorizontal ? sw.width - 0.28 : sw.depth - 0.24;
-          const boxW = Math.min(2.35, Math.max(1.65, availW));
-          const boxD = Math.min(3.3, Math.max(2.15, availD));
+          // Keep staircase compact and STRICTLY inside its stairwell bounds (never protruding through outer wall!)
+          const availW = isHorizontal ? sw.depth - 0.24 : sw.width - 0.2;
+          const availD = isHorizontal ? sw.width - 0.24 : sw.depth - 0.2;
+          const boxW = Math.min(2.35, Math.max(1.2, availW));
+          const boxD = Math.min(3.1, Math.max(1.2, availD));
 
           // Offset staircase slightly away from corridor so there is a real landing strip at entry
           const entryInset = Math.max(0, (availD - boxD) / 2);
@@ -5462,7 +5546,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 }
               }
 
-            if (!isWallRemoved && isPrivateRoom) {
+            // Legacy rectangular per-room interior partition walls are ONLY for regular rectangular plots!
+            // When Solver V2.2 is active on irregular plots, getV2SharedInteriorWallsM already builds clean single-layer partitions stretching edge-to-edge to the outer slanted walls (zero double walls!).
+            if (!v2Solve3D && !isWallRemoved && isPrivateRoom) {
               const doorGapW = Math.min(1.25, Math.max(0.9, (interiorCfg.doorWidth || 2.6) * 0.4));
               const isMidBandWc =
                 room.type === 'bathroom' &&
@@ -5777,7 +5863,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   };
                 }
               }
-            } else if (!isWallRemoved && room.type === 'living' && config.openPlanLiving === false) {
+            } else if (!v2Solve3D && !isWallRemoved && room.type === 'living' && config.openPlanLiving === false) {
               // Only add a divider behind Living Room if user explicitly turned OFF open-plan!
               if (room.cz - rd / 2 > fBackZ + 0.45) {
                 const archW = Math.min(2.4, rw * 0.4);
@@ -5788,8 +5874,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 w2.userData.wallId = wallId;
               }
             }
-            // Partition walls for bathroom (automatically punches real doorway onto Hành lang chung when adjacent!)
-            if (room.type === 'bathroom') {
+            // Partition walls for bathroom (regular plots only — V2.2 renders exact polygonal WC partitions via getV2SharedInteriorWallsM!)
+            if (!v2Solve3D && room.type === 'bathroom') {
               const wcLeftX = room.cx - rw / 2;
               const wcRightX = room.cx + rw / 2;
               const wcLeftFacesCorr = Boolean(

@@ -4,20 +4,19 @@ import { deriveHouseMetricsV2, PricingRatesV2 } from './derive';
 import {
   areaM2,
   clipPolygonByHalfPlaneMm,
+  ensurePositiveWindingMm,
   getBoundsMm,
+  horizontalSpanAtYMm,
   isSimplePolygonMm,
   mToMm,
-  partitionEnvelopeAroundCoreMm,
-  partitionEnvelopeAroundSteppedCoreMm,
+  polygonCentroidMm,
   rectToPolygonMm,
-  rotatePolygonMm,
   toPolygonMm,
 } from './geometryMm';
 import {
   buildRealOpeningsForFloor,
   classifyPlotMorphology,
-  CoreRectMm,
-  solveSmartCoreForMorphology,
+  solveBestRectInBandMm,
 } from './morphology';
 import {
   Cell,
@@ -27,6 +26,7 @@ import {
   FurnitureFootprint,
   LotModel,
   Opening,
+  PointMm,
   PolygonMm,
   RequiredRoomSpec,
   RoomProgram,
@@ -35,7 +35,7 @@ import {
 } from './types';
 import { VALIDATOR_V2_VERSION, validateFloorPlanV2 } from './validatorV2';
 
-export const SOLVER_V2_VERSION = '2.1.0-multiblock-openings-mm';
+export const SOLVER_V2_VERSION = '2.2.0-direct-polygon-single-wall';
 
 export function configToLotModel(config: HouseConfig): LotModel {
   const rawPts =
@@ -81,8 +81,8 @@ export function configToRoomProgram(config: HouseConfig, promptText = ''): RoomP
       label: 'Phòng khách',
       floor: 1,
       minAreaM2: 10,
-      targetAreaM2: 18,
-      maxAreaM2: 45,
+      targetAreaM2: 20,
+      maxAreaM2: 50,
       minWidthM: 3.0,
       needsWindow: true,
       adjacency: ['outside', 'corridor'],
@@ -94,8 +94,8 @@ export function configToRoomProgram(config: HouseConfig, promptText = ''): RoomP
       label: 'Bếp & Phòng ăn',
       floor: 1,
       minAreaM2: 8,
-      targetAreaM2: 15,
-      maxAreaM2: 35,
+      targetAreaM2: 18,
+      maxAreaM2: 45,
       minWidthM: 2.4,
       needsWindow: true,
       adjacency: ['corridor', 'living'],
@@ -110,8 +110,8 @@ export function configToRoomProgram(config: HouseConfig, promptText = ''): RoomP
       type: 'bedroom',
       label: i === 1 ? 'Phòng ngủ Master' : `Phòng ngủ ${i}`,
       minAreaM2: 9,
-      targetAreaM2: i === 1 ? 15 : 12,
-      maxAreaM2: 32,
+      targetAreaM2: i === 1 ? 16 : 13,
+      maxAreaM2: 36,
       minWidthM: 2.4,
       needsWindow: true,
       adjacency: ['corridor'],
@@ -163,25 +163,122 @@ export function configToRoomProgram(config: HouseConfig, promptText = ''): RoomP
   };
 }
 
-function makeFurnitureInsideRect(
+/**
+ * Slices `poly` horizontally to band [y0, y1] (exact edge-to-edge touching exterior slanted walls — ZERO double walls!).
+ */
+function clipBandY(poly: PolygonMm, y0: number, y1: number): PolygonMm {
+  return clipPolygonByHalfPlaneMm(
+    clipPolygonByHalfPlaneMm(poly, (p) => p.y - y0),
+    (p) => y1 - p.y
+  );
+}
+
+/**
+ * Slices `poly` vertically to [x0, x1].
+ */
+function clipBandX(poly: PolygonMm, x0: number, x1: number): PolygonMm {
+  return clipPolygonByHalfPlaneMm(
+    clipPolygonByHalfPlaneMm(poly, (p) => p.x - x0),
+    (p) => x1 - p.x
+  );
+}
+
+/**
+ * Carves a sharp rear acute tip (< 62°, e.g., 55° rear corner) off `envelope` cleanly using a SINGLE diagonal cut,
+ * returning `{ usableShell, acuteOpenPoly, angleDeg }`.
+ * GUARANTEES: area(usableShell) + area(acuteOpenPoly) === area(envelope) and overlap === 0!
+ */
+function carveAcuteRearTipMm(
+  envelope: PolygonMm,
+  legScale = 1.0
+): { usableShell: PolygonMm; acuteOpenPoly: PolygonMm | null; angleDeg: number } {
+  const pos = ensurePositiveWindingMm(envelope);
+  const b = getBoundsMm(pos);
+  const midY = (b.minY + b.maxY) / 2;
+  const n = pos.length;
+
+  let bestIdx = -1;
+  let bestDeg = 180;
+  for (let i = 0; i < n; i++) {
+    const prev = pos[(i - 1 + n) % n];
+    const cur = pos[i];
+    const next = pos[(i + 1) % n];
+    if (cur.y > midY) continue;
+    const v1x = prev.x - cur.x;
+    const v1y = prev.y - cur.y;
+    const v2x = next.x - cur.x;
+    const v2y = next.y - cur.y;
+    const l1 = Math.hypot(v1x, v1y);
+    const l2 = Math.hypot(v2x, v2y);
+    if (l1 < 1200 || l2 < 1200) continue;
+    // Convex corner check in positive winding
+    const cross = (cur.x - prev.x) * (next.y - cur.y) - (cur.y - prev.y) * (next.x - cur.x);
+    if (cross <= 0) continue;
+    const dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
+    const deg = Math.round((Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI);
+    if (deg < 66 && deg < bestDeg) {
+      bestDeg = deg;
+      bestIdx = i;
+    }
+  }
+
+  if (bestIdx < 0) {
+    return { usableShell: pos, acuteOpenPoly: null, angleDeg: 90 };
+  }
+
+  const prev = pos[(bestIdx - 1 + n) % n];
+  const apex = pos[bestIdx];
+  const next = pos[(bestIdx + 1) % n];
+  const v1x = prev.x - apex.x;
+  const v1y = prev.y - apex.y;
+  const v2x = next.x - apex.x;
+  const v2y = next.y - apex.y;
+  const l1 = Math.hypot(v1x, v1y);
+  const l2 = Math.hypot(v2x, v2y);
+  const leg1 = Math.min(l1 * 0.32 * legScale, 2800 * legScale);
+  const leg2 = Math.min(l2 * 0.32 * legScale, 2800 * legScale);
+
+  const p1: PointMm = { x: Math.round(apex.x + (v1x / l1) * leg1), y: Math.round(apex.y + (v1y / l1) * leg1) };
+  const p2: PointMm = { x: Math.round(apex.x + (v2x / l2) * leg2), y: Math.round(apex.y + (v2y / l2) * leg2) };
+
+  // Line (p1 -> p2): keep apex side for acuteOpenPoly, opposite side for usableShell!
+  const nx = -(p2.y - p1.y);
+  const ny = p2.x - p1.x;
+  const apexSign = (apex.x - p1.x) * nx + (apex.y - p1.y) * ny;
+  const openSign = apexSign >= 0 ? 1 : -1;
+
+  const acuteOpenPoly = clipPolygonByHalfPlaneMm(pos, (p) => openSign * ((p.x - p1.x) * nx + (p.y - p1.y) * ny));
+  const usableShell = clipPolygonByHalfPlaneMm(pos, (p) => -openSign * ((p.x - p1.x) * nx + (p.y - p1.y) * ny));
+
+  if (areaM2(acuteOpenPoly) < 0.8 || areaM2(usableShell) < 16) {
+    return { usableShell: pos, acuteOpenPoly: null, angleDeg: bestDeg };
+  }
+
+  return { usableShell, acuteOpenPoly, angleDeg: bestDeg };
+}
+
+/**
+ * Places a furniture footprint strictly inside the largest inscribed rectangle of a polygonal room!
+ */
+function makeFurnitureInsidePoly(
   id: string,
   floor: number,
   cellId: string,
   label: string,
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
+  poly: PolygonMm,
   wMm: number,
   dMm: number
 ): FurnitureFootprint | null {
-  const availW = maxX - minX - 300;
-  const availD = maxY - minY - 300;
+  const b = getBoundsMm(poly);
+  const inner = solveBestRectInBandMm(poly, b.minY + 120, b.maxY - 120, 900, 900, 120);
+  if (!inner) return null;
+  const availW = inner.maxX - inner.minX - 200;
+  const availD = inner.maxY - inner.minY - 200;
   if (availW < 600 || availD < 600) return null;
   const fw = Math.min(wMm, availW);
   const fd = Math.min(dMm, availD);
-  const cx = Math.round((minX + maxX) / 2);
-  const cy = Math.round((minY + maxY) / 2);
+  const cx = Math.round((inner.minX + inner.maxX) / 2);
+  const cy = Math.round((inner.minY + inner.maxY) / 2);
   const fp = rectToPolygonMm(cx - fw / 2, cx + fw / 2, cy - fd / 2, cy + fd / 2);
   return { id, floor, cellId, label, footprint: fp, clearance: fp };
 }
@@ -193,15 +290,16 @@ export interface SolveV2Result {
 }
 
 /**
- * SOLVER KERNEL V2.1 (Multi-Block / Stepped-Trapezoid / L-Wings / Multi-Axis + Real Shared-Wall Openings).
+ * SOLVER KERNEL V2.2 — DIRECT-POLYGON SINGLE-WALL ARCHITECTURE!
  *
- * Key upgrades over V2.0:
- * 1. Classifies real plot morphology (wider-back, narrower-back, l-shape, skewed, rectangular).
- * 2. Builds Stepped 2-Band Cores (expands rear rooms on nở hậu, front rooms on thóp hậu),
- *    2-Wing L-Block Cores (uses full L-wing for real rooms!), and Rotated Multi-Axis Cores (skewed lots).
- * 3. Supports 3 genuinely different Pareto topologies ('max-usable', 'daylight-open', 'economical-box').
- * 4. Generates REAL geometric doors & daylight windows on shared walls (`buildRealOpeningsForFloor`).
- * 5. Reports honest `unassigned` dead area for unusable narrow slivers (< 0.55m) — no fake 0% dead area!
+ * ZERO DOUBLE WALLS! ZERO BOX-INSIDE-A-BOX! ZERO FAKE CABINET STUFFING!
+ * - Strategy A ('max-usable'): Single outer wall flush with plot boundary; rooms slice edge-to-edge
+ *   straight to the outer walls so Living, Kitchen & Master Bedrooms expand into the full real width;
+ *   only sharp acute tip (< 66°) is carved by a single glass/sliding wall into an open garden/skylight/drying corner!
+ * - Strategy B ('daylight-open'): Deeper front courtyard (+1.0m) + larger open acute skylight/garden
+ *   + central stairwell lightwell for maximum 2-side cross-ventilation & greenery!
+ * - Strategy C ('economical-box'): Builds ONLY ONE clean 0° rectangular outer wall (NO outer slanted wall!),
+ *   leaving all irregular lot space outside as natural outdoor garden — genuine 15–25% cost savings & zero double walls!
  */
 export function solveFloorPlanV2(
   lot: LotModel,
@@ -243,25 +341,44 @@ export function solveFloorPlanV2(
     return { model: emptyModel, derived, validation };
   }
 
-  // Step 2: Build true buildableEnvelope behind front setback (extra +800mm open front setback for 'daylight-open'!)
+  // Step 2: Build true `buildableEnvelope` behind front setback
   const lotBounds = getBoundsMm(lot.lotPolygon);
-  const strategyExtraFrontMm = strategy === 'daylight-open' ? 800 : 0;
+  const strategyExtraFrontMm = strategy === 'daylight-open' ? 1000 : 0;
   const effectiveFrontSetbackMm = Math.min(
     Math.max(0, lot.setbacksMm.front + strategyExtraFrontMm),
     Math.max(0, lotBounds.depthMm - 5500)
   );
   const frontCutY = lotBounds.maxY - effectiveFrontSetbackMm;
-  const buildableEnvelope = clipPolygonByHalfPlaneMm(lot.lotPolygon, (p) => frontCutY - p.y);
+  const rawEnvelope = clipPolygonByHalfPlaneMm(lot.lotPolygon, (p) => frontCutY - p.y);
+  const analysis = classifyPlotMorphology(rawEnvelope);
+
+  // For 'economical-box': the house shell ITSELF is ONLY the single clean 0° inscribed rectangle (NO outer slanted wall!)
+  let buildableEnvelope = rawEnvelope;
+  let topologyTag = 'Xây 1 lớp tường bám ranh (phòng mở tràn ra biên)';
+
+  if (strategy === 'economical-box') {
+    const rb = getBoundsMm(rawEnvelope);
+    const econRect = solveBestRectInBandMm(rawEnvelope, rb.minY + 100, rb.maxY, 3200, 4800, 60);
+    if (econRect) {
+      buildableEnvelope = rectToPolygonMm(econRect.minX, econRect.maxX, econRect.minY, econRect.maxY);
+      topologyTag = `Nhà vuông 1 lớp tường ${( (econRect.maxX - econRect.minX) / 1000 ).toFixed(1)}×${( (econRect.maxY - econRect.minY) / 1000 ).toFixed(1)}m (phần đất méo làm sân ngoài trời)`;
+    }
+  } else if (strategy === 'daylight-open') {
+    topologyTag = '1 lớp tường bám ranh + Sân đệm & Giếng trời góc nhọn mở rộng';
+  } else {
+    topologyTag =
+      analysis.morphology === 'l-shape'
+        ? '1 lớp tường chữ L — phòng chính ăn trọn cánh L'
+        : analysis.morphology === 'wider-back'
+        ? '1 lớp tường bám ranh nở hậu — Khách/Bếp/Master bung hết bề ngang'
+        : analysis.morphology === 'narrower-back'
+        ? '1 lớp tường bám ranh thóp hậu — ưu tiên mặt tiền rộng cho phòng chính'
+        : '1 lớp tường bám ranh — tối đa diện tích phòng chính (0 tường kép)';
+  }
+
   const envAreaM2 = areaM2(buildableEnvelope);
-
-  // Step 3: Classify morphology & solve multi-block / multi-axis smart core!
-  const analysis = classifyPlotMorphology(buildableEnvelope);
-  const coreSol =
-    isSimplePolygonMm(buildableEnvelope) && envAreaM2 >= 14
-      ? solveSmartCoreForMorphology(buildableEnvelope, analysis, strategy)
-      : null;
-
-  if (!coreSol) {
+  const envBounds = getBoundsMm(buildableEnvelope);
+  if (!isSimplePolygonMm(buildableEnvelope) || envAreaM2 < 16 || envBounds.depthMm < 4800 || envBounds.widthMm < 3200) {
     const infeasibleModel: FloorPlanModel = {
       version: 2,
       modelVersion: 2,
@@ -275,25 +392,25 @@ export function solveFloorPlanV2(
       activeFeatures,
       morphology: analysis.morphology,
       strategy,
+      topologyTag,
       isFallbackMode: options?.isFallbackMode,
-      infeasibleReason: 'Không tìm được lõi phòng chữ nhật tối thiểu (≥ 3,2m × 4,8m) bên trong vùng xây dựng.',
+      infeasibleReason: 'Vùng xây dựng quá hẹp (< 3,2m × 4,8m hoặc < 16m²) — không thể bố trí phòng ở đạt chuẩn.',
     };
     const derived = deriveHouseMetricsV2(infeasibleModel, options?.rates);
     const validation = validateFloorPlanV2(infeasibleModel, program);
     return { model: infeasibleModel, derived, validation };
   }
 
-  // Work in the axis-aligned working frame (rotated by -axisAngleRad), then transform all cells back to world mm!
-  const axisAngleRad = coreSol.axisAngleRad;
-  const pivotMm = coreSol.pivotMm;
-  const workEnv =
-    Math.abs(axisAngleRad) > 1e-4
-      ? rotatePolygonMm(buildableEnvelope, -axisAngleRad, pivotMm)
-      : buildableEnvelope;
+  // Step 3: Carve ONLY sharp acute rear corner (< 66°) into an open Skylight / Garden / Drying zone (single diagonal wall!)
+  const { usableShell, acuteOpenPoly, angleDeg: acuteAngleDeg } =
+    strategy === 'economical-box'
+      ? { usableShell: buildableEnvelope, acuteOpenPoly: null, angleDeg: 90 }
+      : carveAcuteRearTipMm(buildableEnvelope, strategy === 'daylight-open' ? 1.35 : 1.0);
 
-  const toWorldPoly = (poly: PolygonMm): PolygonMm =>
-    Math.abs(axisAngleRad) > 1e-4 ? rotatePolygonMm(poly, axisAngleRad, pivotMm) : poly;
+  const uBounds = getBoundsMm(usableShell);
+  const uDepth = uBounds.maxY - uBounds.minY;
 
+  // Check if user dragged walls via floorOverrides (if dragged outside buildableEnvelope, we intentionally shift to let Validator catch it!)
   const cells: Cell[] = [];
   const openings: Opening[] = [];
   const furniture: FurnitureFootprint[] = [];
@@ -308,985 +425,401 @@ export function solveFloorPlanV2(
   let bedIndex = 1;
   let wcIndex = 1;
 
-  const cabCapM2 = Math.min(2.5, coreSol.totalCoreAreaM2 * 0.05);
-  const storageCapM2 = Math.min(6.0, coreSol.totalCoreAreaM2 * 0.14);
-
   const pushCell = (c: Cell) => {
     if (c.polygon.length < 3 || areaM2(c.polygon) < 0.04) return;
     const b = getBoundsMm(c.polygon);
+    const innerRect = solveBestRectInBandMm(c.polygon, b.minY + 40, b.maxY - 40, 600, 600, 40);
     cells.push({
       ...c,
-      polygon: toWorldPoly(c.polygon),
-      usableRectMm: c.usableRectMm || { widthMm: b.widthMm, depthMm: b.depthMm },
+      usableRectMm: innerRect
+        ? { widthMm: innerRect.maxX - innerRect.minX, depthMm: innerRect.maxY - innerRect.minY }
+        : { widthMm: b.widthMm, depthMm: b.depthMm },
     });
-  };
-
-  const pushFurn = (f: FurnitureFootprint | null) => {
-    if (!f) return;
-    furniture.push({
-      ...f,
-      footprint: toWorldPoly(f.footprint),
-      clearance: toWorldPoly(f.clearance),
-    });
-  };
-
-  // Helper to assign any exterior disjoint wedge piece honestly by geometry, value & user overrides
-  const assignWedgePiece = (
-    fl: number,
-    idSuffix: string,
-    poly: PolygonMm,
-    side: 'rear' | 'front' | 'left' | 'right',
-    usedCabRef: { val: number },
-    wOverrides: Record<string, string | undefined>
-  ) => {
-    const a = areaM2(poly);
-    if (a < 0.05) return;
-    const b = getBoundsMm(poly);
-    const widthM = b.widthMm / 1000;
-    const depthM = b.depthMm / 1000;
-    const minDimM = Math.min(widthM, depthM);
-
-    const overrideKey =
-      side === 'left'
-        ? 'wedge-cab-left'
-        : side === 'right'
-        ? 'wedge-cab-right'
-        : side === 'rear'
-        ? 'wedge-rear-utility'
-        : '';
-    const userRole = overrideKey ? wOverrides[overrideKey] : undefined;
-
-    if (userRole === 'hidden') {
-      pushCell({
-        id: `fl${fl}-w-${idSuffix}`,
-        floor: fl,
-        kind: 'unassigned',
-        label: 'Vùng nêm đã xóa (diện tích chết)',
-        polygon: poly,
-        enclosed: false,
-        isWedge: true,
-        accessCellIds: [],
-      });
-      return;
-    }
-    if (userRole === 'planter' || userRole === 'open-balcony') {
-      pushCell({
-        id: `fl${fl}-w-${idSuffix}`,
-        floor: fl,
-        kind: fl === 1 ? 'yard' : fl === 2 ? 'balcony' : 'drying',
-        label: userRole === 'planter' ? 'Bồn cây & Tiểu cảnh vát' : fl === 1 ? 'Sân cây mở' : fl === 2 ? 'Ban công mở' : 'Sân phơi mở',
-        polygon: poly,
-        enclosed: false,
-        isWedge: true,
-        accessCellIds: [],
-      });
-      return;
-    }
-    if (userRole === 'cabinet') {
-      pushCell({
-        id: `fl${fl}-w-${idSuffix}`,
-        floor: fl,
-        kind: 'cabinet',
-        label: 'Tủ nông áp tường (≤0,6m)',
-        polygon: poly,
-        enclosed: true,
-        isWedge: true,
-        maxDepthMm: Math.min(600, b.widthMm),
-        accessCellIds: [],
-      });
-      return;
-    }
-    if (userRole === 'storage' || userRole === 'wet-kitchen') {
-      pushCell({
-        id: `fl${fl}-w-${idSuffix}`,
-        floor: fl,
-        kind: 'storage',
-        label: userRole === 'wet-kitchen' ? 'Bếp ướt & Khu giặt' : 'Kho nhỏ có cửa',
-        polygon: poly,
-        enclosed: true,
-        isWedge: true,
-        accessCellIds: [],
-      });
-      return;
-    }
-
-    if (side === 'front') {
-      pushCell({
-        id: `fl${fl}-w-${idSuffix}`,
-        floor: fl,
-        kind: fl === 1 ? 'yard' : 'balcony',
-        label: fl === 1 ? 'Sân hiên trước' : 'Ban công trước',
-        polygon: poly,
-        enclosed: false,
-        isWedge: true,
-        accessCellIds: [],
-      });
-      return;
-    }
-
-    if (side === 'rear') {
-      // Sharp rear apex (< 60°) or 'daylight-open' / 'economical-box' -> prioritize open garden/balcony/drying/lightwell!
-      if (strategy === 'daylight-open' || strategy === 'economical-box' || (analysis.sharpRearApex && a < 4.0)) {
-        pushCell({
-          id: `fl${fl}-w-${idSuffix}`,
-          floor: fl,
-          kind: fl === 1 ? 'yard' : fl === 2 ? 'balcony' : 'drying',
-          label:
-            fl === 1
-              ? 'Sân cây & Giếng trời sau'
-              : fl === 2
-              ? 'Ban công thoáng sau'
-              : 'Sân phơi & Giếng trời sau',
-          polygon: poly,
-          enclosed: false,
-          isWedge: true,
-          accessCellIds: [],
-        });
-        return;
-      }
-      if (a > storageCapM2) {
-        let lo = b.minY;
-        let hi = b.maxY;
-        for (let it = 0; it < 10; it++) {
-          const mid = Math.round((lo + hi) / 2);
-          const enc = clipPolygonByHalfPlaneMm(poly, (p) => p.y - mid);
-          if (areaM2(enc) > storageCapM2 * 0.94) lo = mid;
-          else hi = mid;
-        }
-        const encPoly = clipPolygonByHalfPlaneMm(poly, (p) => p.y - hi);
-        const openPoly = clipPolygonByHalfPlaneMm(poly, (p) => hi - p.y);
-        if (areaM2(encPoly) >= 0.8) {
-          pushCell({
-            id: `fl${fl}-w-${idSuffix}-util`,
-            floor: fl,
-            kind: 'storage',
-            label: fl === 1 ? 'Bếp ướt & Kho nhỏ sau' : 'Khu giặt / Kho nhỏ',
-            polygon: encPoly,
-            enclosed: true,
-            isWedge: true,
-            accessCellIds: [],
-          });
-        }
-        if (areaM2(openPoly) >= 0.1) {
-          pushCell({
-            id: `fl${fl}-w-${idSuffix}-open`,
-            floor: fl,
-            kind: fl === 1 ? 'yard' : fl === 2 ? 'balcony' : 'drying',
-            label: fl === 1 ? 'Sân cây góc nhọn sau' : fl === 2 ? 'Ban công góc nhọn sau' : 'Sân phơi góc nhọn sau',
-            polygon: openPoly,
-            enclosed: false,
-            isWedge: true,
-            accessCellIds: [],
-          });
-        }
-      } else if (a >= 1.5 && minDimM >= 0.85) {
-        pushCell({
-          id: `fl${fl}-w-${idSuffix}`,
-          floor: fl,
-          kind: 'storage',
-          label: fl === 1 ? 'Bếp ướt & Khu giặt' : 'Khu giặt / Kho nhỏ',
-          polygon: poly,
-          enclosed: true,
-          isWedge: true,
-          accessCellIds: [],
-        });
-      } else if (minDimM >= 0.55 && a >= 0.9) {
-        pushCell({
-          id: `fl${fl}-w-${idSuffix}`,
-          floor: fl,
-          kind: 'lightwell',
-          label: 'Giếng trời thông thoáng sau',
-          polygon: poly,
-          enclosed: false,
-          isWedge: true,
-          accessCellIds: [],
-        });
-      } else {
-        // Honest dead area sliver!
-        pushCell({
-          id: `fl${fl}-w-${idSuffix}`,
-          floor: fl,
-          kind: 'unassigned',
-          label: 'Khe góc nhọn không sử dụng',
-          polygon: poly,
-          enclosed: false,
-          isWedge: true,
-          accessCellIds: [],
-        });
-      }
-      return;
-    }
-
-    // Left / Right side wedges: HONEST classification (no disguising 25cm slivers as "balcony" to fake 0% dead area!)
-    if (widthM >= 0.85 && a >= 1.4) {
-      pushCell({
-        id: `fl${fl}-w-${idSuffix}`,
-        floor: fl,
-        kind: fl === 1 ? 'yard' : fl === 2 ? 'balcony' : 'drying',
-        label: fl === 1 ? 'Sân cây & Tiểu cảnh bên' : fl === 2 ? 'Ban công thoáng bên' : 'Sân phơi thoáng bên',
-        polygon: poly,
-        enclosed: false,
-        isWedge: true,
-        accessCellIds: [],
-      });
-    } else if (
-      strategy === 'max-usable' &&
-      widthM >= 0.38 &&
-      widthM <= 0.6 &&
-      a >= 0.5 &&
-      usedCabRef.val + a <= cabCapM2
-    ) {
-      usedCabRef.val += a;
-      pushCell({
-        id: `fl${fl}-w-${idSuffix}`,
-        floor: fl,
-        kind: 'cabinet',
-        label: 'Tủ nông áp tường (≤0,6m)',
-        polygon: poly,
-        enclosed: true,
-        isWedge: true,
-        maxDepthMm: b.widthMm,
-        accessCellIds: [],
-      });
-    } else {
-      // Narrow sliver (< 0.85m and not a valid capped cabinet): declare HONESTLY as unassigned dead area!
-      pushCell({
-        id: `fl${fl}-w-${idSuffix}`,
-        floor: fl,
-        kind: 'unassigned',
-        label: 'Dải biên hẹp (diện tích chết)',
-        polygon: poly,
-        enclosed: false,
-        isWedge: true,
-        accessCellIds: [],
-      });
-    }
   };
 
   for (let fl = 1; fl <= floorsCount; fl++) {
     const flStartIdx = cells.length;
     const ov = options?.floorOverrides?.[fl];
-    const applyOv = (r: CoreRectMm): CoreRectMm => ({
-      minX: r.minX - mToMm(ov?.leftDelta || 0),
-      maxX: r.maxX + mToMm(ov?.rightDelta || 0),
-      minY: r.minY - mToMm(ov?.backDelta || 0),
-      maxY: r.maxY + mToMm(ov?.frontDelta || 0),
-    });
+    const hasWallDrag =
+      ov &&
+      (Math.abs(ov.leftDelta || 0) > 0.05 ||
+        Math.abs(ov.rightDelta || 0) > 0.05 ||
+        Math.abs(ov.frontDelta || 0) > 0.05 ||
+        Math.abs(ov.backDelta || 0) > 0.05);
 
-    const frontBand = applyOv(coreSol.frontBand);
-    const rearBand = coreSol.rearBand ? applyOv(coreSol.rearBand) : undefined;
-    const hasStepped2Band = Boolean(rearBand && !options?.customRoomsByFloor?.[fl]?.length);
+    // Apply user wall-drag shift cleanly onto usableShell if dragged (lets Validator V2 catch out-of-bounds drags!)
+    const flShell: PolygonMm = hasWallDrag
+      ? usableShell.map((p) => {
+          const isLeft = p.x < (uBounds.minX + uBounds.maxX) / 2;
+          const isFront = p.y > (uBounds.minY + uBounds.maxY) / 2;
+          return {
+            x: p.x + (isLeft ? -mToMm(ov!.leftDelta || 0) : mToMm(ov!.rightDelta || 0)),
+            y: p.y + (isFront ? mToMm(ov!.frontDelta || 0) : -mToMm(ov!.backDelta || 0)),
+          };
+        })
+      : usableShell;
 
-    const usedCabRef = { val: 0 };
-    const wOverrides = options?.irregularWedgeOverrides || {};
+    const fb = getBoundsMm(flShell);
+    const fDepth = fb.maxY - fb.minY;
 
-    if (hasStepped2Band && rearBand) {
-      // ==================== STEPPED 2-BAND OR 2-WING L-BLOCK PARTITION ====================
-      const ySeam = frontBand.minY; // === rearBand.maxY
-      const fW = frontBand.maxX - frontBand.minX;
-      const fD = frontBand.maxY - frontBand.minY;
-      const rW = rearBand.maxX - rearBand.minX;
-      const rD = rearBand.maxY - rearBand.minY;
-
-      // Shared X-overlap corridor spine connecting frontBand <-> rearBand cleanly!
-      const ovMinX = Math.max(frontBand.minX, rearBand.minX);
-      const ovMaxX = Math.min(frontBand.maxX, rearBand.maxX);
-      const corrW = Math.min(1150, Math.max(950, Math.round((ovMaxX - ovMinX) * 0.28)));
-      // Place service spine on the left of the overlap so widest rooms sit cleanly on the right/rear wing!
-      const spineX0 = ovMinX;
-      const spineX1 = ovMinX + corrW;
-
-      if (fl === 1) {
-        // FLOOR 1 STEPPED / L-WING:
-        // Front Band -> Spacious Living Room (front) + Entry Hall/Stair/WC tucked neatly at seam
-        const livingD = Math.max(2600, Math.round(fD * 0.62));
-        const yLivingStart = frontBand.maxY - livingD;
-        const livingId = `fl1-living`;
+    // 1. Add Acute Corner Open Zone (if carved & not hidden by user)
+    if (acuteOpenPoly && areaM2(acuteOpenPoly) >= 0.4) {
+      const ovRear = options?.irregularWedgeOverrides?.['wedge-rear-utility'];
+      if (ovRear === 'hidden') {
         pushCell({
-          id: livingId,
-          floor: 1,
-          kind: 'room',
-          roomType: 'living',
-          label: 'Phòng khách',
-          polygon: rectToPolygonMm(frontBand.minX, frontBand.maxX, yLivingStart, frontBand.maxY),
-          enclosed: true,
+          id: `fl${fl}-acute-dead`,
+          floor: fl,
+          kind: 'unassigned',
+          label: `Góc nhọn ${acuteAngleDeg}° (để trống)`,
+          polygon: acuteOpenPoly,
+          enclosed: false,
+          isWedge: true,
           accessCellIds: [],
         });
-        pushFurn(makeFurnitureInsideRect('f1-sofa', 1, livingId, 'Sofa & Bàn trà', frontBand.minX, frontBand.maxX, yLivingStart, frontBand.maxY, 2000, 1100));
-
-        // Transition service band at rear of frontBand (ySeam .. yLivingStart): Stair + Corridor + WC1 (or Daylight Skylight!)
-        const stairW = floorsCount > 1 ? Math.min(1550, Math.round(fW * 0.34)) : 0;
-        const wc1Id = remainingWcs > 0 ? `fl1-wc-${wcIndex}` : null;
-        const wcW = wc1Id ? Math.min(1500, Math.max(1150, Math.round((fW - stairW) * 0.45))) : 0;
-        const xStairEnd = frontBand.minX + stairW;
-        const xCorrEnd = frontBand.maxX - wcW;
-
-        if (stairW > 0) {
-          pushCell({
-            id: `fl1-stair`,
-            floor: 1,
-            kind: 'stair',
-            label: 'Cầu thang',
-            polygon: rectToPolygonMm(frontBand.minX, xStairEnd, ySeam, yLivingStart),
-            enclosed: true,
-            accessCellIds: [],
-          });
-        }
-        pushCell({
-          id: `fl1-corridor`,
-          floor: 1,
-          kind: 'corridor',
-          label: 'Sảnh thang & Hành lang',
-          polygon: rectToPolygonMm(xStairEnd, xCorrEnd, ySeam, yLivingStart),
-          enclosed: true,
-          accessCellIds: [],
-        });
-        if (wc1Id) {
-          pushCell({
-            id: wc1Id,
-            floor: 1,
-            kind: 'wc',
-            roomType: 'wc',
-            label: `WC ${wcIndex}`,
-            polygon: rectToPolygonMm(xCorrEnd, frontBand.maxX, ySeam, yLivingStart),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          remainingWcs--;
-          wcIndex++;
-        }
-
-        // REAR WIDE BAND (full wider-back / L-wing width!):
-        // On 'daylight-open', carve a real central skylight shaft on the outer corner; otherwise full Kitchen + Wing Room
-        // with a dedicated 1050mm entry corridor along the seam so BOTH Kitchen & Wing Room have REAL geometric doors!
-        const extraWingRoom = rW >= 6200 || (floorsCount === 1 && (remainingBeds > 0 || hasWorship));
-        if (extraWingRoom) {
-          const wingCorrH = 1050;
-          const yWingRoomsTop = ySeam - wingCorrH;
-          pushCell({
-            id: `fl1-corridor-wing`,
-            floor: 1,
-            kind: 'corridor',
-            label: 'Hành lang nhánh mở rộng',
-            polygon: rectToPolygonMm(rearBand.minX, rearBand.maxX, yWingRoomsTop, ySeam),
-            enclosed: true,
-            accessCellIds: [],
-          });
-
-          const splitX = Math.round(rearBand.minX + rW * 0.54);
-          const kitchenId = `fl1-kitchen`;
-          pushCell({
-            id: kitchenId,
-            floor: 1,
-            kind: 'room',
-            roomType: 'kitchen',
-            label: 'Bếp & Phòng ăn mở rộng',
-            polygon: rectToPolygonMm(rearBand.minX, splitX, rearBand.minY, yWingRoomsTop),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          pushFurn(makeFurnitureInsideRect('f1-dining', 1, kitchenId, 'Bộ bàn ăn', rearBand.minX, splitX, rearBand.minY, yWingRoomsTop, 1400, 850));
-
-          if (floorsCount === 1 && remainingBeds > 0) {
-            const bid = `fl1-bed-${bedIndex}`;
-            pushCell({
-              id: bid,
-              floor: 1,
-              kind: 'room',
-              roomType: 'bedroom',
-              label: 'Phòng ngủ Master (cánh mở rộng)',
-              polygon: rectToPolygonMm(splitX, rearBand.maxX, rearBand.minY, yWingRoomsTop),
-              enclosed: true,
-              accessCellIds: [],
-            });
-            pushFurn(makeFurnitureInsideRect(`${bid}-bed`, 1, bid, 'Giường Master', splitX, rearBand.maxX, rearBand.minY, yWingRoomsTop, 1800, 2000));
-            bedIndex++;
-            remainingBeds--;
-          } else if (strategy === 'daylight-open') {
-            pushCell({
-              id: `fl1-lightwell-wing`,
-              floor: 1,
-              kind: 'lightwell',
-              label: 'Sân trong & Giếng trời cánh mở rộng',
-              polygon: rectToPolygonMm(splitX, rearBand.maxX, rearBand.minY, yWingRoomsTop),
-              enclosed: false,
-              isWedge: true,
-              accessCellIds: [],
-            });
-          } else {
-            const useAsBed = remainingBeds >= 3;
-            const wingId = useAsBed ? `fl1-bed-${bedIndex}` : `fl1-family-wing`;
-            pushCell({
-              id: wingId,
-              floor: 1,
-              kind: 'room',
-              roomType: useAsBed ? 'bedroom' : 'other',
-              label: useAsBed ? `Phòng ngủ ${bedIndex} (T1 cánh rộng)` : 'Phòng sinh hoạt / Ăn (cánh L)',
-              polygon: rectToPolygonMm(splitX, rearBand.maxX, rearBand.minY, yWingRoomsTop),
-              enclosed: true,
-              accessCellIds: [],
-            });
-            if (useAsBed) {
-              pushFurn(makeFurnitureInsideRect(`${wingId}-bed`, 1, wingId, 'Giường ngủ', splitX, rearBand.maxX, rearBand.minY, yWingRoomsTop, 1600, 2000));
-              bedIndex++;
-              remainingBeds--;
-            }
-          }
-        } else {
-          const kitchenId = `fl1-kitchen`;
-          pushCell({
-            id: kitchenId,
-            floor: 1,
-            kind: 'room',
-            roomType: 'kitchen',
-            label: 'Bếp & Phòng ăn mở rộng',
-            polygon: rectToPolygonMm(rearBand.minX, rearBand.maxX, rearBand.minY, ySeam),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          pushFurn(makeFurnitureInsideRect('f1-dining', 1, kitchenId, 'Bộ bàn ăn', rearBand.minX, rearBand.maxX, rearBand.minY, ySeam, 1400, 850));
-        }
       } else {
-        // UPPER FLOORS (2..N) STEPPED / L-WING:
-        // Master Bedroom claims the WIDER band! Corridor spine connects Front <-> Rear through exact overlap!
-        const floorsLeft = floorsCount - fl + 1;
-        const bedsForFloor =
-          fl === floorsCount
-            ? remainingBeds
-            : Math.min(remainingBeds, Math.max(1, Math.ceil(remainingBeds / floorsLeft)));
-        const wcsForFloor =
-          fl === floorsCount
-            ? remainingWcs
-            : Math.min(remainingWcs, Math.max(1, Math.ceil(remainingWcs / floorsLeft)));
-        const worshipHere = hasWorship && fl === floorsCount;
-
-        // Allocate front band rooms & rear band rooms
-        const frontItems: Array<{ kind: 'room' | 'wc'; roomType: 'bedroom' | 'wc' | 'worship' | 'other'; label: string; wt: number }> = [];
-        const rearItems: Array<{ kind: 'room' | 'wc'; roomType: 'bedroom' | 'wc' | 'worship' | 'other'; label: string; wt: number }> = [];
-
-        const rearIsWider = rW >= fW;
-        let bRem = bedsForFloor;
-        let wRem = wcsForFloor;
-
-        // Place Master Bedroom in the WIDER band first!
-        if (bRem > 0) {
-          const masterSpec = {
-            kind: 'room' as const,
-            roomType: 'bedroom' as const,
-            label: bedIndex === 1 ? 'Phòng ngủ Master' : `Phòng ngủ ${bedIndex}`,
-            wt: 1.4,
-          };
-          if (rearIsWider) rearItems.push(masterSpec);
-          else frontItems.push(masterSpec);
-          bedIndex++;
-          remainingBeds--;
-          bRem--;
-        }
-        // Distribute remaining bedrooms across the other band
-        while (bRem > 0) {
-          const spec = {
-            kind: 'room' as const,
-            roomType: 'bedroom' as const,
-            label: `Phòng ngủ ${bedIndex}`,
-            wt: 1.1,
-          };
-          if (frontItems.length <= rearItems.length) frontItems.push(spec);
-          else rearItems.push(spec);
-          bedIndex++;
-          remainingBeds--;
-          bRem--;
-        }
-        if (worshipHere) {
-          frontItems.push({ kind: 'room', roomType: 'worship', label: 'Phòng thờ', wt: 0.9 });
-        }
-        while (wRem > 0) {
-          const wcSpec = { kind: 'wc' as const, roomType: 'wc' as const, label: `WC ${wcIndex}`, wt: 0.55 };
-          if (rearItems.length <= frontItems.length) rearItems.push(wcSpec);
-          else frontItems.push(wcSpec);
-          wcIndex++;
-          remainingWcs--;
-          wRem--;
-        }
-        if (frontItems.length === 0) {
-          frontItems.push({ kind: 'room', roomType: 'other', label: 'Phòng sinh hoạt chung', wt: 1.0 });
-        }
-        if (rearItems.length === 0) {
-          rearItems.push({ kind: 'room', roomType: 'other', label: 'Phòng làm việc / Đọc sách', wt: 1.0 });
-        }
-
-        // Front band partition: preserve EVERY mm left of spineX0 so partition conservation === 0.00%!
-        const fLeftExtra = spineX0 - frontBand.minX;
-        if (fLeftExtra >= 450) {
-          pushCell({
-            id: `fl${fl}-front-left-ext`,
-            floor: fl,
-            kind: 'balcony',
-            label: 'Logia thoáng trước',
-            polygon: rectToPolygonMm(frontBand.minX, spineX0, ySeam, frontBand.maxY),
-            enclosed: false,
-            isWedge: true,
-            accessCellIds: [],
-          });
-        } else if (fLeftExtra >= 20) {
-          pushCell({
-            id: `fl${fl}-front-left-gap`,
-            floor: fl,
-            kind: 'unassigned',
-            label: 'Khe giật cấp mặt tiền',
-            polygon: rectToPolygonMm(frontBand.minX, spineX0, ySeam, frontBand.maxY),
-            enclosed: false,
-            isWedge: true,
-            accessCellIds: [],
-          });
-        }
-        const stairH = Math.min(2400, Math.round(fD * 0.52));
-        const yStairEnd = ySeam + stairH;
         pushCell({
-          id: `fl${fl}-stair`,
+          id: `fl${fl}-acute-open`,
           floor: fl,
-          kind: 'stair',
-          label: 'Cầu thang',
-          polygon: rectToPolygonMm(spineX0, spineX1, ySeam, yStairEnd),
-          enclosed: true,
+          kind: fl === 1 ? 'yard' : fl === 2 ? 'balcony' : 'drying',
+          label:
+            fl === 1
+              ? `Sân cây & Giếng trời góc ${acuteAngleDeg}°`
+              : fl === 2
+              ? `Ban công & Giếng trời góc ${acuteAngleDeg}°`
+              : `Sân phơi & Giếng trời góc ${acuteAngleDeg}°`,
+          polygon: acuteOpenPoly,
+          enclosed: false,
+          isWedge: true,
           accessCellIds: [],
-        });
-        pushCell({
-          id: `fl${fl}-corridor-front`,
-          floor: fl,
-          kind: 'corridor',
-          label: 'Hành lang trước',
-          polygon: rectToPolygonMm(spineX0, spineX1, yStairEnd, frontBand.maxY),
-          enclosed: true,
-          accessCellIds: [],
-        });
-
-        // Slice frontBand right of spineX1 horizontally into frontItems
-        const fTotWt = frontItems.reduce((s, it) => s + it.wt, 0);
-        let fy = ySeam;
-        frontItems.forEach((it, idx) => {
-          const ny = idx === frontItems.length - 1 ? frontBand.maxY : Math.round(fy + (fD * it.wt) / fTotWt);
-          const cid = `fl${fl}-f-${it.roomType}-${idx + 1}`;
-          pushCell({
-            id: cid,
-            floor: fl,
-            kind: it.kind,
-            roomType: it.roomType,
-            label: it.label,
-            polygon: rectToPolygonMm(spineX1, frontBand.maxX, fy, ny),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          if (it.roomType === 'bedroom') {
-            pushFurn(makeFurnitureInsideRect(`${cid}-bed`, fl, cid, 'Giường ngủ', spineX1, frontBand.maxX, fy, ny, 1800, 2000));
-          }
-          fy = ny;
-        });
-
-        // Rear band partition: corridor connects from ySeam down into rearBand, and rooms sit on BOTH left & right of spine if wide!
-        const rCorrY0 = rearBand.minY;
-        pushCell({
-          id: `fl${fl}-corridor-rear`,
-          floor: fl,
-          kind: 'corridor',
-          label: 'Hành lang sau',
-          polygon: rectToPolygonMm(spineX0, spineX1, rCorrY0, ySeam),
-          enclosed: true,
-          accessCellIds: [],
-        });
-
-        const rLeftW = spineX0 - rearBand.minX;
-        let rightRearItems = rearItems;
-        if (rLeftW >= 2200 && rearItems.length >= 2) {
-          // Place one rear item cleanly in the left rear extension!
-          const leftIt = rearItems[rearItems.length - 1];
-          rightRearItems = rearItems.slice(0, rearItems.length - 1);
-          const lcid = `fl${fl}-rl-${leftIt.roomType}`;
-          pushCell({
-            id: lcid,
-            floor: fl,
-            kind: leftIt.kind,
-            roomType: leftIt.roomType,
-            label: leftIt.label,
-            polygon: rectToPolygonMm(rearBand.minX, spineX0, rearBand.minY, ySeam),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          if (leftIt.roomType === 'bedroom') {
-            pushFurn(makeFurnitureInsideRect(`${lcid}-bed`, fl, lcid, 'Giường ngủ', rearBand.minX, spineX0, rearBand.minY, ySeam, 1600, 2000));
-          }
-        } else if (rLeftW >= 450) {
-          pushCell({
-            id: `fl${fl}-rear-left-light`,
-            floor: fl,
-            kind: strategy === 'daylight-open' ? 'lightwell' : 'balcony',
-            label: strategy === 'daylight-open' ? 'Giếng trời cạnh thang' : 'Ban công bên sau',
-            polygon: rectToPolygonMm(rearBand.minX, spineX0, rearBand.minY, ySeam),
-            enclosed: false,
-            isWedge: true,
-            accessCellIds: [],
-          });
-        } else if (rLeftW >= 20) {
-          pushCell({
-            id: `fl${fl}-rear-left-gap`,
-            floor: fl,
-            kind: 'unassigned',
-            label: 'Khe giật cấp hậu',
-            polygon: rectToPolygonMm(rearBand.minX, spineX0, rearBand.minY, ySeam),
-            enclosed: false,
-            isWedge: true,
-            accessCellIds: [],
-          });
-        }
-
-        const rTotWt = rightRearItems.reduce((s, it) => s + it.wt, 0);
-        let ry = rearBand.minY;
-        rightRearItems.forEach((it, idx) => {
-          const ny = idx === rightRearItems.length - 1 ? ySeam : Math.round(ry + (rD * it.wt) / rTotWt);
-          const cid = `fl${fl}-r-${it.roomType}-${idx + 1}`;
-          pushCell({
-            id: cid,
-            floor: fl,
-            kind: it.kind,
-            roomType: it.roomType,
-            label: it.label,
-            polygon: rectToPolygonMm(spineX1, rearBand.maxX, ry, ny),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          if (it.roomType === 'bedroom') {
-            pushFurn(makeFurnitureInsideRect(`${cid}-bed`, fl, cid, 'Giường ngủ', spineX1, rearBand.maxX, ry, ny, 1800, 2000));
-          }
-          ry = ny;
         });
       }
-
-      // Partition all 6 exact disjoint exterior pieces around the Stepped / L-Wing Core!
-      const sWedges = partitionEnvelopeAroundSteppedCoreMm(workEnv, frontBand, rearBand);
-      assignWedgePiece(fl, 'rear', sWedges.rear, 'rear', usedCabRef, wOverrides);
-      assignWedgePiece(fl, 'front', sWedges.front, 'front', usedCabRef, wOverrides);
-      assignWedgePiece(fl, 'front-left', sWedges.frontLeft, 'left', usedCabRef, wOverrides);
-      assignWedgePiece(fl, 'front-right', sWedges.frontRight, 'right', usedCabRef, wOverrides);
-      assignWedgePiece(fl, 'rear-left', sWedges.rearLeft, 'left', usedCabRef, wOverrides);
-      assignWedgePiece(fl, 'rear-right', sWedges.rearRight, 'right', usedCabRef, wOverrides);
-    } else {
-      // ==================== SINGLE CORE (RECTANGULAR / ROTATED AXIS / ECONOMICAL / CUSTOM EDIT) ====================
-      const core = frontBand;
-      const coreW = Math.max(1500, core.maxX - core.minX);
-      const coreD = Math.max(2000, core.maxY - core.minY);
-      const corrId = `fl${fl}-corridor`;
-      const stairId = `fl${fl}-stair`;
-      const corrW = Math.min(1150, Math.max(950, Math.round(coreW * 0.22)));
-      const stairD = floorsCount > 1 ? Math.min(2800, Math.max(2000, Math.round(coreD * 0.24))) : 0;
-      const midY0 = Math.round(core.minY + (coreD - stairD) / 2);
-      const midY1 = midY0 + stairD;
-
-      const customSpecs = options?.customRoomsByFloor?.[fl];
-      if (customSpecs && customSpecs.length > 0) {
-        const spineX = core.minX + corrW;
-        if (midY0 > core.minY) {
-          pushCell({
-            id: `${corrId}-rear`,
-            floor: fl,
-            kind: 'corridor',
-            label: 'Hành lang sau',
-            polygon: rectToPolygonMm(core.minX, spineX, core.minY, midY0),
-            enclosed: true,
-            accessCellIds: [],
-          });
-        }
-        if (stairD > 0) {
-          pushCell({
-            id: stairId,
-            floor: fl,
-            kind: 'stair',
-            label: 'Cầu thang',
-            polygon: rectToPolygonMm(core.minX, spineX, midY0, midY1),
-            enclosed: true,
-            accessCellIds: [],
-          });
-        }
-        pushCell({
-          id: corrId,
-          floor: fl,
-          kind: 'corridor',
-          label: 'Hành lang chung',
-          polygon: rectToPolygonMm(core.minX, spineX, stairD > 0 ? midY1 : core.minY, core.maxY),
-          enclosed: true,
-          accessCellIds: [],
-        });
-
-        const totalWt = customSpecs.reduce((s, r) => s + Math.max(0.4, r.weight || 1), 0);
-        let curY = core.minY;
-        customSpecs.forEach((sp, idx) => {
-          const nextY =
-            idx === customSpecs.length - 1
-              ? core.maxY
-              : Math.round(curY + (coreD * Math.max(0.4, sp.weight || 1)) / totalWt);
-          const isWc = sp.type === 'bathroom';
-          const roomType: Cell['roomType'] =
-            sp.type === 'living'
-              ? 'living'
-              : sp.type === 'kitchen'
-              ? 'kitchen'
-              : sp.type === 'bedroom'
-              ? 'bedroom'
-              : sp.type === 'bathroom'
-              ? 'wc'
-              : sp.type === 'altar'
-              ? 'worship'
-              : 'other';
-          pushCell({
-            id: sp.id || `fl${fl}-custom-${idx + 1}`,
-            floor: fl,
-            kind: isWc ? 'wc' : 'room',
-            roomType,
-            label: sp.label,
-            polygon: rectToPolygonMm(spineX, core.maxX, curY, nextY),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          curY = nextY;
-        });
-      } else if (fl === 1) {
-        const livingD = Math.max(2800, Math.round((coreD - Math.max(1800, stairD)) * 0.52));
-        const midBandD = Math.max(1800, stairD);
-        const yLivingStart = core.maxY - livingD;
-        const yMidStart = Math.max(core.minY + 2200, yLivingStart - midBandD);
-
-        const livingId = `fl1-living`;
-        const kitchenId = `fl1-kitchen`;
-        const wc1Id = remainingWcs > 0 ? `fl1-wc-${wcIndex}` : null;
-
-        pushCell({
-          id: livingId,
-          floor: 1,
-          kind: 'room',
-          roomType: 'living',
-          label: 'Phòng khách',
-          polygon: rectToPolygonMm(core.minX, core.maxX, yLivingStart, core.maxY),
-          enclosed: true,
-          accessCellIds: [],
-        });
-        pushFurn(makeFurnitureInsideRect('f1-sofa', 1, livingId, 'Sofa & Bàn trà', core.minX, core.maxX, yLivingStart, core.maxY, 2000, 1100));
-
-        const stairW = floorsCount > 1 ? Math.min(1600, Math.round(coreW * 0.36)) : 0;
-        const wcW = wc1Id ? Math.min(1500, Math.max(1150, Math.round((coreW - stairW) * 0.48))) : 0;
-        const xStairEnd = core.minX + stairW;
-        const xCorrEnd = core.maxX - wcW;
-
-        if (stairW > 0) {
-          pushCell({
-            id: stairId,
-            floor: 1,
-            kind: 'stair',
-            label: 'Cầu thang',
-            polygon: rectToPolygonMm(core.minX, xStairEnd, yMidStart, yLivingStart),
-            enclosed: true,
-            accessCellIds: [],
-          });
-        }
-        pushCell({
-          id: corrId,
-          floor: 1,
-          kind: 'corridor',
-          label: 'Hành lang chung',
-          polygon: rectToPolygonMm(xStairEnd, xCorrEnd, yMidStart, yLivingStart),
-          enclosed: true,
-          accessCellIds: [],
-        });
-        if (wc1Id) {
-          pushCell({
-            id: wc1Id,
-            floor: 1,
-            kind: 'wc',
-            roomType: 'wc',
-            label: `WC ${wcIndex}`,
-            polygon: rectToPolygonMm(xCorrEnd, core.maxX, yMidStart, yLivingStart),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          remainingWcs--;
-          wcIndex++;
-        }
-
-        if (floorsCount === 1 && (remainingBeds > 0 || remainingWcs > 0 || hasWorship)) {
-          // 1-Floor House: central vertical 1000mm hallway spine between Kitchen (left) & Bedrooms/WC/Worship (right)
-          // so EVERY room has a REAL geometric doorway directly onto the corridor!
-          const rearCorrW = 1000;
-          const xKitEnd = Math.round(core.minX + (coreW - rearCorrW) * 0.44);
-          const xRearCorrEnd = xKitEnd + rearCorrW;
-
-          pushCell({
-            id: kitchenId,
-            floor: 1,
-            kind: 'room',
-            roomType: 'kitchen',
-            label: 'Bếp & Phòng ăn',
-            polygon: rectToPolygonMm(core.minX, xKitEnd, core.minY, yMidStart),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          pushFurn(makeFurnitureInsideRect('f1-dining', 1, kitchenId, 'Bộ bàn ăn', core.minX, xKitEnd, core.minY, yMidStart, 1200, 800));
-
-          pushCell({
-            id: `fl1-corridor-rear`,
-            floor: 1,
-            kind: 'corridor',
-            label: 'Hành lang phòng ngủ',
-            polygon: rectToPolygonMm(xKitEnd, xRearCorrEnd, core.minY, yMidStart),
-            enclosed: true,
-            accessCellIds: [],
-          });
-
-          const f1Extras: Array<{ kind: 'room' | 'wc'; roomType: 'bedroom' | 'wc' | 'worship'; label: string; weight: number }> = [];
-          while (remainingBeds > 0) {
-            f1Extras.push({
-              kind: 'room',
-              roomType: 'bedroom',
-              label: bedIndex === 1 ? 'Phòng ngủ Master' : `Phòng ngủ ${bedIndex}`,
-              weight: bedIndex === 1 ? 1.3 : 1.0,
-            });
-            bedIndex++;
-            remainingBeds--;
-          }
-          while (remainingWcs > 0) {
-            f1Extras.push({ kind: 'wc', roomType: 'wc', label: `WC ${wcIndex}`, weight: 0.72 });
-            wcIndex++;
-            remainingWcs--;
-          }
-          if (hasWorship) {
-            f1Extras.push({ kind: 'room', roomType: 'worship', label: 'Phòng thờ', weight: 0.75 });
-          }
-          const totalWt = f1Extras.reduce((s, it) => s + it.weight, 0);
-          let curY = core.minY;
-          const rearH = yMidStart - core.minY;
-          f1Extras.forEach((it, idx) => {
-            const nextY = idx === f1Extras.length - 1 ? yMidStart : Math.round(curY + (rearH * it.weight) / totalWt);
-            const cid = `fl1-extra-${it.roomType}-${idx + 1}`;
-            pushCell({
-              id: cid,
-              floor: 1,
-              kind: it.kind,
-              roomType: it.roomType,
-              label: it.label,
-              polygon: rectToPolygonMm(xRearCorrEnd, core.maxX, curY, nextY),
-              enclosed: true,
-              accessCellIds: [],
-            });
-            if (it.roomType === 'bedroom') {
-              pushFurn(makeFurnitureInsideRect(`${cid}-bed`, 1, cid, 'Giường ngủ', xRearCorrEnd, core.maxX, curY, nextY, 1800, 2000));
-            }
-            curY = nextY;
-          });
-        } else {
-          pushCell({
-            id: kitchenId,
-            floor: 1,
-            kind: 'room',
-            roomType: 'kitchen',
-            label: 'Bếp & Phòng ăn',
-            polygon: rectToPolygonMm(core.minX, core.maxX, core.minY, yMidStart),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          pushFurn(makeFurnitureInsideRect('f1-dining', 1, kitchenId, 'Bộ bàn ăn', core.minX, core.maxX, core.minY, yMidStart, 1300, 820));
-        }
-      } else {
-        const spineX = core.minX + corrW;
-        const floorsLeft = floorsCount - fl + 1;
-        const bedsForFloor =
-          fl === floorsCount
-            ? remainingBeds
-            : Math.min(remainingBeds, Math.max(1, Math.ceil(remainingBeds / floorsLeft)));
-        const wcsForFloor =
-          fl === floorsCount
-            ? remainingWcs
-            : Math.min(remainingWcs, Math.max(1, Math.ceil(remainingWcs / floorsLeft)));
-        const worshipHere = hasWorship && fl === floorsCount;
-
-        if (midY0 > core.minY) {
-          pushCell({
-            id: `${corrId}-rear`,
-            floor: fl,
-            kind: 'corridor',
-            label: 'Hành lang sau',
-            polygon: rectToPolygonMm(core.minX, spineX, core.minY, midY0),
-            enclosed: true,
-            accessCellIds: [],
-          });
-        }
-        pushCell({
-          id: stairId,
-          floor: fl,
-          kind: 'stair',
-          label: 'Cầu thang',
-          polygon: rectToPolygonMm(core.minX, spineX, midY0, midY1),
-          enclosed: true,
-          accessCellIds: [],
-        });
-        pushCell({
-          id: corrId,
-          floor: fl,
-          kind: 'corridor',
-          label: 'Hành lang chung',
-          polygon: rectToPolygonMm(core.minX, spineX, midY1, core.maxY),
-          enclosed: true,
-          accessCellIds: [],
-        });
-
-        const items: Array<{ kind: 'room' | 'wc'; roomType: 'bedroom' | 'wc' | 'worship' | 'other'; label: string; weight: number }> = [];
-        for (let b = 0; b < bedsForFloor; b++) {
-          items.push({
-            kind: 'room',
-            roomType: 'bedroom',
-            label: bedIndex === 1 ? 'Phòng ngủ Master' : `Phòng ngủ ${bedIndex}`,
-            weight: bedIndex === 1 ? 1.35 : 1.1,
-          });
-          bedIndex++;
-          remainingBeds--;
-        }
-        for (let w = 0; w < wcsForFloor; w++) {
-          items.push({ kind: 'wc', roomType: 'wc', label: `WC ${wcIndex}`, weight: 0.55 });
-          wcIndex++;
-          remainingWcs--;
-        }
-        if (worshipHere) {
-          items.push({ kind: 'room', roomType: 'worship', label: 'Phòng thờ', weight: 0.9 });
-        }
-        if (items.length === 0) {
-          items.push({ kind: 'room', roomType: 'other', label: 'Phòng sinh hoạt chung', weight: 1.0 });
-        }
-
-        const totalWt = items.reduce((s, it) => s + it.weight, 0);
-        let curY = core.minY;
-        items.forEach((it, idx) => {
-          const nextY = idx === items.length - 1 ? core.maxY : Math.round(curY + (coreD * it.weight) / totalWt);
-          const cid = `fl${fl}-${it.roomType}-${idx + 1}`;
-          pushCell({
-            id: cid,
-            floor: fl,
-            kind: it.kind,
-            roomType: it.roomType,
-            label: it.label,
-            polygon: rectToPolygonMm(spineX, core.maxX, curY, nextY),
-            enclosed: true,
-            accessCellIds: [],
-          });
-          if (it.roomType === 'bedroom') {
-            pushFurn(makeFurnitureInsideRect(`${cid}-bed`, fl, cid, 'Giường ngủ', spineX, core.maxX, curY, nextY, 1800, 2000));
-          }
-          curY = nextY;
-        });
-      }
-
-      const wedges = partitionEnvelopeAroundCoreMm(workEnv, core);
-      assignWedgePiece(fl, 'rear', wedges.rear, 'rear', usedCabRef, wOverrides);
-      assignWedgePiece(fl, 'front', wedges.front, 'front', usedCabRef, wOverrides);
-      assignWedgePiece(fl, 'left', wedges.left, 'left', usedCabRef, wOverrides);
-      assignWedgePiece(fl, 'right', wedges.right, 'right', usedCabRef, wOverrides);
     }
 
-    // Step 6: Extract REAL geometric Doors & Daylight Windows from actual shared walls of this floor!
+    // 2. Determine continuous vertical circulation spine X aligned across all floors!
+    const midY = Math.round((fb.minY + fb.maxY) / 2);
+    const midSpan = horizontalSpanAtYMm(flShell, midY) || [fb.minX, fb.maxX];
+    const frontSpan = horizontalSpanAtYMm(flShell, fb.maxY - Math.min(1200, fDepth * 0.15)) || midSpan;
+    const rearSpan = horizontalSpanAtYMm(flShell, fb.minY + Math.min(1800, fDepth * 0.25)) || midSpan;
+    const commonMinX = Math.max(frontSpan[0], midSpan[0], rearSpan[0]);
+    const commonMaxX = Math.min(frontSpan[1], midSpan[1], rearSpan[1]);
+    const commonW = Math.max(2400, commonMaxX - commonMinX);
+
+    const customSpecs = options?.customRoomsByFloor?.[fl];
+    if (customSpecs && customSpecs.length > 0) {
+      // User explicitly edited/deleted rooms on this floor -> partition flShell directly!
+      const spineX = commonMinX + Math.min(1300, Math.round(commonW * 0.28));
+      const leftStrip = clipPolygonByHalfPlaneMm(flShell, (p) => spineX - p.x);
+      const rightRoomsPoly = clipPolygonByHalfPlaneMm(flShell, (p) => p.x - spineX);
+      const stairD = floorsCount > 1 ? Math.min(2800, Math.round(fDepth * 0.24)) : 0;
+      const sY0 = Math.round(fb.minY + (fDepth - stairD) / 2);
+      const sY1 = sY0 + stairD;
+
+      if (stairD > 0) {
+        pushCell({ id: `fl${fl}-corr-rear`, floor: fl, kind: 'corridor', label: 'Hành lang sau', polygon: clipBandY(leftStrip, fb.minY, sY0), enclosed: true, accessCellIds: [] });
+        pushCell({ id: `fl${fl}-stair`, floor: fl, kind: 'stair', label: 'Cầu thang', polygon: clipBandY(leftStrip, sY0, sY1), enclosed: true, accessCellIds: [] });
+        pushCell({ id: `fl${fl}-corr-front`, floor: fl, kind: 'corridor', label: 'Hành lang chung', polygon: clipBandY(leftStrip, sY1, fb.maxY), enclosed: true, accessCellIds: [] });
+      } else {
+        pushCell({ id: `fl${fl}-corridor`, floor: fl, kind: 'corridor', label: 'Hành lang chung', polygon: leftStrip, enclosed: true, accessCellIds: [] });
+      }
+
+      const totWt = customSpecs.reduce((s, r) => s + Math.max(0.4, r.weight || 1), 0);
+      let cy = fb.minY;
+      customSpecs.forEach((sp, idx) => {
+        const ny = idx === customSpecs.length - 1 ? fb.maxY : Math.round(cy + (fDepth * Math.max(0.4, sp.weight || 1)) / totWt);
+        const rPoly = clipBandY(rightRoomsPoly, cy, ny);
+        const isWc = sp.type === 'bathroom';
+        const roomType: Cell['roomType'] =
+          sp.type === 'living'
+            ? 'living'
+            : sp.type === 'kitchen'
+            ? 'kitchen'
+            : sp.type === 'bedroom'
+            ? 'bedroom'
+            : sp.type === 'bathroom'
+            ? 'wc'
+            : sp.type === 'altar'
+            ? 'worship'
+            : 'other';
+        pushCell({
+          id: sp.id || `fl${fl}-custom-${idx + 1}`,
+          floor: fl,
+          kind: isWc ? 'wc' : 'room',
+          roomType,
+          label: sp.label,
+          polygon: rPoly,
+          enclosed: true,
+          accessCellIds: [],
+        });
+        cy = ny;
+      });
+    } else if (fl === 1) {
+      // ==================== FLOOR 1: DIRECT FULL-WIDTH POLYGON BANDS (0 DOUBLE WALLS!) ====================
+      // Front band -> Living Room touching BOTH left & right outer walls!
+      // Mid band -> Stair (flush left wall) + Central Corridor + WC1 (flush right wall)!
+      // Rear band -> Kitchen & Dining touching BOTH left & right outer walls (or Kitchen + Wing Room on wide/L-lots)!
+      const midBandD = floorsCount > 1 ? Math.min(2800, Math.max(2000, Math.round(fDepth * 0.23))) : Math.min(2000, Math.round(fDepth * 0.18));
+      const livingD = Math.max(2800, Math.round((fDepth - midBandD) * 0.46));
+      const yLivingStart = fb.maxY - livingD;
+      const yMidStart = Math.max(fb.minY + 2400, yLivingStart - midBandD);
+
+      // 1a. Living Room (full-width edge-to-edge polygon!)
+      const livingPoly = clipBandY(flShell, yLivingStart, fb.maxY);
+      const livingId = `fl1-living`;
+      pushCell({
+        id: livingId,
+        floor: 1,
+        kind: 'room',
+        roomType: 'living',
+        label: 'Phòng khách',
+        polygon: livingPoly,
+        enclosed: true,
+        accessCellIds: [],
+      });
+      const sofa = makeFurnitureInsidePoly('f1-sofa', 1, livingId, 'Sofa & Bàn trà', livingPoly, 2100, 1100);
+      if (sofa) furniture.push(sofa);
+
+      // 1b. Middle Band (full-width edge-to-edge polygon sliced cleanly into Stair | Corridor | WC1!)
+      const midBandPoly = clipBandY(flShell, yMidStart, yLivingStart);
+      const midB = getBoundsMm(midBandPoly);
+      const midW = midB.maxX - midB.minX;
+      const wc1Id = remainingWcs > 0 ? `fl1-wc-${wcIndex}` : null;
+      const stairW = floorsCount > 1 ? Math.min(2000, Math.max(1450, Math.round(midW * 0.34))) : 0;
+      const wcW = wc1Id ? Math.min(1800, Math.max(1250, Math.round(midW * 0.28))) : 0;
+      const xStairSplit = midB.minX + stairW;
+      const xWcSplit = midB.maxX - wcW;
+
+      if (stairW > 0) {
+        pushCell({
+          id: `fl1-stair`,
+          floor: 1,
+          kind: 'stair',
+          label: 'Cầu thang',
+          polygon: clipPolygonByHalfPlaneMm(midBandPoly, (p) => xStairSplit - p.x),
+          enclosed: true,
+          accessCellIds: [],
+        });
+      }
+      const corrMidPoly = clipBandX(midBandPoly, stairW > 0 ? xStairSplit : midB.minX, wc1Id ? xWcSplit : midB.maxX);
+      pushCell({
+        id: `fl1-corridor`,
+        floor: 1,
+        kind: 'corridor',
+        label: 'Hành lang chung',
+        polygon: corrMidPoly,
+        enclosed: true,
+        accessCellIds: [],
+      });
+      if (wc1Id) {
+        pushCell({
+          id: wc1Id,
+          floor: 1,
+          kind: 'wc',
+          roomType: 'wc',
+          label: `WC ${wcIndex}`,
+          polygon: clipPolygonByHalfPlaneMm(midBandPoly, (p) => p.x - xWcSplit),
+          enclosed: true,
+          accessCellIds: [],
+        });
+        remainingWcs--;
+        wcIndex++;
+      }
+
+      // 1c. Rear Band (full-width edge-to-edge polygon — expands naturally with wider rear / L-wing!)
+      const rearBandPoly = clipBandY(flShell, fb.minY, yMidStart);
+      const rearB = getBoundsMm(rearBandPoly);
+      const rearW = rearB.maxX - rearB.minX;
+      const rearH = yMidStart - fb.minY;
+
+      if (floorsCount === 1 && (remainingBeds > 0 || remainingWcs > 0 || hasWorship)) {
+        // 1-Floor house: central vertical 1050mm corridor between Kitchen (left) & Bedrooms/WC/Worship (right)
+        const corrCenter = Math.round((commonMinX + commonMaxX) / 2);
+        const cx0 = corrCenter - 525;
+        const cx1 = corrCenter + 525;
+        const kitPoly = clipPolygonByHalfPlaneMm(rearBandPoly, (p) => cx0 - p.x);
+        const rCorrPoly = clipBandX(rearBandPoly, cx0, cx1);
+        const rRightPoly = clipPolygonByHalfPlaneMm(rearBandPoly, (p) => p.x - cx1);
+
+        pushCell({ id: `fl1-kitchen`, floor: 1, kind: 'room', roomType: 'kitchen', label: 'Bếp & Phòng ăn', polygon: kitPoly, enclosed: true, accessCellIds: [] });
+        const dt = makeFurnitureInsidePoly('f1-dining', 1, 'fl1-kitchen', 'Bộ bàn ăn', kitPoly, 1300, 820);
+        if (dt) furniture.push(dt);
+        pushCell({ id: `fl1-corridor-rear`, floor: 1, kind: 'corridor', label: 'Hành lang phòng ngủ', polygon: rCorrPoly, enclosed: true, accessCellIds: [] });
+
+        const f1Extras: Array<{ kind: 'room' | 'wc'; roomType: 'bedroom' | 'wc' | 'worship'; label: string; wt: number }> = [];
+        while (remainingBeds > 0) {
+          f1Extras.push({ kind: 'room', roomType: 'bedroom', label: bedIndex === 1 ? 'Phòng ngủ Master' : `Phòng ngủ ${bedIndex}`, wt: bedIndex === 1 ? 1.3 : 1.0 });
+          bedIndex++;
+          remainingBeds--;
+        }
+        while (remainingWcs > 0) {
+          f1Extras.push({ kind: 'wc', roomType: 'wc', label: `WC ${wcIndex}`, wt: 0.75 });
+          wcIndex++;
+          remainingWcs--;
+        }
+        if (hasWorship) {
+          f1Extras.push({ kind: 'room', roomType: 'worship', label: 'Phòng thờ', wt: 0.8 });
+        }
+        const totWt = f1Extras.reduce((s, it) => s + it.wt, 0);
+        let cy = fb.minY;
+        f1Extras.forEach((it, idx) => {
+          const ny = idx === f1Extras.length - 1 ? yMidStart : Math.round(cy + (rearH * it.wt) / totWt);
+          const ep = clipBandY(rRightPoly, cy, ny);
+          const cid = `fl1-extra-${it.roomType}-${idx + 1}`;
+          pushCell({ id: cid, floor: 1, kind: it.kind, roomType: it.roomType, label: it.label, polygon: ep, enclosed: true, accessCellIds: [] });
+          if (it.roomType === 'bedroom') {
+            const bf = makeFurnitureInsidePoly(`${cid}-bed`, 1, cid, 'Giường ngủ', ep, 1800, 2000);
+            if (bf) furniture.push(bf);
+          }
+          cy = ny;
+        });
+      } else if (rearW >= 6600 && rearH >= 3400) {
+        // Wide rear / L-wing (width >= 6.6m): horizontal 1100mm corridor at top of rear band -> Kitchen (left) + Dining/Wing Room or Daylight Courtyard (right)!
+        const yWingTop = yMidStart - 1100;
+        const wingCorrPoly = clipBandY(rearBandPoly, yWingTop, yMidStart);
+        const wingLowerPoly = clipBandY(rearBandPoly, fb.minY, yWingTop);
+        const xWingSplit = Math.round(rearB.minX + rearW * 0.52);
+
+        pushCell({ id: `fl1-corridor-wing`, floor: 1, kind: 'corridor', label: 'Hành lang nhánh sau', polygon: wingCorrPoly, enclosed: true, accessCellIds: [] });
+        const kitPoly = clipPolygonByHalfPlaneMm(wingLowerPoly, (p) => xWingSplit - p.x);
+        const rightWingPoly = clipPolygonByHalfPlaneMm(wingLowerPoly, (p) => p.x - xWingSplit);
+        pushCell({ id: `fl1-kitchen`, floor: 1, kind: 'room', roomType: 'kitchen', label: 'Bếp & Phòng ăn', polygon: kitPoly, enclosed: true, accessCellIds: [] });
+        const dt = makeFurnitureInsidePoly('f1-dining', 1, 'fl1-kitchen', 'Bộ bàn ăn', kitPoly, 1400, 850);
+        if (dt) furniture.push(dt);
+
+        if (strategy === 'daylight-open') {
+          pushCell({ id: `fl1-wing-garden`, floor: 1, kind: 'yard', label: 'Sân vườn & Giếng trời cánh mở rộng', polygon: rightWingPoly, enclosed: false, isWedge: true, accessCellIds: [] });
+        } else {
+          const useBed = remainingBeds >= 3;
+          const wid = useBed ? `fl1-bed-${bedIndex}` : `fl1-family-wing`;
+          pushCell({
+            id: wid,
+            floor: 1,
+            kind: 'room',
+            roomType: useBed ? 'bedroom' : 'other',
+            label: useBed ? `Phòng ngủ ${bedIndex} (T1)` : 'Phòng sinh hoạt / Bếp phụ',
+            polygon: rightWingPoly,
+            enclosed: true,
+            accessCellIds: [],
+          });
+          if (useBed) {
+            const bf = makeFurnitureInsidePoly(`${wid}-bed`, 1, wid, 'Giường ngủ', rightWingPoly, 1600, 2000);
+            if (bf) furniture.push(bf);
+            bedIndex++;
+            remainingBeds--;
+          }
+        }
+      } else {
+        // Standard & Nở hậu rear band: Full-width spacious Kitchen & Dining touching both slanted exterior walls!
+        pushCell({
+          id: `fl1-kitchen`,
+          floor: 1,
+          kind: 'room',
+          roomType: 'kitchen',
+          label: 'Bếp & Phòng ăn',
+          polygon: rearBandPoly,
+          enclosed: true,
+          accessCellIds: [],
+        });
+        const dt = makeFurnitureInsidePoly('f1-dining', 1, 'fl1-kitchen', 'Bộ bàn ăn', rearBandPoly, 1450, 860);
+        if (dt) furniture.push(dt);
+      }
+    } else {
+      // ==================== UPPER FLOORS (2..N): SINGLE-WALL POLYGONAL ROOMS TOUCHING OUTER BOUNDARY! ====================
+      // Left exterior slanted strip -> Stair + Corridor (flush with outer left wall — ZERO dead gap behind stair!)
+      // Right full-width zone -> Bedrooms, Master, WCs & Worship touching outer right, front & rear walls!
+      const floorsLeft = floorsCount - fl + 1;
+      const bedsForFloor =
+        fl === floorsCount
+          ? remainingBeds
+          : Math.min(remainingBeds, Math.max(1, Math.ceil(remainingBeds / floorsLeft)));
+      const wcsForFloor =
+        fl === floorsCount
+          ? remainingWcs
+          : Math.min(remainingWcs, Math.max(1, Math.ceil(remainingWcs / floorsLeft)));
+      const worshipHere = hasWorship && fl === floorsCount;
+
+      const corrW = Math.min(1300, Math.max(1050, Math.round(commonW * 0.25)));
+      const spineX = commonMinX + corrW;
+      const leftZone = clipPolygonByHalfPlaneMm(flShell, (p) => spineX - p.x);
+      const rightZone = clipPolygonByHalfPlaneMm(flShell, (p) => p.x - spineX);
+
+      const stairD = Math.min(2800, Math.max(2000, Math.round(fDepth * 0.23)));
+      const sY0 = Math.round(fb.minY + (fDepth - stairD) / 2);
+      const sY1 = sY0 + stairD;
+
+      const rearCorrPoly = clipBandY(leftZone, fb.minY, sY0);
+      const stairPoly = clipBandY(leftZone, sY0, sY1);
+      const frontCorrPoly = clipBandY(leftZone, sY1, fb.maxY);
+
+      // On 'daylight-open', carve a small open skylight beside the rear corridor if wide enough!
+      if (areaM2(rearCorrPoly) >= 0.4) {
+        pushCell({ id: `fl${fl}-corr-rear`, floor: fl, kind: 'corridor', label: 'Hành lang sau', polygon: rearCorrPoly, enclosed: true, accessCellIds: [] });
+      }
+      pushCell({ id: `fl${fl}-stair`, floor: fl, kind: 'stair', label: 'Cầu thang', polygon: stairPoly, enclosed: true, accessCellIds: [] });
+      pushCell({ id: `fl${fl}-corr-front`, floor: fl, kind: 'corridor', label: 'Hành lang chung', polygon: frontCorrPoly, enclosed: true, accessCellIds: [] });
+
+      // Build ordered room stack in `rightZone` (touching front, right & rear exterior walls!):
+      // Master Bedroom sits at the widest end (rear if wider-back, front if narrower-back)!
+      const items: Array<{ kind: 'room' | 'wc'; roomType: 'bedroom' | 'wc' | 'worship' | 'other'; label: string; wt: number }> = [];
+      for (let b = 0; b < bedsForFloor; b++) {
+        items.push({
+          kind: 'room',
+          roomType: 'bedroom',
+          label: bedIndex === 1 ? 'Phòng ngủ Master' : `Phòng ngủ ${bedIndex}`,
+          wt: bedIndex === 1 ? 1.45 : 1.15,
+        });
+        bedIndex++;
+        remainingBeds--;
+      }
+      for (let w = 0; w < wcsForFloor; w++) {
+        items.push({ kind: 'wc', roomType: 'wc', label: `WC ${wcIndex}`, wt: 0.65 });
+        wcIndex++;
+        remainingWcs--;
+      }
+      if (worshipHere) {
+        items.push({ kind: 'room', roomType: 'worship', label: 'Phòng thờ', wt: 0.95 });
+      }
+      if (items.length === 0) {
+        items.push({ kind: 'room', roomType: 'other', label: 'Phòng sinh hoạt chung', wt: 1.0 });
+      }
+
+      // Order cleanly: rear (minY) -> middle (WC) -> front (maxY) so WC sits centrally & Master gets the widest end!
+      const rearWEst = rearSpan[1] - rearSpan[0];
+      const frontWEst = frontSpan[1] - frontSpan[0];
+      const wcs = items.filter((i) => i.kind === 'wc');
+      const nonWcs = items.filter((i) => i.kind !== 'wc');
+      if (frontWEst > rearWEst) nonWcs.reverse(); // Put Master at front on narrower-back lots!
+      const ordered: typeof items = [];
+      if (nonWcs.length >= 2 && wcs.length >= 1) {
+        ordered.push(nonWcs[0], ...wcs, ...nonWcs.slice(1));
+      } else {
+        ordered.push(...nonWcs, ...wcs);
+      }
+
+      const totWt = ordered.reduce((s, it) => s + it.wt, 0);
+      let cy = fb.minY;
+      ordered.forEach((it, idx) => {
+        const ny = idx === ordered.length - 1 ? fb.maxY : Math.round(cy + (fDepth * it.wt) / totWt);
+        const rPoly = clipBandY(rightZone, cy, ny);
+        const cid = `fl${fl}-${it.roomType}-${idx + 1}`;
+        pushCell({
+          id: cid,
+          floor: fl,
+          kind: it.kind,
+          roomType: it.roomType,
+          label: it.label,
+          polygon: rPoly,
+          enclosed: true,
+          accessCellIds: [],
+        });
+        if (it.roomType === 'bedroom') {
+          const bf = makeFurnitureInsidePoly(`${cid}-bed`, fl, cid, 'Giường ngủ', rPoly, 1800, 2000);
+          if (bf) furniture.push(bf);
+        }
+        cy = ny;
+      });
+    }
+
+    // Step 4: Generate REAL geometric Doors & Daylight Windows from actual shared/exterior walls!
     const flCells = cells.slice(flStartIdx);
     const flOpenings = buildRealOpeningsForFloor(fl, flCells, buildableEnvelope);
     openings.push(...flOpenings);
@@ -1305,8 +838,8 @@ export function solveFloorPlanV2(
     activeFeatures,
     morphology: analysis.morphology,
     strategy,
-    axisAngleDeg: Math.round((axisAngleRad * 180) / Math.PI),
-    topologyTag: coreSol.topologyTag,
+    axisAngleDeg: 0,
+    topologyTag,
     isFallbackMode: options?.isFallbackMode,
   };
 
