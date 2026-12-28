@@ -2,7 +2,7 @@ import { HouseConfig, Point2D } from '../../types/house';
 import { PublicCatalogAssetRow, PublicPricingMaterial } from '../../services/backendApi';
 import { computePolygonArea, getActualFrontageWidth, isIrregularLandPolygon } from '../landPolygon';
 import { computeBuildingLayout } from '../roomLayout';
-import { calculatePaintEstimate } from '../calculations';
+import { calculatePaintEstimate, getUnifiedFloorAreaM2 } from '../calculations';
 import {
   buildIrregularShellPlan,
   IrregularShellPlan,
@@ -48,6 +48,7 @@ export interface IrregularPlotMetrics {
   buildableAreaM2: number;
   shellAreaM2: number;
   coreAreaM2: number;
+  usableTotalM2: number;
   wedgeTotalM2: number;
   wedgeAssignedM2: number;
   deadAreaM2: number;
@@ -69,6 +70,7 @@ export interface IrregularDesignOption {
   subtitle: string;
   configPatch: Partial<HouseConfig>;
   shellPlan: IrregularShellPlan;
+  unifiedFloorAreaM2: number; // SINGLE SOURCE OF TRUTH matching 2D, 3D, Share & Cost!
   metrics: IrregularPlotMetrics;
   score: ScoreBreakdown;
   estimatedCostMinVND: number;
@@ -123,21 +125,23 @@ export function computeIrregularPlotMetrics(
   const minCornerAngleDeg = computeMinInteriorAngleDeg(poly);
 
   const coreAreaM2 = r1((coreBounds.maxX - coreBounds.minX) * (coreBounds.maxZ - coreBounds.minZ));
-  const skylightAreaM2 = shellPlan.acuteLightwell?.areaM2 || 0;
-  // Buildable envelope = actual shell polygon footprint (shellAreaM2 already contains the acute corner lightwell)
-  const buildableAreaM2 = r1(Math.max(coreAreaM2, shellPlan.shellAreaM2));
-  const wedgeTotalM2 = r1(Math.max(0, buildableAreaM2 - coreAreaM2));
-  const assignedWedgesSum =
-    shellPlan.smartWedges.reduce((acc, w) => acc + w.areaM2, 0) + skylightAreaM2;
+  const skylightAreaM2 = r1(shellPlan.acuteLightwell?.areaM2 || 0);
+  // Raw built envelope behind frontSetback = shellAreaM2 + skylightAreaM2 (since buildIrregularShellPlan subtracts skylight)
+  const rawShellEnvelopeM2 = r1(Math.max(coreAreaM2, shellPlan.shellAreaM2 + skylightAreaM2));
+  const buildableAreaM2 = rawShellEnvelopeM2;
+  const wedgeTotalM2 = r1(Math.max(0, rawShellEnvelopeM2 - coreAreaM2));
+  const assignedWedgesSum = r1(
+    shellPlan.smartWedges.reduce((acc, w) => acc + w.areaM2, 0) + skylightAreaM2
+  );
   const wedgeAssignedM2 = r1(Math.min(wedgeTotalM2, assignedWedgesSum));
 
-  // Unassigned residual inside buildable shell = dead area!
-  const rawDead = Math.max(0, wedgeTotalM2 - wedgeAssignedM2);
-  const deadAreaM2 = r1(rawDead);
+  // Unassigned residual inside buildable shell = exact dead area!
+  const deadAreaM2 = r1(Math.max(0, wedgeTotalM2 - wedgeAssignedM2));
+  const usableTotalM2 = r1(coreAreaM2 + wedgeAssignedM2);
+  // Every percentage equals exact numerator / denominator × 100 (zero arithmetic drift!)
   const deadAreaPct = buildableAreaM2 > 0 ? r1((deadAreaM2 / buildableAreaM2) * 100) : 0;
-  // Total land utilization = usable footprint (buildable - dead) / total lot area
   const utilizationPct =
-    landAreaM2 > 0 ? r1(Math.min(100, ((buildableAreaM2 - deadAreaM2) / landAreaM2) * 100)) : 100;
+    landAreaM2 > 0 ? r1(Math.min(100, (usableTotalM2 / landAreaM2) * 100)) : 100;
   const wedgeUtilizationPct =
     wedgeTotalM2 > 0.2 ? r1(Math.min(100, (wedgeAssignedM2 / wedgeTotalM2) * 100)) : 100;
   // Main rooms live inside squared core -> high furniture-fit efficiency
@@ -155,6 +159,7 @@ export function computeIrregularPlotMetrics(
     buildableAreaM2,
     shellAreaM2: shellPlan.shellAreaM2,
     coreAreaM2,
+    usableTotalM2,
     wedgeTotalM2,
     wedgeAssignedM2,
     deadAreaM2,
@@ -470,6 +475,7 @@ export function generateIrregularParetoOptions(
         ? `Xử lý góc méo: ${wedgeParts.join(', ')}; diện tích chết ${metrics.deadAreaPct}%.`
         : `Diện tích chết ${metrics.deadAreaPct}%.`;
 
+    const unifiedFloorAreaM2 = getUnifiedFloorAreaM2(f1, shellPlan);
     validOptions.push({
       id: bp.id,
       code: bp.code,
@@ -477,6 +483,7 @@ export function generateIrregularParetoOptions(
       subtitle: bp.subtitle,
       configPatch: bp.patch,
       shellPlan,
+      unifiedFloorAreaM2,
       metrics,
       score,
       estimatedCostMinVND: est.estimatedBuildCostMinVND,

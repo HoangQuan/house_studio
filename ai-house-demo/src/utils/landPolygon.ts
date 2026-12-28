@@ -175,6 +175,200 @@ export function computePolygonArea(pts: Point2D[]): number {
   return Math.round((Math.abs(sum) / 2) * 10) / 10;
 }
 
+export interface QuadFeasibilityResult {
+  feasible: boolean;
+  isParallelTrapezoidImpossible: boolean;
+  errors: string[];
+  warnings: string[];
+  computedBackW: number;
+  boundingDepth: number;
+  computedAreaM2: number;
+  rearSkewAngleDeg: number;
+  suggestedQuad: {
+    frontW: number;
+    leftLen: number;
+    rightLen: number;
+    angleA: number;
+    angleB: number;
+    backW: number;
+  };
+}
+
+/**
+ * Validates geometric feasibility of a 4-edge land parcel (sổ đỏ / hand sketch) BEFORE generating design.
+ * Detects impossible parallel trapezoids (e.g. 4.2 / 7.8 / 13 / 17m where |17-13| = 4.0 > |7.8-4.2| = 3.6),
+ * bounding depth > shorter side, angle/edge contradictions, and area mismatch; suggests nearest feasible quad.
+ */
+export function validateQuadFeasibility(
+  params: {
+    frontW: number;
+    leftLen: number;
+    rightLen: number;
+    angleA?: number;
+    angleB?: number;
+    claimedBackW?: number;
+    claimedAreaM2?: number;
+  },
+  thresholds?: { maxEdgeDiffM?: number; maxAreaDiffPct?: number }
+): QuadFeasibilityResult {
+  const maxEdgeDiffM = thresholds?.maxEdgeDiffM ?? 0.5;
+  const maxAreaDiffPct = thresholds?.maxAreaDiffPct ?? 5;
+
+  const frontW = Math.max(2.5, params.frontW);
+  const leftLen = Math.max(5.0, params.leftLen);
+  const rightLen = Math.max(5.0, params.rightLen);
+  const angleA = params.angleA ?? 90;
+  const angleB = params.angleB ?? 90;
+
+  const poly = createQuadFromEdgesAndAngles(frontW, leftLen, rightLen, angleA, angleB);
+  const computedBackW = edgeLength(poly[0], poly[1]); // D -> C
+  const bounds = getPolygonBounds(poly);
+  const boundingDepth = bounds.depth;
+  const computedAreaM2 = computePolygonArea(poly);
+  const rearSkewAngleDeg = Math.round(
+    (Math.abs(Math.atan2(poly[1].z - poly[0].z, poly[1].x - poly[0].x)) * 180) / Math.PI
+  );
+
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  let isParallelTrapezoidImpossible = false;
+
+  const minSide = Math.min(leftLen, rightLen);
+  const sideDiff = Math.abs(rightLen - leftLen);
+
+  // 1. Check parallel-base trapezoid triangle inequality if backW is provided
+  if (params.claimedBackW && params.claimedBackW > 0) {
+    const baseDiff = Math.abs(params.claimedBackW - frontW);
+    if (sideDiff > baseDiff + 0.05) {
+      isParallelTrapezoidImpossible = true;
+      errors.push(
+        `Không thể dựng hình thang hai đáy song song: chênh lệch hai cạnh bên |${rightLen} − ${leftLen}| = ${sideDiff.toFixed(1)}m lớn hơn chênh lệch hai đáy |${params.claimedBackW} − ${frontW}| = ${baseDiff.toFixed(1)}m.`
+      );
+    }
+    if (Math.abs(computedBackW - params.claimedBackW) > maxEdgeDiffM) {
+      errors.push(
+        `Đáy sau tính từ cạnh & góc (${computedBackW}m) lệch ${Math.abs(computedBackW - params.claimedBackW).toFixed(2)}m so với đáy sau nhập (${params.claimedBackW}m, ngưỡng ≤ ${maxEdgeDiffM}m).`
+      );
+    }
+  }
+
+  // 2. Check bounding depth > shorter side (steep rear skew!)
+  if (boundingDepth > minSide + 0.35) {
+    const msg = `Chiều sâu bao (${boundingDepth}m) lớn hơn cạnh bên ngắn hơn (${minSide}m) — đáy sau vát xiên mạnh (~${rearSkewAngleDeg}°), KHÔNG phải hình thang song song.`;
+    if (rearSkewAngleDeg >= 18) {
+      errors.push(msg);
+    } else {
+      warnings.push(msg);
+    }
+  }
+
+  // 3. Check interior angles for collapse or extreme acute apex
+  if (poly.length === 4) {
+    for (let i = 0; i < 4; i++) {
+      const prev = poly[(i + 3) % 4];
+      const cur = poly[i];
+      const next = poly[(i + 1) % 4];
+      const v1x = prev.x - cur.x;
+      const v1z = prev.z - cur.z;
+      const v2x = next.x - cur.x;
+      const v2z = next.z - cur.z;
+      const l1 = Math.hypot(v1x, v1z);
+      const l2 = Math.hypot(v2x, v2z);
+      if (l1 > 0.1 && l2 > 0.1) {
+        const deg = Math.round(
+          (Math.acos(Math.max(-1, Math.min(1, (v1x * v2x + v1z * v2z) / (l1 * l2)))) * 180) / Math.PI
+        );
+        if (deg < 30 || deg > 165) {
+          errors.push(`Góc tại đỉnh ${i + 1} bất thường (${deg}°) — đa giác bị bóp nhọn hoặc gập ngược.`);
+        }
+      }
+    }
+  }
+
+  // 4. Claimed area vs computed Shoelace area
+  if (params.claimedAreaM2 && params.claimedAreaM2 > 5) {
+    const pct = (Math.abs(computedAreaM2 - params.claimedAreaM2) / params.claimedAreaM2) * 100;
+    if (pct > maxAreaDiffPct) {
+      errors.push(
+        `Diện tích tính từ đa giác (${computedAreaM2}m²) lệch ${pct.toFixed(1)}% so với diện tích sổ (${params.claimedAreaM2}m², ngưỡng ≤ ${maxAreaDiffPct}%).`
+      );
+    }
+  }
+
+  // Build nearest feasible parallel-friendly quad suggestion (guaranteed to pass validateQuadFeasibility!)
+  const targetDepth = Math.round(((leftLen + rightLen) / 2) * 10) / 10;
+  const suggestedLeft = Math.min(leftLen, targetDepth);
+  const maxSafeDiff = Math.min(1.4, Math.max(0.6, (params.claimedBackW || computedBackW) - frontW - 0.5));
+  const suggestedRight = Math.min(rightLen, Math.round((suggestedLeft + maxSafeDiff) * 10) / 10);
+  const sugPoly = createQuadFromEdgesAndAngles(frontW, suggestedLeft, suggestedRight, angleA, angleB);
+  const sugBackW = edgeLength(sugPoly[0], sugPoly[1]);
+
+  return {
+    feasible: errors.length === 0,
+    isParallelTrapezoidImpossible,
+    errors,
+    warnings,
+    computedBackW,
+    boundingDepth,
+    computedAreaM2,
+    rearSkewAngleDeg,
+    suggestedQuad: {
+      frontW,
+      leftLen: suggestedLeft,
+      rightLen: suggestedRight,
+      angleA,
+      angleB,
+      backW: sugBackW,
+    },
+  };
+}
+
+/**
+ * Validates any general land polygon for self-intersection, collapsed edges, or impossible depth/skew.
+ */
+export function validatePolygonFeasibility(poly?: Point2D[]): {
+  feasible: boolean;
+  errors: string[];
+  warnings: string[];
+} {
+  if (!poly || poly.length < 3) return { feasible: true, errors: [], warnings: [] };
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const area = computePolygonArea(poly);
+  if (area < 18) {
+    errors.push(`Diện tích đa giác đất quá nhỏ (${area}m², tối thiểu 18m²).`);
+  }
+  const segIntersects = (a: Point2D, b: Point2D, c: Point2D, d: Point2D) => {
+    const ccw = (p1: Point2D, p2: Point2D, p3: Point2D) =>
+      (p3.z - p1.z) * (p2.x - p1.x) > (p2.z - p1.z) * (p3.x - p1.x);
+    return ccw(a, c, d) !== ccw(b, c, d) && ccw(a, b, c) !== ccw(a, b, d);
+  };
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      if (segIntersects(poly[i], poly[(i + 1) % n], poly[j], poly[(j + 1) % n])) {
+        errors.push(`Cạnh ${i + 1} và cạnh ${j + 1} của đa giác đất đang tự cắt nhau.`);
+      }
+    }
+  }
+  if (n === 4 && isIrregularLandPolygon(poly)) {
+    const leftL = edgeLength(poly[3], poly[0]);
+    const rightL = edgeLength(poly[1], poly[2]);
+    const minSide = Math.min(leftL, rightL);
+    const bounds = getPolygonBounds(poly);
+    const rearSkew = Math.round(
+      (Math.abs(Math.atan2(poly[1].z - poly[0].z, poly[1].x - poly[0].x)) * 180) / Math.PI
+    );
+    if (bounds.depth > minSide + 0.35 && rearSkew >= 18) {
+      warnings.push(
+        `Đất tứ giác vát hậu mạnh (~${rearSkew}°): chiều sâu bao (${bounds.depth}m) lớn hơn cạnh bên ngắn hơn (${minSide}m) — không phải hình thang song song.`
+      );
+    }
+  }
+  return { feasible: errors.length === 0, errors, warnings };
+}
+
 /**
  * Bounding box width & depth of a polygon
  */

@@ -1,10 +1,10 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
-import { computePolygonArea, edgeLength, getActualFrontageWidth, getPolygonBounds, isIrregularLandPolygon } from '../utils/landPolygon';
-import { buildIrregularShellPlan, IrregularWedgeRole, isPolygonInsidePolygon, isRectInsidePolygon } from '../utils/layoutEngine/polygonSolver';
+import { computePolygonArea, edgeLength, getActualFrontageWidth, getPolygonBounds, isIrregularLandPolygon, validatePolygonFeasibility } from '../utils/landPolygon';
+import { buildIrregularShellPlan, IrregularWedgeRole, isPointInPolygon, isPolygonInsidePolygon, isRectInsidePolygon } from '../utils/layoutEngine/polygonSolver';
 import { computeIrregularPlotMetrics } from '../utils/layoutEngine/irregularOptimizer';
-import { getUnifiedFloorAreaM2 } from '../utils/calculations';
+import { getFloorSpaceAudit, getUnifiedFloorAreaM2 } from '../utils/calculations';
 import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
@@ -240,8 +240,16 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
       issues.push({ severity: 'error', roomId: matchedRm?.id, message: msg });
     }
 
-    // 4. Hard Architectural Checks: Containment, Frontage, Area & No Duplicate Singleton Rooms
+    // 4. Hard Architectural Checks: Polygon Feasibility, Directional Containment, Arithmetic Consistency & No Duplicate Singleton Rooms
     if (customPoly && isIrregularLandPolygon(customPoly)) {
+      const polyCheck = validatePolygonFeasibility(customPoly);
+      for (const e of polyCheck.errors) {
+        issues.push({ severity: 'error', message: e });
+      }
+      for (const w of polyCheck.warnings) {
+        issues.push({ severity: 'warn', message: w });
+      }
+
       const landArea = computePolygonArea(customPoly);
       const trueFrontage = getActualFrontageWidth(customPoly, config.landWidth);
       const inside = isRectInsidePolygon(
@@ -252,9 +260,31 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
         customPoly
       );
       if (!inside) {
+        // Detect EXACT protruding sides & overhang distance in meters!
+        const b = floorLayout.bounds;
+        const pBounds = getPolygonBounds(customPoly);
+        const sideDetails: string[] = [];
+        const midZ = (b.minZ + b.maxZ) / 2;
+        const midX = (b.minX + b.maxX) / 2;
+        if (!isPointInPolygon({ x: b.minX, z: midZ }, customPoly, 0.04) || !isPointInPolygon({ x: b.minX, z: b.maxZ }, customPoly, 0.04)) {
+          const over = Math.max(0.1, Math.round(Math.abs(pBounds.minX - b.minX) * 10) / 10);
+          sideDetails.push(`phía trái (~${over}m)`);
+        }
+        if (!isPointInPolygon({ x: b.maxX, z: midZ }, customPoly, 0.04) || !isPointInPolygon({ x: b.maxX, z: b.maxZ }, customPoly, 0.04)) {
+          const over = Math.max(0.1, Math.round(Math.abs(b.maxX - pBounds.maxX) * 10) / 10);
+          sideDetails.push(`phía phải (~${over}m)`);
+        }
+        if (!isPointInPolygon({ x: midX, z: b.minZ }, customPoly, 0.04)) {
+          const over = Math.max(0.1, Math.round(Math.abs(pBounds.minZ - b.minZ) * 10) / 10);
+          sideDetails.push(`phía sau (~${over}m)`);
+        }
+        if (!isPointInPolygon({ x: midX, z: b.maxZ }, customPoly, 0.04)) {
+          const over = Math.max(0.1, Math.round(Math.abs(b.maxZ - pBounds.maxZ) * 10) / 10);
+          sideDetails.push(`phía trước (~${over}m)`);
+        }
         issues.push({
           severity: 'error',
-          message: `Tầng ${activeFloorNum}: Lõi khối nhà đang vượt ranh giới đất đa giác`,
+          message: `Tầng ${activeFloorNum}: Lõi khối nhà đang vượt ranh giới đất đa giác${sideDetails.length > 0 ? ` ở ${sideDetails.join(', ')}` : ''}`,
         });
       }
       // Check EVERY slanted wedge polygon strictly inside landPolygon (P0.4)
@@ -268,7 +298,20 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
           }
         }
       }
-      const unifiedArea = getUnifiedFloorAreaM2(floorLayout, activeIrregularShell);
+      const audit = getFloorSpaceAudit(floorLayout, activeIrregularShell);
+      const sumCheck =
+        audit.roomsAreaM2 +
+        audit.stairAreaM2 +
+        audit.corridorAreaM2 +
+        audit.rearWedgeAreaM2 +
+        audit.wallAndCircResidualM2;
+      if (audit.totalFloorAreaM2 > 0 && Math.abs(sumCheck - audit.totalFloorAreaM2) / audit.totalFloorAreaM2 > 0.01) {
+        issues.push({
+          severity: 'error',
+          message: `Tầng ${activeFloorNum}: Lệch số học diện tích (tổng thành phần ${sumCheck.toFixed(1)}m² ≠ sàn ${audit.totalFloorAreaM2}m²)`,
+        });
+      }
+      const unifiedArea = audit.totalFloorAreaM2;
       if (unifiedArea > landArea + 0.5) {
         issues.push({
           severity: 'error',
@@ -773,10 +816,10 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
         <div className="px-3 py-1.5 bg-gradient-to-r from-emerald-50/70 via-stone-50 to-amber-50/60 border-b border-stone-200 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
           <span className="font-bold text-stone-800">📐 Chỉ số đất méo:</span>
           <span className="text-stone-700">
-            Tận dụng đất: <strong>{irregularMetrics.utilizationPct}%</strong> ({irregularMetrics.shellAreaM2}/{irregularMetrics.landAreaM2}m²)
+            Tận dụng đất: <strong>{irregularMetrics.utilizationPct}%</strong> ({irregularMetrics.usableTotalM2}/{irregularMetrics.landAreaM2}m²)
           </span>
           <span className="text-emerald-800">
-            Tận dụng góc nêm: <strong>{irregularMetrics.wedgeUtilizationPct}%</strong> ({irregularMetrics.wedgeAssignedM2}m²)
+            Tận dụng góc nêm: <strong>{irregularMetrics.wedgeUtilizationPct}%</strong> ({irregularMetrics.wedgeAssignedM2}/{irregularMetrics.wedgeTotalM2}m²)
           </span>
           <span
             className={`px-1.5 py-0.5 rounded font-semibold ${
@@ -787,7 +830,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 : 'bg-rose-100 text-rose-800'
             }`}
           >
-            Diện tích chết: {irregularMetrics.deadAreaPct}% ({irregularMetrics.deadAreaM2}m²)
+            Diện tích chết: {irregularMetrics.deadAreaPct}% ({irregularMetrics.deadAreaM2}/{irregularMetrics.buildableAreaM2}m²)
           </span>
           <span className="text-stone-700">
             Hiệu quả phòng chính: <strong>{irregularMetrics.mainRoomEfficiencyPct}%</strong>

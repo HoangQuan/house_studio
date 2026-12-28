@@ -3189,18 +3189,18 @@ export default function App() {
                                   </div>
                                 </div>
 
-                                {/* Mandatory Spatial Metrics Grid */}
+                                {/* Mandatory Spatial Metrics Grid (Single Source of Truth) */}
                                 <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                                   <div className="rounded-lg bg-white border border-stone-200/80 px-2 py-1">
-                                    <div className="text-stone-400">Tận dụng đất</div>
+                                    <div className="text-stone-400">Sàn xây dựng / Tầng</div>
                                     <div className="font-bold text-stone-800">
-                                      {opt.metrics.shellAreaM2}m²/T ({opt.metrics.utilizationPct}%)
+                                      {opt.unifiedFloorAreaM2}m²/T ({opt.metrics.utilizationPct}% đất)
                                     </div>
                                   </div>
                                   <div className="rounded-lg bg-white border border-stone-200/80 px-2 py-1">
                                     <div className="text-stone-400">Tận dụng vùng nêm</div>
                                     <div className="font-bold text-emerald-700">
-                                      {opt.metrics.wedgeUtilizationPct}% ({opt.metrics.wedgeAssignedM2}m²)
+                                      {opt.metrics.wedgeUtilizationPct}% ({opt.metrics.wedgeAssignedM2}/{opt.metrics.wedgeTotalM2}m²)
                                     </div>
                                   </div>
                                   <div className={`rounded-lg border px-2 py-1 ${deadColor}`}>

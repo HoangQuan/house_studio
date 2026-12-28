@@ -711,6 +711,29 @@ export function calculatePaintEstimate(
         isCompanyCustom: Boolean(cabUnitRes.entry?.owner_company_id),
       });
     }
+    const activePlanters = irregularShell.smartWedges.filter((w) => w.role === 'planter');
+    if (activePlanters.length > 0) {
+      const totalPlanterM2 = Math.round(activePlanters.reduce((s, w) => s + w.areaM2, 0) * config.floors * 10) / 10;
+      const planterUnitRes = getResolvedPrice(
+        pricingList,
+        { code: 'irregular_planter_m2', companyId },
+        1_500_000
+      );
+      const planterSubtotal = Math.round(totalPlanterM2 * planterUnitRes.value);
+      addonsVND += planterSubtotal;
+      costBreakdown.push({
+        id: 'irregular-planters',
+        label: planterUnitRes.entry?.name || `Bồn cây & Tiểu cảnh góc vát (${activePlanters.length} khu × ${config.floors} tầng)`,
+        category: 'finishing',
+        pricingMaterialId: planterUnitRes.entry?.id,
+        pricingCode: planterUnitRes.entry?.code || 'irregular_planter_m2',
+        quantity: totalPlanterM2,
+        unit: 'm²',
+        unitPriceVND: planterUnitRes.value,
+        subtotalVND: planterSubtotal,
+        isCompanyCustom: Boolean(planterUnitRes.entry?.owner_company_id),
+      });
+    }
   }
 
   // Sum exact per-floor areas (so Floor 2 cantilevers like 64 m² are ALWAYS reflected accurately!)

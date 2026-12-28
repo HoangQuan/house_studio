@@ -51,7 +51,7 @@ import {
   toggleDesignLikeApi,
 } from '../services/backendApi';
 import { ArchitecturalConcept, CameraViewMode, HouseConfig, LightingMode, PaintZone } from '../types/house';
-import { calculatePaintEstimate, formatVND, getFloorSpaceAudit } from '../utils/calculations';
+import { calculatePaintEstimate, formatVND, getFloorSpaceAudit, getUnifiedFloorAreaM2 } from '../utils/calculations';
 import { isIrregularLandPolygon } from '../utils/landPolygon';
 import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
 import { computeBuildingLayout } from '../utils/roomLayout';
@@ -391,10 +391,18 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
   const layouts = useMemo(() => computeBuildingLayout(config), [config]);
   const allRooms = useMemo(() => layouts.flatMap((fl) => fl.rooms), [layouts]);
   const paintEstimate = useMemo(() => calculatePaintEstimate(config, pricingMaterials), [config, pricingMaterials]);
-  const totalFloorArea = useMemo(
-    () => Math.round(layouts.reduce((sum, fl) => sum + fl.totalAreaM2, 0)),
-    [layouts]
-  );
+  const totalFloorArea = useMemo(() => {
+    const shell =
+      isIrregularLandPolygon(config.landPolygon) && config.landPolygon && layouts[0]
+        ? buildIrregularShellPlan(
+            config.landPolygon,
+            config.frontSetback,
+            layouts[0].bounds,
+            config.irregularWedgeOverrides
+          )
+        : null;
+    return Math.round(layouts.reduce((sum, fl) => sum + getUnifiedFloorAreaM2(fl, shell), 0) * 10) / 10;
+  }, [layouts, config.landPolygon, config.frontSetback, config.irregularWedgeOverrides]);
 
   // Dynamic SEO metadata + SingleFamilyResidence JSON-LD for Google / Zalo / Facebook sharing
   useEffect(() => {

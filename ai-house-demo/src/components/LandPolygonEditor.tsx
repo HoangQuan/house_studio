@@ -11,6 +11,7 @@ import {
   isIrregularLandPolygon,
   LandPresetType,
   simplifyFreehandPolygon,
+  validateQuadFeasibility,
 } from '../utils/landPolygon';
 import { buildIrregularShellPlan, solveInscribedHouseFootprint } from '../utils/layoutEngine/polygonSolver';
 
@@ -50,6 +51,8 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
   const [quadRight, setQuadRight] = useState<string>('17');
   const [quadAngleA, setQuadAngleA] = useState<string>('95');
   const [quadAngleB, setQuadAngleB] = useState<string>('95');
+  const [quadBack, setQuadBack] = useState<string>('');
+  const [quadFeasibilityWarning, setQuadFeasibilityWarning] = useState<ReturnType<typeof validateQuadFeasibility> | null>(null);
   const [isReadingPhoto, setIsReadingPhoto] = useState<boolean>(false);
   const [isDraggingPhotoOver, setIsDraggingPhotoOver] = useState<boolean>(false);
   const [photoScanMsg, setPhotoScanMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -111,7 +114,16 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
             setQuadRight(String(res.quad.rightLen));
             setQuadAngleA(String(res.quad.angleA));
             setQuadAngleB(String(res.quad.angleB));
-            if (Math.abs(res.quad.leftLen - res.quad.rightLen) > 8) {
+            const qCheck = validateQuadFeasibility({
+              frontW: res.quad.frontW,
+              leftLen: res.quad.leftLen,
+              rightLen: res.quad.rightLen,
+              angleA: res.quad.angleA,
+              angleB: res.quad.angleB,
+            });
+            if (!qCheck.feasible) {
+              warn = `${qCheck.errors[0]} (Đề xuất khả thi: Trái ${qCheck.suggestedQuad.leftLen}m · Phải ${qCheck.suggestedQuad.rightLen}m · Đáy sau ${qCheck.suggestedQuad.backW}m)`;
+            } else if (Math.abs(res.quad.leftLen - res.quad.rightLen) > 8) {
               warn = 'Hai cạnh bên chênh lệch lớn (>8m) — vui lòng đối chiếu lại số đo sổ đỏ trước khi xác nhận.';
             }
           }
@@ -746,15 +758,26 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
                         const v = parseFloat(s.replace(',', '.'));
                         return Number.isFinite(v) ? v : fb;
                       };
-                      onChange(
-                        createQuadFromEdgesAndAngles(
-                          p(quadFront, 4.2),
-                          p(quadLeft, 13),
-                          p(quadRight, 17),
-                          p(quadAngleA, 95),
-                          p(quadAngleB, 95)
-                        )
-                      );
+                      const fW = p(quadFront, 4.2);
+                      const lL = p(quadLeft, 13);
+                      const rL = p(quadRight, 17);
+                      const aA = p(quadAngleA, 95);
+                      const aB = p(quadAngleB, 95);
+                      const bW = quadBack.trim() ? p(quadBack, 0) : undefined;
+                      const check = validateQuadFeasibility({
+                        frontW: fW,
+                        leftLen: lL,
+                        rightLen: rL,
+                        angleA: aA,
+                        angleB: aB,
+                        claimedBackW: bW,
+                      });
+                      if (!check.feasible) {
+                        setQuadFeasibilityWarning(check);
+                        return;
+                      }
+                      setQuadFeasibilityWarning(null);
+                      onChange(createQuadFromEdgesAndAngles(fW, lL, rL, aA, aB));
                     }}
                     className="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold cursor-pointer"
                   >
@@ -762,6 +785,58 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
                   </button>
                 </div>
               </div>
+              {quadFeasibilityWarning && (
+                <div className="mt-2 rounded-xl bg-rose-50 border border-rose-300 p-2.5 text-[11px] text-rose-950 space-y-1.5">
+                  <div className="font-extrabold text-rose-800">⛔ Cảnh báo hình học tứ giác bất khả thi / vát hậu mạnh:</div>
+                  {quadFeasibilityWarning.errors.map((err, i) => (
+                    <div key={i}>• {err}</div>
+                  ))}
+                  <div className="text-stone-700">
+                    💡 Đề xuất bộ số đo khả thi gần nhất: Mặt tiền <strong>{quadFeasibilityWarning.suggestedQuad.frontW}m</strong> · Trái <strong>{quadFeasibilityWarning.suggestedQuad.leftLen}m</strong> · Phải <strong>{quadFeasibilityWarning.suggestedQuad.rightLen}m</strong> · Đáy sau <strong>{quadFeasibilityWarning.suggestedQuad.backW}m</strong>.
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sq = quadFeasibilityWarning.suggestedQuad;
+                        setQuadFront(String(sq.frontW));
+                        setQuadLeft(String(sq.leftLen));
+                        setQuadRight(String(sq.rightLen));
+                        setQuadAngleA(String(sq.angleA));
+                        setQuadAngleB(String(sq.angleB));
+                        setQuadBack(String(sq.backW));
+                        setQuadFeasibilityWarning(null);
+                        onChange(createQuadFromEdgesAndAngles(sq.frontW, sq.leftLen, sq.rightLen, sq.angleA, sq.angleB));
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                    >
+                      ✨ Dùng bộ số đo khả thi gần nhất
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const p = (s: string, fb: number) => {
+                          const v = parseFloat(s.replace(',', '.'));
+                          return Number.isFinite(v) ? v : fb;
+                        };
+                        setQuadFeasibilityWarning(null);
+                        onChange(
+                          createQuadFromEdgesAndAngles(
+                            p(quadFront, 4.2),
+                            p(quadLeft, 13),
+                            p(quadRight, 17),
+                            p(quadAngleA, 95),
+                            p(quadAngleB, 95)
+                          )
+                        );
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 hover:bg-rose-100 text-rose-900 font-semibold cursor-pointer"
+                    >
+                      Xác nhận đây là đất vát hậu xiên ({quadFeasibilityWarning.rearSkewAngleDeg}°)
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

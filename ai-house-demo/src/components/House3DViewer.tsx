@@ -342,6 +342,7 @@ import { computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../u
 import { computeAuxiliaryFloorLayouts } from '../utils/layoutEngine';
 import { isIrregularLandPolygon } from '../utils/landPolygon';
 import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
+import { getUnifiedFloorAreaM2 } from '../utils/calculations';
 import { validateRoofTumBlocks } from '../utils/roofTumBlocks';
 import {
   fetchPublicCatalogAssets,
@@ -2671,11 +2672,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             houseGroup.add(wallMesh);
           }
 
-          // Smart interior wedges: TRUE clipped-polygon 3D extrusion matching 2D 1-to-1 (Cutaway/Inside)
+          // Smart interior wedges: TRUE clipped-polygon 3D architectural cabinets (body + plinth + crown + doors + handles) matching 2D 1-to-1!
           if (cameraViewMode !== 'exterior') {
-            const builtInCabMat = new THREE.MeshStandardMaterial({ color: '#B58963', roughness: 0.65 });
-            const storageWedgeMat = new THREE.MeshStandardMaterial({ color: '#D6CFC7', roughness: 0.55 });
+            const builtInCabMat = new THREE.MeshStandardMaterial({ color: '#C49A6C', roughness: 0.58 });
+            const cabDoorMat = new THREE.MeshStandardMaterial({ color: '#D8B48A', roughness: 0.45 });
+            const cabTrimMat = new THREE.MeshStandardMaterial({ color: '#6F4E37', roughness: 0.65 });
+            const handleMat = new THREE.MeshStandardMaterial({ color: '#292524', metalness: 0.75, roughness: 0.25 });
+            const storageWedgeMat = new THREE.MeshStandardMaterial({ color: '#D6CFC7', roughness: 0.52 });
             const planterBoxMat = new THREE.MeshStandardMaterial({ color: '#A8A29E', roughness: 0.8 });
+            const planterSoilMat = new THREE.MeshStandardMaterial({ color: '#5C4033', roughness: 0.95 });
             const planterLeafMat = new THREE.MeshStandardMaterial({ color: '#3F7D3A', roughness: 0.85 });
             irregularShell3D.smartWedges.forEach((w) => {
               if (w.polygon && w.polygon.length >= 3) {
@@ -2689,16 +2694,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 const isPlanter = w.role === 'planter';
                 const isRear = w.kind === 'rear-utility';
                 const extrudeH = isPlanter
-                  ? 0.42
+                  ? 0.45
                   : isRear
-                  ? 0.85
-                  : Math.min(wallDisplayH - 0.25, 2.15);
+                  ? 0.88
+                  : Math.min(wallDisplayH - 0.18, 2.2);
                 const mat = isPlanter
                   ? planterBoxMat
                   : w.role === 'storage'
                   ? storageWedgeMat
                   : builtInCabMat;
 
+                // Main slanted polygon carcass
                 const wGeo = new THREE.ExtrudeGeometry(wShape, { depth: extrudeH, bevelEnabled: false });
                 wGeo.rotateX(-Math.PI / 2);
                 const wMesh = new THREE.Mesh(wGeo, mat);
@@ -2707,10 +2713,56 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 wMesh.receiveShadow = true;
                 houseGroup.add(wMesh);
 
+                // Top cap / countertop & plinth trim so the cabinet reads unmistakably in 3D cutaway & inside!
+                const topGeo = new THREE.ExtrudeGeometry(wShape, { depth: 0.05, bevelEnabled: false });
+                topGeo.rotateX(-Math.PI / 2);
+                const topMesh = new THREE.Mesh(topGeo, isPlanter ? planterSoilMat : cabTrimMat);
+                topMesh.position.y = yBase + 0.12 + extrudeH;
+                houseGroup.add(topMesh);
+
                 if (isPlanter) {
-                  const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 1), planterLeafMat);
-                  foliage.position.set(w.cx, yBase + 0.72, w.cz);
-                  houseGroup.add(foliage);
+                  const plantCount = Math.max(2, Math.min(4, Math.round(w.linearLengthM / 1.1)));
+                  for (let pi = 0; pi < plantCount; pi++) {
+                    const frac = plantCount === 1 ? 0.5 : (pi + 0.5) / plantCount;
+                    const px = isRear ? w.cx - w.width * 0.35 + frac * w.width * 0.7 : w.cx;
+                    const pz = isRear ? w.cz : w.cz - w.depth * 0.35 + frac * w.depth * 0.7;
+                    const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 1), planterLeafMat);
+                    foliage.position.set(px, yBase + 0.78, pz);
+                    foliage.castShadow = true;
+                    houseGroup.add(foliage);
+                  }
+                } else {
+                  // Recessed cabinet doors & vertical metallic handles facing inward toward room/corridor
+                  const doorCount = Math.max(2, Math.min(7, Math.round(w.linearLengthM / 0.65)));
+                  const doorH = Math.max(0.5, extrudeH - 0.18);
+                  const doorCenterY = yBase + 0.18 + doorH / 2;
+                  if (w.kind === 'side-cabinet-left' || w.kind === 'side-cabinet-right') {
+                    const faceX =
+                      w.kind === 'side-cabinet-left'
+                        ? Math.max(...w.polygon.map((p) => p.x)) + 0.015
+                        : Math.min(...w.polygon.map((p) => p.x)) - 0.015;
+                    const zMin = Math.min(...w.polygon.map((p) => p.z)) + 0.15;
+                    const zMax = Math.max(...w.polygon.map((p) => p.z)) - 0.15;
+                    const spanZ = Math.max(0.6, zMax - zMin);
+                    const segZ = spanZ / doorCount;
+                    for (let di = 0; di < doorCount; di++) {
+                      const dz = zMin + (di + 0.5) * segZ;
+                      addBox(houseGroup, 0.03, doorH, Math.max(0.25, segZ - 0.04), faceX, doorCenterY, dz, cabDoorMat);
+                      const handleOffsetX = w.kind === 'side-cabinet-left' ? 0.03 : -0.03;
+                      addBox(houseGroup, 0.02, 0.24, 0.02, faceX + handleOffsetX, doorCenterY, dz + segZ * 0.32, handleMat);
+                    }
+                  } else {
+                    const faceZ = Math.max(...w.polygon.map((p) => p.z)) + 0.015;
+                    const xMin = Math.min(...w.polygon.map((p) => p.x)) + 0.15;
+                    const xMax = Math.max(...w.polygon.map((p) => p.x)) - 0.15;
+                    const spanX = Math.max(0.6, xMax - xMin);
+                    const segX = spanX / doorCount;
+                    for (let di = 0; di < doorCount; di++) {
+                      const dx = xMin + (di + 0.5) * segX;
+                      addBox(houseGroup, Math.max(0.25, segX - 0.04), doorH, 0.03, dx, doorCenterY, faceZ, cabDoorMat);
+                      addBox(houseGroup, 0.02, 0.2, 0.02, dx + segX * 0.3, doorCenterY, faceZ + 0.03, handleMat);
+                    }
+                  }
                 }
               }
               if (isCutawayTop) {
@@ -7850,9 +7902,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           houseGroup.add(catGroup);
         });
 
-        // Floor overall dimensions badge in Cutaway mode
+        // Floor overall dimensions badge in Cutaway mode (Single Source of Truth!)
         if (cameraViewMode === 'cutaway' && isCutawayTop) {
-          const widthBadge = createRoomLabelSprite(`Tầng ${f + 1}: ${fW}m × ${fD.toFixed(1)}m`, `Tổng diện tích: ${(fW * fD).toFixed(1)} m²`, 0.85);
+          const unifiedFlArea = buildingLayouts[f]
+            ? getUnifiedFloorAreaM2(buildingLayouts[f], irregularShell3D)
+            : Math.round(fW * fD * 10) / 10;
+          const widthBadge = createRoomLabelSprite(
+            `Tầng ${f + 1}: lõi ${fW}m × ${fD.toFixed(1)}m`,
+            `Sàn xây dựng: ${unifiedFlArea} m²`,
+            0.85
+          );
           widthBadge.position.set(fCx, yBase + wallDisplayH + 0.4, fFrontZ + 1.35);
           houseGroup.add(widthBadge);
         }
