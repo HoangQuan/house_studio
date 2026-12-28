@@ -117,8 +117,8 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   }, [customPoly, config.frontSetback, floorLayout.bounds, config.irregularWedgeOverrides]);
   const irregularMetrics = useMemo(() => {
     if (!customPoly || !activeIrregularShell) return null;
-    return computeIrregularPlotMetrics(customPoly, config.frontSetback, floorLayout.bounds, activeIrregularShell);
-  }, [customPoly, config.frontSetback, floorLayout.bounds, activeIrregularShell]);
+    return computeIrregularPlotMetrics(customPoly, config.frontSetback, floorLayout.bounds, activeIrregularShell, layouts);
+  }, [customPoly, config.frontSetback, floorLayout.bounds, activeIrregularShell, layouts]);
   // Tighter auto-fit bounds + larger scale so the 2D floorplan fills the canvas cleanly!
   const viewW = Math.max(W + 0.8, floorLayout.bounds.width + 0.8, polyBounds ? polyBounds.width + 0.6 : W + 0.8);
   const viewD = Math.max(D + 0.8, floorLayout.bounds.depth + 1.6, polyBounds ? polyBounds.depth + 0.6 : D + 0.8);
@@ -309,6 +309,12 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
             message: `Tầng ${activeFloorNum}: Tổng tủ âm (${activeIrregularShell.cabinetTotalAreaM2}m²) vượt trần cho phép (${activeIrregularShell.cabinetCapM2}m² = min(2,5m², 5% sàn)) — nên đổi bớt sang Ban công / Sân cây`,
           });
         }
+        if (activeIrregularShell.storageExceedsCap) {
+          issues.push({
+            severity: 'warn',
+            message: `Tầng ${activeFloorNum}: Tổng kho/bếp ướt góc vát (${activeIrregularShell.storageTotalAreaM2}m²) vượt trần cho phép (${activeIrregularShell.storageCapM2}m² = min(6m², 14% sàn)) — nên tách phần thừa thành sân/ban công mở`,
+          });
+        }
         if (irregularMetrics) {
           if (irregularMetrics.deadAreaPct > 10) {
             issues.push({
@@ -329,11 +335,18 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
         audit.stairAreaM2 +
         audit.corridorAreaM2 +
         audit.rearWedgeAreaM2 +
-        audit.wallAndCircResidualM2;
+        audit.wallAndCircResidualM2 +
+        audit.unassignedCoreGapM2;
       if (audit.totalFloorAreaM2 > 0 && Math.abs(sumCheck - audit.totalFloorAreaM2) / audit.totalFloorAreaM2 > 0.01) {
         issues.push({
           severity: 'error',
           message: `Tầng ${activeFloorNum}: Lệch số học diện tích (tổng thành phần ${sumCheck.toFixed(1)}m² ≠ sàn ${audit.totalFloorAreaM2}m²)`,
+        });
+      }
+      if (audit.unassignedCoreGapM2 > 2.0) {
+        issues.push({
+          severity: 'warn',
+          message: `Tầng ${activeFloorNum}: Có ${audit.unassignedCoreGapM2}m² khoảng trống lõi chưa gán công năng (tường chuẩn đã giới hạn ≤ 14% = ${audit.wallAndCircResidualM2}m²)`,
         });
       }
       const unifiedArea = audit.totalFloorAreaM2;

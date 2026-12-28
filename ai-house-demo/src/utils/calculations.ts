@@ -3,7 +3,7 @@ import { PublicCatalogAssetRow, PublicPricingMaterial } from '../services/backen
 import { computeBuildingLayout } from './roomLayout';
 import { computeAuxiliaryFloorLayouts } from './layoutEngine';
 import { getActualFrontageWidth, isIrregularLandPolygon } from './landPolygon';
-import { buildIrregularShellPlan, IrregularShellPlan } from './layoutEngine/polygonSolver';
+import { buildIrregularShellPlan, IrregularShellPlan, isPolygonInsidePolygon, isRectInsidePolygon } from './layoutEngine/polygonSolver';
 
 /**
  * SINGLE SOURCE OF TRUTH for floor structural area (used identically by 2D, Share page, Validator & Cost Engine).
@@ -30,12 +30,17 @@ export interface FloorSpaceAudit {
   corridorAreaM2: number;
   rearWedgeAreaM2: number;
   sideWedgeAreaM2: number;
-  wallAndCircResidualM2: number;
+  openZoneAreaM2: number;
+  wallAndCircResidualM2: number; // capped realistically at <= 14% of core floor area
+  unassignedCoreGapM2: number; // honest unassigned gap if residual exceeds 14% wall cap (NEVER disguised as wall!)
+  wallPct: number;
+  corridorPct: number;
   totalFloorAreaM2: number;
 }
 
 /**
- * Exact floor area audit so hand-summing Rooms + Stair + Corridor + Structural Wedge + Walls === totalFloorAreaM2.
+ * Exact floor area audit so hand-summing Rooms + Stair + Corridor + Structural Rear Wedge + Walls (+ Unassigned Gap) === totalFloorAreaM2.
+ * Open zones (balconies/gardens/skylights) and shallow side cabinets are kept strictly disjoint (NEVER double-counted into enclosed floor area!).
  */
 export function getFloorSpaceAudit(
   fl: FloorLayout,
@@ -49,7 +54,9 @@ export function getFloorSpaceAudit(
   const stairAreaM2 = fl.stairwell ? r1(fl.stairwell.width * fl.stairwell.depth) : 0;
   const hasHallwayRoom = fl.rooms.some((r) => r.type === 'hallway');
   const corridorAreaM2 =
-    fl.corridor && !hasHallwayRoom ? r1(fl.corridor.width * fl.corridor.depth) : 0;
+    fl.corridor && !hasHallwayRoom
+      ? r1(fl.corridor.width * fl.corridor.depth)
+      : r1(fl.rooms.filter((r) => r.type === 'hallway').reduce((s, r) => s + r.areaM2, 0));
   const rearWedgeAreaM2 = irregularShell
     ? r1(
         irregularShell.smartWedges
@@ -60,21 +67,116 @@ export function getFloorSpaceAudit(
   const sideWedgeAreaM2 = irregularShell
     ? r1(
         irregularShell.smartWedges
-          .filter((w) => w.kind !== 'rear-utility')
+          .filter((w) => w.kind !== 'rear-utility' && !w.isOpenZone)
           .reduce((s, w) => s + w.areaM2, 0)
       )
     : 0;
-  const accounted = roomsAreaM2 + stairAreaM2 + corridorAreaM2 + rearWedgeAreaM2;
-  const wallAndCircResidualM2 = r1(Math.max(0, totalFloorAreaM2 - accounted));
+  const openZoneAreaM2 = irregularShell ? r1(irregularShell.openZoneAreaM2) : 0;
+  // Note: if hallway is already inside `fl.rooms`, don't double-count `corridorAreaM2` in `accounted`
+  const corridorExtra = hasHallwayRoom ? 0 : corridorAreaM2;
+  const accounted = roomsAreaM2 + stairAreaM2 + corridorExtra + rearWedgeAreaM2;
+  const rawResidual = r1(Math.max(0, totalFloorAreaM2 - accounted));
+  // Real residential wall thickness is 8%–14% of core floor area; anything above 14% is honestly reported as unassigned gap!
+  const maxRealisticWallM2 = r1(fl.totalAreaM2 * 0.14);
+  const wallAndCircResidualM2 = r1(Math.min(rawResidual, maxRealisticWallM2));
+  const unassignedCoreGapM2 = r1(Math.max(0, rawResidual - wallAndCircResidualM2));
+  const wallPct = totalFloorAreaM2 > 0 ? r1((wallAndCircResidualM2 / totalFloorAreaM2) * 100) : 0;
+  const corridorPct = totalFloorAreaM2 > 0 ? r1((corridorAreaM2 / totalFloorAreaM2) * 100) : 0;
   return {
     roomsAreaM2,
     stairAreaM2,
-    corridorAreaM2,
+    corridorAreaM2: corridorExtra,
     rearWedgeAreaM2,
     sideWedgeAreaM2,
+    openZoneAreaM2,
     wallAndCircResidualM2,
+    unassignedCoreGapM2,
+    wallPct,
+    corridorPct,
     totalFloorAreaM2,
   };
+}
+
+/**
+ * Hard Save-Gate Validator: blocks saving a design as "valid" if:
+ * - Core or any slanted wedge exits landPolygon
+ * - Required rooms (bedrooms/bathrooms) were silently dropped
+ * - Floor area arithmetic partition diverges > 1%
+ * - Hard graph/door connectivity errors exist
+ */
+export function validateDesignForSave(config: HouseConfig): {
+  canSave: boolean;
+  errors: string[];
+  warnings: string[];
+} {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const layouts = computeBuildingLayout(config);
+  const hasIrregular = isIrregularLandPolygon(config.landPolygon) && Boolean(config.landPolygon);
+  const shell =
+    hasIrregular && config.landPolygon && layouts[0]
+      ? buildIrregularShellPlan(
+          config.landPolygon,
+          config.frontSetback,
+          layouts[0].bounds,
+          config.irregularWedgeOverrides
+        )
+      : null;
+
+  // 1. Containment check (core + every active wedge)
+  if (hasIrregular && config.landPolygon) {
+    for (const fl of layouts) {
+      if (!isRectInsidePolygon(fl.bounds.minX, fl.bounds.maxX, fl.bounds.minZ, fl.bounds.maxZ, config.landPolygon)) {
+        errors.push(`Tầng ${fl.floor}: Lõi khối nhà đang vượt ra ngoài ranh giới đất đa giác.`);
+      }
+    }
+    if (shell) {
+      for (const w of shell.smartWedges) {
+        if (!isPolygonInsidePolygon(w.polygon, config.landPolygon, 0.05)) {
+          errors.push(`Khối góc vát "${w.labelFloor1}" đang vượt ra ngoài ranh giới đất.`);
+        }
+      }
+      if (shell.cabinetExceedsCap) {
+        warnings.push(`Tổng tủ âm (${shell.cabinetTotalAreaM2}m²) vượt trần ${shell.cabinetCapM2}m²/tầng.`);
+      }
+      if (shell.storageExceedsCap) {
+        warnings.push(`Tổng kho/bếp ướt góc vát (${shell.storageTotalAreaM2}m²) vượt trần ${shell.storageCapM2}m²/tầng.`);
+      }
+    }
+  }
+
+  // 2. Floor area partition consistency (<= 1%) & graph connectivity
+  for (const fl of layouts) {
+    const audit = getFloorSpaceAudit(fl, shell);
+    const sum =
+      audit.roomsAreaM2 +
+      audit.stairAreaM2 +
+      audit.corridorAreaM2 +
+      audit.rearWedgeAreaM2 +
+      audit.wallAndCircResidualM2 +
+      audit.unassignedCoreGapM2;
+    if (audit.totalFloorAreaM2 > 0 && Math.abs(sum - audit.totalFloorAreaM2) / audit.totalFloorAreaM2 > 0.015) {
+      errors.push(`Tầng ${fl.floor}: Tổng thành phần diện tích (${sum.toFixed(1)}m²) không khớp diện tích sàn (${audit.totalFloorAreaM2}m²).`);
+    }
+    if (fl.graphValidation && !fl.graphValidation.valid && fl.graphValidation.errors.length > 0) {
+      errors.push(`Tầng ${fl.floor}: ${fl.graphValidation.errors[0]}`);
+    }
+  }
+
+  // 3. Required program check (block silent loss of bedrooms/bathrooms on multi-floor houses)
+  const allRooms = layouts.flatMap((fl) => fl.rooms);
+  const actualBedrooms = allRooms.filter((r) => r.type === 'bedroom').length;
+  const actualBathrooms = allRooms.filter((r) => r.type === 'bathroom').length;
+  if (config.bedrooms >= 1 && actualBedrooms === 0) {
+    errors.push(`Thiết kế đang bị mất hết phòng ngủ (yêu cầu ${config.bedrooms} PN, hiện có 0 PN).`);
+  } else if (config.bedrooms >= 2 && actualBedrooms < config.bedrooms - 1) {
+    errors.push(`Thiết kế bị hụt phòng ngủ (yêu cầu ${config.bedrooms} PN, hiện chỉ bố trí được ${actualBedrooms} PN).`);
+  }
+  if (config.bathrooms >= 1 && actualBathrooms === 0) {
+    errors.push(`Thiết kế đang bị mất hết nhà vệ sinh (yêu cầu ${config.bathrooms} WC, hiện có 0 WC).`);
+  }
+
+  return { canSave: errors.length === 0, errors, warnings };
 }
 
 export function generateFloorSummaries(config: HouseConfig): FloorSummary[] {

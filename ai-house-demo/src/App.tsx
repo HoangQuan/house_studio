@@ -97,7 +97,7 @@ import {
   PaintZone,
   RoofType,
 } from './types/house';
-import { calculatePaintEstimate, formatVND, formatVNDExact, generateFloorSummaries } from './utils/calculations';
+import { calculatePaintEstimate, formatVND, formatVNDExact, generateFloorSummaries, validateDesignForSave } from './utils/calculations';
 import { createRectPolygon, getActualFrontageWidth, getPolygonBounds, isIrregularLandPolygon } from './utils/landPolygon';
 import {
   DEFAULT_OPTIMIZER_WEIGHTS,
@@ -1053,6 +1053,13 @@ export default function App() {
   };
 
   const handleConfirmSave = async (asNewCopy = false) => {
+    // Hard Save-Gate Validator: block saving if out-of-bounds, lost required rooms, or area partition mismatch!
+    const saveCheck = validateDesignForSave(config);
+    if (!saveCheck.canSave) {
+      setShowSaveModal(false);
+      showToast(`⛔ Không thể lưu thiết kế đang lỗi: ${saveCheck.errors[0]}`);
+      return;
+    }
     const name = saveNameInput.trim() || buildDefaultDesignName(config);
     const rawPreview = compositeImage || viewerRef.current?.captureSnapshot(false) || landPhoto;
     const thumbnail = await createCompactThumbnail(rawPreview, 360);

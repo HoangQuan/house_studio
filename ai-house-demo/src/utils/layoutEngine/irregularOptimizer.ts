@@ -1,4 +1,4 @@
-import { HouseConfig, Point2D } from '../../types/house';
+import { FloorLayout, HouseConfig, Point2D } from '../../types/house';
 import { PublicCatalogAssetRow, PublicPricingMaterial } from '../../services/backendApi';
 import { computePolygonArea, getActualFrontageWidth, isIrregularLandPolygon } from '../landPolygon';
 import { computeBuildingLayout } from '../roomLayout';
@@ -122,7 +122,8 @@ export function computeIrregularPlotMetrics(
   poly: Point2D[],
   frontSetback: number,
   coreBounds: { minX: number; maxX: number; minZ: number; maxZ: number },
-  shellPlan: IrregularShellPlan
+  shellPlan: IrregularShellPlan,
+  layouts?: FloorLayout[]
 ): IrregularPlotMetrics {
   const landAreaM2 = r1(computePolygonArea(poly));
   const actualFrontageM = getActualFrontageWidth(poly, coreBounds.maxX - coreBounds.minX);
@@ -139,7 +140,7 @@ export function computeIrregularPlotMetrics(
   );
   const wedgeAssignedM2 = r1(Math.min(wedgeTotalM2, assignedWedgesSum));
 
-  // Unassigned residual inside buildable shell = exact dead area!
+  // Honest dead area: unassigned residual in irregular wedges (never artificially clamped to 0% if gaps exist!)
   const deadAreaM2 = r1(Math.max(0, wedgeTotalM2 - wedgeAssignedM2));
   const usableTotalM2 = r1(coreAreaM2 + wedgeAssignedM2);
   // Every percentage equals exact numerator / denominator × 100 (zero arithmetic drift!)
@@ -148,8 +149,23 @@ export function computeIrregularPlotMetrics(
     landAreaM2 > 0 ? r1(Math.min(100, (usableTotalM2 / landAreaM2) * 100)) : 100;
   const wedgeUtilizationPct =
     wedgeTotalM2 > 0.2 ? r1(Math.min(100, (wedgeAssignedM2 / wedgeTotalM2) * 100)) : 100;
-  // Main rooms live inside squared core -> high furniture-fit efficiency
-  const mainRoomEfficiencyPct = r1(Math.min(98, Math.max(76, 94 - Math.max(0, 45 - minCornerAngleDeg) * 0.35)));
+  // REAL geometry-based Main Room Efficiency (NEVER hardcoded 94%!):
+  // = (actual primary living/kitchen/bedroom/altar/study room area) / (total core floor area) × 100
+  let mainRoomEfficiencyPct: number;
+  if (layouts && layouts.length > 0) {
+    const sampleFloors = layouts.slice(0, Math.min(2, layouts.length));
+    const mainTypes = new Set(['living', 'kitchen', 'bedroom', 'altar', 'study']);
+    const mainArea = sampleFloors.reduce(
+      (s, fl) => s + fl.rooms.filter((r) => mainTypes.has(r.type)).reduce((rs, r) => rs + r.areaM2, 0),
+      0
+    );
+    const totalCoreSample = sampleFloors.reduce((s, fl) => s + fl.totalAreaM2, 0);
+    mainRoomEfficiencyPct =
+      totalCoreSample > 0 ? r1(Math.min(98, (mainArea / totalCoreSample) * 100)) : 0;
+  } else {
+    mainRoomEfficiencyPct =
+      buildableAreaM2 > 0 ? r1(Math.min(98, (coreAreaM2 / buildableAreaM2) * 100)) : 0;
+  }
 
   let deadAreaWarning: string | undefined;
   if (minCornerAngleDeg < 40) {
@@ -462,7 +478,7 @@ export function generateIrregularParetoOptions(
     const wedgesInsideOk = shellPlan.smartWedges.every((w) => isPolygonInsidePolygon(w.polygon, poly, 0.05));
     if (!wedgesInsideOk) continue;
 
-    const metrics = computeIrregularPlotMetrics(poly, candCfgWithWedges.frontSetback, f1.bounds, shellPlan);
+    const metrics = computeIrregularPlotMetrics(poly, candCfgWithWedges.frontSetback, f1.bounds, shellPlan, layouts);
     const est = calculatePaintEstimate(candCfgWithWedges, pricingList, { catalogAssets });
     const cabRow = est.costBreakdown.find((r) => r.id === 'irregular-side-cabinets');
     const cabinetCostVND = cabRow ? cabRow.subtotalVND : 0;

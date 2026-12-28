@@ -1252,19 +1252,36 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
                               Hành lang ({audit.corridorAreaM2}m²)
                             </span>
                           )}
-                          {detailIrregularShell?.smartWedges.map((w) => (
-                            <span
-                              key={w.id}
-                              className="text-[11px] px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900"
-                            >
-                              {fl.floor === 1 ? w.labelFloor1 : w.labelUpper} ({w.areaM2}m²)
-                            </span>
-                          ))}
+                          {detailIrregularShell?.smartWedges
+                            .filter((w) => w.kind === 'rear-utility' && !w.isOpenZone)
+                            .map((w) => (
+                              <span
+                                key={w.id}
+                                className="text-[11px] px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900"
+                              >
+                                {fl.floor === 1 ? w.labelFloor1 : w.labelUpper} ({w.areaM2}m²)
+                              </span>
+                            ))}
                           {audit.wallAndCircResidualM2 >= 0.2 && (
                             <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100/80 border border-stone-200/80 text-stone-500">
-                              Tường bao &amp; vách ({audit.wallAndCircResidualM2}m²)
+                              Tường bao &amp; vách ({audit.wallAndCircResidualM2}m² · {audit.wallPct}%)
                             </span>
                           )}
+                          {audit.unassignedCoreGapM2 >= 0.2 && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700">
+                              Khoảng trống chưa gán ({audit.unassignedCoreGapM2}m²)
+                            </span>
+                          )}
+                          {detailIrregularShell?.smartWedges
+                            .filter((w) => w.isOpenZone || w.kind !== 'rear-utility')
+                            .map((w) => (
+                              <span
+                                key={w.id}
+                                className="text-[11px] px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800"
+                              >
+                                {fl.floor === 1 ? w.labelFloor1 : w.labelUpper} ({w.areaM2}m² · {w.isOpenZone ? 'vùng mở' : 'tủ nông'})
+                              </span>
+                            ))}
                         </div>
                       </div>
                     );

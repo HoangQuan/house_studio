@@ -138,12 +138,12 @@ export function solveInscribedHouseFootprint(
   if (totalDepth < 6.5) return null;
 
   const frontSetback = Math.max(1.2, Math.min(desiredFrontSetback, totalDepth - 5.5));
-  const zBackLimit = polyMinZ + Math.max(0.8, minRearSetback);
+  const zBackLimit = polyMinZ + Math.max(0.35, Math.min(minRearSetback, 0.5));
   const zFrontLimit = polyMaxZ - frontSetback;
   if (zFrontLimit - zBackLimit < 4.5) return null;
 
   // High-resolution scanlines between zBackLimit and zFrontLimit
-  const steps = 48;
+  const steps = 60;
   const zSamples: number[] = [];
   const spans: Array<[number, number] | null> = [];
   for (let i = 0; i <= steps; i++) {
@@ -154,7 +154,7 @@ export function solveInscribedHouseFootprint(
 
   let bestArea = 0;
   let bestRect: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
-  const margin = 0.12; // safe inset from slanted boundary so outer walls + finishes never cross plot edge
+  const margin = 0.06; // tight safe inset so main rooms capture maximum width without crossing plot boundary
 
   for (let i = 0; i < steps; i++) {
     if (!spans[i]) continue;
@@ -364,6 +364,9 @@ export interface IrregularShellPlan {
   cabinetTotalAreaM2: number; // total active built-in cabinet area on this floor
   cabinetCapM2: number; // min(2.5m², 5% floorArea)
   cabinetExceedsCap: boolean;
+  storageTotalAreaM2: number; // total active enclosed storage/wet-kitchen wedge area on this floor
+  storageCapM2: number; // min(6.0m², 14% floorArea) — prevents mega-storage dumping!
+  storageExceedsCap: boolean;
   openZoneAreaM2: number; // acute lightwell + open-balcony + planter area (NOT enclosed turnkey m²)
 }
 
@@ -702,7 +705,9 @@ export function buildIrregularShellPlan(
   };
 
   if (coreBounds) {
-    // 1. Rear slanted utility wedge: high-value Wet Kitchen / Laundry / Storage with door access (excluding acute open apex!)
+    // 1. Rear slanted utility wedge: STRICTLY capped at min(6.0m², 14% coreArea) so it NEVER becomes a 21m² mega-storage!
+    // Excess rear skewed depth automatically becomes a disjoint OPEN Rear Garden (T1) / Rear Balcony (T2) / Drying Yard (T3)!
+    const storageCapM2 = r2(Math.min(6.0, coreAreaM2 * 0.14));
     const rearDepth = coreBounds.minZ - polyMinZ;
     if (rearDepth >= 0.7) {
       let rearPoly = clipPolygonByHalfPlane(shellPolygon, (p) => coreBounds.minZ - 0.08 - p.z);
@@ -716,7 +721,32 @@ export function buildIrregularShellPlan(
         const keepSign = apexSign >= 0 ? -1 : 1;
         rearPoly = clipPolygonByHalfPlane(rearPoly, (p) => keepSign * ((p.x - p1.x) * nx + (p.z - p1.z) * nz));
       }
-      pushClippedWedge('wedge-rear-utility', 'rear-utility', 'wet-kitchen', rearPoly);
+      const rawRearArea = r2(shoelaceArea(rearPoly));
+      if (rawRearArea > storageCapM2 && rearPoly.length >= 3) {
+        // Binary-search exact horizontal split zSplit so enclosedRear area is strictly <= storageCapM2 (guaranteed even on wide-flaring trapezoids!)
+        const rearZMin = Math.min(...rearPoly.map((p) => p.z));
+        const rearZMax = Math.max(...rearPoly.map((p) => p.z));
+        let lo = rearZMin;
+        let hi = rearZMax;
+        for (let iter = 0; iter < 10; iter++) {
+          const mid = (lo + hi) / 2;
+          const testPoly = clipPolygonByHalfPlane(rearPoly, (p) => p.z - mid);
+          if (shoelaceArea(testPoly) > storageCapM2 * 0.96) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        const zSplit = r2(hi);
+        const enclosedRear = clipPolygonByHalfPlane(rearPoly, (p) => p.z - zSplit);
+        const openRear = clipPolygonByHalfPlane(rearPoly, (p) => zSplit - 0.06 - p.z);
+        pushClippedWedge('wedge-rear-utility', 'rear-utility', 'wet-kitchen', enclosedRear);
+        if (shoelaceArea(openRear) >= 0.8) {
+          pushClippedWedge('wedge-rear-open', 'rear-utility', 'open-balcony', openRear);
+        }
+      } else {
+        pushClippedWedge('wedge-rear-utility', 'rear-utility', 'wet-kitchen', rearPoly);
+      }
     }
 
     // 2. Side wedges: VALUE-BASED assignment with STRICT Cabinet Cap (<= 0.6m deep, <= min(2.5m², 5% floor))!
@@ -792,6 +822,12 @@ export function buildIrregularShellPlan(
   const cabinetTotalAreaM2 = r2(
     smartWedges.filter((w) => w.role === 'cabinet').reduce((s, w) => s + w.areaM2, 0)
   );
+  const storageCapM2Final = r2(Math.min(6.0, coreAreaM2 * 0.14));
+  const storageTotalAreaM2 = r2(
+    smartWedges
+      .filter((w) => w.role === 'storage' || w.role === 'wet-kitchen')
+      .reduce((s, w) => s + w.areaM2, 0)
+  );
   const openZoneAreaM2 = r2(
     (acuteLightwell?.areaM2 || 0) +
       smartWedges.filter((w) => w.isOpenZone).reduce((s, w) => s + w.areaM2, 0)
@@ -809,6 +845,9 @@ export function buildIrregularShellPlan(
     cabinetTotalAreaM2,
     cabinetCapM2,
     cabinetExceedsCap: cabinetTotalAreaM2 > cabinetCapM2 + 0.1,
+    storageTotalAreaM2,
+    storageCapM2: storageCapM2Final,
+    storageExceedsCap: storageTotalAreaM2 > storageCapM2Final + 0.25,
     openZoneAreaM2,
   };
 }
