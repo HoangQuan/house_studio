@@ -3215,12 +3215,18 @@ export default function App() {
                                   </div>
                                 </div>
 
-                                {/* Cost Range */}
-                                <div className="text-[11px] bg-white rounded-lg border border-stone-200/80 px-2.5 py-1.5 flex items-center justify-between gap-2">
-                                  <span className="text-stone-500">Dự toán sơ bộ:</span>
-                                  <span className="font-bold text-stone-900">
-                                    {formatVND(opt.estimatedCostMinVND)} – {formatVND(opt.estimatedCostMaxVND)}
-                                  </span>
+                                {/* Cost Range + Separate Cabinet Cost */}
+                                <div className="text-[11px] bg-white rounded-lg border border-stone-200/80 px-2.5 py-1.5 space-y-0.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-stone-500">Dự toán sơ bộ:</span>
+                                    <span className="font-bold text-stone-900">
+                                      {formatVND(opt.estimatedCostMinVND)} – {formatVND(opt.estimatedCostMaxVND)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-2 text-[10px] text-stone-500">
+                                    <span>Tủ đóng: {opt.cabinetAreaM2}m²/T ({opt.cabinetCostVND > 0 ? formatVND(opt.cabinetCostVND) : '0 đ'})</span>
+                                    <span>Vùng mở: {opt.openZoneAreaM2}m²/T</span>
+                                  </div>
                                 </div>
 
                                 {/* Plain-Vietnamese Wedge Explainability (P1.3) */}

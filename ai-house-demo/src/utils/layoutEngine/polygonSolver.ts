@@ -324,19 +324,30 @@ export interface AcuteLightwellZone {
   angleDeg: number;
 }
 
-export type IrregularWedgeRole = 'cabinet' | 'storage' | 'planter' | 'hidden';
+export type IrregularWedgeRole = 'cabinet' | 'storage' | 'planter' | 'open-balcony' | 'wet-kitchen' | 'hidden';
+
+export interface CabinetCapPolicy {
+  maxCabinetM2?: number; // default 2.5 m²/floor
+  maxCabinetPct?: number; // default 5% of floor area
+  maxCabinetDepthM?: number; // default 0.6 m
+  preferOpenSideWedges?: boolean; // true for daylight/economical Pareto profiles
+  noSideCabinets?: boolean; // true for economical/minimal-millwork profile
+}
 
 export interface SmartWedgeZone {
   id: string;
   kind: 'rear-utility' | 'side-cabinet-left' | 'side-cabinet-right';
-  role: 'cabinet' | 'storage' | 'planter';
+  role: 'cabinet' | 'storage' | 'planter' | 'open-balcony' | 'wet-kitchen';
+  isOpenZone: boolean; // true for open-balcony / planter (NOT enclosed turnkey m²!)
   labelFloor1: string;
+  labelFloor2?: string;
   labelUpper: string;
   polygon: Point2D[]; // EXACT clipped polygon strictly inside shellPolygon & landPolygon
   cx: number;
   cz: number;
   width: number;
   depth: number;
+  maxDepthM: number; // ergonomic depth perpendicular to room wall (<= 0.6m for cabinets!)
   linearLengthM: number; // usable cabinet/wall run in linear meters for transparent millwork pricing
   areaM2: number; // EXACT shoelace area of `polygon`
 }
@@ -350,6 +361,10 @@ export interface IrregularShellPlan {
   acuteLightwell?: AcuteLightwellZone;
   smartWedges: SmartWedgeZone[]; // active (non-hidden) clipped wedges
   hiddenWedgeIds?: string[]; // user-deleted wedges (can be restored)
+  cabinetTotalAreaM2: number; // total active built-in cabinet area on this floor
+  cabinetCapM2: number; // min(2.5m², 5% floorArea)
+  cabinetExceedsCap: boolean;
+  openZoneAreaM2: number; // acute lightwell + open-balcony + planter area (NOT enclosed turnkey m²)
 }
 
 /**
@@ -557,7 +572,8 @@ export function buildIrregularShellPlan(
   landPoly: Point2D[],
   desiredFrontSetback: number,
   coreBounds?: { minX: number; maxX: number; minZ: number; maxZ: number },
-  wedgeOverrides?: Record<string, IrregularWedgeRole>
+  wedgeOverrides?: Record<string, IrregularWedgeRole>,
+  policy?: CabinetCapPolicy
 ): IrregularShellPlan | null {
   if (!landPoly || landPoly.length < 3) return null;
   const landAreaM2 = r2(shoelaceArea(landPoly));
@@ -577,34 +593,63 @@ export function buildIrregularShellPlan(
   const acuteLightwell = detectAcuteCornerLightwell(shellPolygon);
   const rawShellArea = shoelaceArea(shellPolygon);
   const shellAreaM2 = r2(Math.min(landAreaM2, Math.max(12, rawShellArea - (acuteLightwell?.areaM2 || 0))));
-  // Exact utilization percentage computed directly from shellAreaM2 / landAreaM2 (single source of truth!)
   const utilizationPct = Math.min(96, Math.round((shellAreaM2 / landAreaM2) * 1000) / 10);
+
+  const coreAreaM2 = coreBounds
+    ? r2((coreBounds.maxX - coreBounds.minX) * (coreBounds.maxZ - coreBounds.minZ))
+    : shellAreaM2;
+  const maxCabM2Cfg = policy?.maxCabinetM2 ?? 2.5;
+  const maxCabPctCfg = policy?.maxCabinetPct ?? 5;
+  const maxCabDepthM = Math.min(0.6, Math.max(0.4, policy?.maxCabinetDepthM ?? 0.6));
+  const cabinetCapM2 = r2(Math.min(maxCabM2Cfg, (coreAreaM2 * maxCabPctCfg) / 100));
 
   const smartWedges: SmartWedgeZone[] = [];
   const hiddenWedgeIds: string[] = [];
+  let usedCabinetAreaM2 = 0;
 
   const roleLabels = (
-    role: 'cabinet' | 'storage' | 'planter',
+    role: SmartWedgeZone['role'],
     isRear: boolean
-  ): { f1: string; upper: string } => {
+  ): { f1: string; f2: string; upper: string } => {
+    if (role === 'open-balcony') {
+      return {
+        f1: 'Sân cây & Tiểu cảnh mở',
+        f2: 'Ban công thoáng góc vát',
+        upper: 'Sân phơi & Ban công góc vát',
+      };
+    }
     if (role === 'planter') {
-      return { f1: 'Bồn cây & Tiểu cảnh vát', upper: 'Bồn hoa / Ban công vát' };
+      return {
+        f1: 'Bồn cây & Tiểu cảnh vát',
+        f2: 'Bồn hoa / Logia xanh',
+        upper: 'Bồn hoa & Sân phơi vát',
+      };
+    }
+    if (role === 'wet-kitchen') {
+      return {
+        f1: 'Bếp ướt & Khu giặt góc vát',
+        f2: 'Phòng giặt / Logia kỹ thuật',
+        upper: 'Sân phơi & Giặt góc vát',
+      };
     }
     if (role === 'storage') {
       return isRear
-        ? { f1: 'Kho & Bếp ướt góc vát', upper: 'Phòng kho / Thay đồ vát' }
-        : { f1: 'Kho vát âm tường', upper: 'Kho vát / Tủ đồ' };
+        ? { f1: 'Kho & Bếp ướt có cửa', f2: 'Phòng thay đồ / Kho nhỏ', upper: 'Phòng kho / Sân phơi' }
+        : { f1: 'Kho nhỏ có cửa', f2: 'Kho nhỏ / Tủ đồ', upper: 'Kho nhỏ' };
     }
-    return isRear
-      ? { f1: 'Bếp ướt & Tủ kho góc vát', upper: 'Phòng thay đồ / Bàn học vát' }
-      : { f1: 'Tủ âm tường vát', upper: 'Tủ quần áo âm tường vát' };
+    return {
+      f1: 'Tủ nông áp tường',
+      f2: 'Tủ áo nông áp tường',
+      upper: 'Tủ đồ nông áp tường',
+    };
   };
 
   const pushClippedWedge = (
     id: string,
     kind: SmartWedgeZone['kind'],
-    defaultRole: 'cabinet' | 'storage' | 'planter',
-    rawPoly: Point2D[]
+    defaultRole: SmartWedgeZone['role'],
+    rawPoly: Point2D[],
+    enforcedDepthM?: number
   ) => {
     if (rawPoly.length < 3) return;
     const insetPoly = insetPolygonInward(rawPoly, 0.1);
@@ -618,35 +663,46 @@ export function buildIrregularShellPlan(
       hiddenWedgeIds.push(id);
       return;
     }
-    const role: 'cabinet' | 'storage' | 'planter' = override || defaultRole;
+    const role: SmartWedgeZone['role'] = override || defaultRole;
+    const isOpenZone = role === 'open-balcony' || role === 'planter';
     const xs = poly.map((p) => p.x);
     const zs = poly.map((p) => p.z);
     const w = r2(Math.max(...xs) - Math.min(...xs));
     const d = r2(Math.max(...zs) - Math.min(...zs));
     const c = polygonCentroid(poly);
     const labels = roleLabels(role, kind === 'rear-utility');
-    // Usable linear run where cabinet depth is ergonomic (~0.6m deep), capped realistically per floor
+    const maxDepthM = r2(enforcedDepthM ?? (kind === 'rear-utility' ? d : w));
     const rawSpan = kind === 'rear-utility' ? w : d;
-    const linearLengthM = r2(Math.min(rawSpan, Math.max(1.2, area / 0.95), 4.5));
+    const linearLengthM =
+      role === 'cabinet'
+        ? r2(Math.min(rawSpan, Math.max(0.8, area / Math.max(0.45, maxDepthM)), 4.2))
+        : r2(Math.min(rawSpan, 4.5));
+
+    if (role === 'cabinet') {
+      usedCabinetAreaM2 = r2(usedCabinetAreaM2 + area);
+    }
 
     smartWedges.push({
       id,
       kind,
       role,
+      isOpenZone,
       labelFloor1: labels.f1,
+      labelFloor2: labels.f2,
       labelUpper: labels.upper,
       polygon: poly,
       cx: c.x,
       cz: c.z,
       width: w,
       depth: d,
+      maxDepthM,
       linearLengthM,
       areaM2: area,
     });
   };
 
   if (coreBounds) {
-    // 1. Rear slanted utility wedge: shellPolygon clipped to z <= coreBounds.minZ - 0.08, minus acuteLightwell triangle!
+    // 1. Rear slanted utility wedge: high-value Wet Kitchen / Laundry / Storage with door access (excluding acute open apex!)
     const rearDepth = coreBounds.minZ - polyMinZ;
     if (rearDepth >= 0.7) {
       let rearPoly = clipPolygonByHalfPlane(shellPolygon, (p) => coreBounds.minZ - 0.08 - p.z);
@@ -654,31 +710,92 @@ export function buildIrregularShellPlan(
         const p1 = acuteLightwell.vertices[1];
         const p2 = acuteLightwell.vertices[2];
         const apex = acuteLightwell.apex;
-        // Half-plane of line (p1 -> p2) keeping the side OPPOSITE to apex
         const nx = -(p2.z - p1.z);
         const nz = p2.x - p1.x;
         const apexSign = (apex.x - p1.x) * nx + (apex.z - p1.z) * nz;
         const keepSign = apexSign >= 0 ? -1 : 1;
         rearPoly = clipPolygonByHalfPlane(rearPoly, (p) => keepSign * ((p.x - p1.x) * nx + (p.z - p1.z) * nz));
       }
-      pushClippedWedge('wedge-rear-utility', 'rear-utility', 'storage', rearPoly);
+      pushClippedWedge('wedge-rear-utility', 'rear-utility', 'wet-kitchen', rearPoly);
     }
 
-    // 2. Left slanted widening pocket -> TRUE clipped polygon strictly inside shellPolygon & left of coreBounds.minX
-    let leftPoly = clipPolygonByHalfPlane(shellPolygon, (p) => coreBounds.minX - 0.06 - p.x);
-    leftPoly = clipPolygonByHalfPlane(leftPoly, (p) => p.z - (coreBounds.minZ + 0.1));
-    leftPoly = clipPolygonByHalfPlane(leftPoly, (p) => coreBounds.maxZ - 0.1 - p.z);
-    // Cap depth to ergonomic 1.25m from core wall so it behaves like a real built-in slanted cabinet/closet
-    leftPoly = clipPolygonByHalfPlane(leftPoly, (p) => p.x - (coreBounds.minX - 1.35));
-    pushClippedWedge('wedge-cab-left', 'side-cabinet-left', 'cabinet', leftPoly);
+    // 2. Side wedges: VALUE-BASED assignment with STRICT Cabinet Cap (<= 0.6m deep, <= min(2.5m², 5% floor))!
+    // NEVER turn a wide 4-6m² slanted pocket into a giant closet!
+    const handleSideWedge = (side: 'left' | 'right') => {
+      const id = side === 'left' ? 'wedge-cab-left' : 'wedge-cab-right';
+      const kind = side === 'left' ? 'side-cabinet-left' : 'side-cabinet-right';
+      let fullSidePoly =
+        side === 'left'
+          ? clipPolygonByHalfPlane(shellPolygon, (p) => coreBounds.minX - 0.06 - p.x)
+          : clipPolygonByHalfPlane(shellPolygon, (p) => p.x - (coreBounds.maxX + 0.06));
+      fullSidePoly = clipPolygonByHalfPlane(fullSidePoly, (p) => p.z - (coreBounds.minZ + 0.1));
+      fullSidePoly = clipPolygonByHalfPlane(fullSidePoly, (p) => coreBounds.maxZ - 0.1 - p.z);
+      if (fullSidePoly.length < 3) return;
 
-    // 3. Right slanted widening pocket -> TRUE clipped polygon strictly inside shellPolygon & right of coreBounds.maxX
-    let rightPoly = clipPolygonByHalfPlane(shellPolygon, (p) => p.x - (coreBounds.maxX + 0.06));
-    rightPoly = clipPolygonByHalfPlane(rightPoly, (p) => p.z - (coreBounds.minZ + 0.1));
-    rightPoly = clipPolygonByHalfPlane(rightPoly, (p) => coreBounds.maxZ - 0.1 - p.z);
-    rightPoly = clipPolygonByHalfPlane(rightPoly, (p) => coreBounds.maxX + 1.35 - p.x);
-    pushClippedWedge('wedge-cab-right', 'side-cabinet-right', 'cabinet', rightPoly);
+      const fullArea = r2(shoelaceArea(fullSidePoly));
+      if (fullArea < 0.45) return;
+      const xs = fullSidePoly.map((p) => p.x);
+      const maxWidth = r2(Math.max(...xs) - Math.min(...xs));
+      const userOverride = wedgeOverrides?.[id];
+
+      // If user explicitly chose a non-cabinet role OR policy prefers open side zones OR wide pocket (> 0.95m wide):
+      // assign as Open Side Garden (T1) / Open Balcony (T2) / Drying Logia (T3) — high value, 0 wasted millwork cost!
+      const shouldBeOpen =
+        userOverride === 'open-balcony' ||
+        userOverride === 'planter' ||
+        policy?.preferOpenSideWedges ||
+        policy?.noSideCabinets ||
+        (!userOverride && maxWidth >= 0.95 && fullArea >= 2.0);
+
+      if (shouldBeOpen) {
+        pushClippedWedge(id, kind, policy?.noSideCabinets ? 'planter' : 'open-balcony', fullSidePoly);
+        return;
+      }
+
+      if (userOverride === 'storage' || userOverride === 'wet-kitchen') {
+        pushClippedWedge(id, kind, userOverride, fullSidePoly);
+        return;
+      }
+
+      // Shallow wall-hugged cabinet strip: strictly <= maxCabDepthM (0.6m) AND <= remaining cabinet budget!
+      const remainingCabBudget = r2(Math.max(0, cabinetCapM2 - usedCabinetAreaM2));
+      if (remainingCabBudget < 0.55) {
+        // Cabinet cap reached! Convert remaining side pocket to open planter/balcony instead of over-building closets
+        pushClippedWedge(id, kind, 'open-balcony', fullSidePoly);
+        return;
+      }
+
+      let cabPoly =
+        side === 'left'
+          ? clipPolygonByHalfPlane(fullSidePoly, (p) => p.x - (coreBounds.minX - 0.06 - maxCabDepthM))
+          : clipPolygonByHalfPlane(fullSidePoly, (p) => coreBounds.maxX + 0.06 + maxCabDepthM - p.x);
+
+      // Trim Z-length if needed so cabinet area strictly respects remainingCabBudget (<= min(2.5m², 5% floor))
+      const cabAreaRaw = shoelaceArea(cabPoly);
+      if (cabAreaRaw > remainingCabBudget && cabPoly.length >= 3) {
+        const zs = cabPoly.map((p) => p.z);
+        const zMin = Math.min(...zs);
+        const zMax = Math.max(...zs);
+        const keepRatio = Math.max(0.25, (remainingCabBudget / cabAreaRaw) * 0.94);
+        const keepLen = (zMax - zMin) * keepRatio;
+        const zMid = (zMin + zMax) / 2;
+        cabPoly = clipPolygonByHalfPlane(cabPoly, (p) => p.z - (zMid - keepLen / 2));
+        cabPoly = clipPolygonByHalfPlane(cabPoly, (p) => zMid + keepLen / 2 - p.z);
+      }
+      pushClippedWedge(id, kind, 'cabinet', cabPoly, maxCabDepthM);
+    };
+
+    handleSideWedge('left');
+    handleSideWedge('right');
   }
+
+  const cabinetTotalAreaM2 = r2(
+    smartWedges.filter((w) => w.role === 'cabinet').reduce((s, w) => s + w.areaM2, 0)
+  );
+  const openZoneAreaM2 = r2(
+    (acuteLightwell?.areaM2 || 0) +
+      smartWedges.filter((w) => w.isOpenZone).reduce((s, w) => s + w.areaM2, 0)
+  );
 
   return {
     shellPolygon,
@@ -689,5 +806,9 @@ export function buildIrregularShellPlan(
     acuteLightwell,
     smartWedges,
     hiddenWedgeIds,
+    cabinetTotalAreaM2,
+    cabinetCapM2,
+    cabinetExceedsCap: cabinetTotalAreaM2 > cabinetCapM2 + 0.1,
+    openZoneAreaM2,
   };
 }

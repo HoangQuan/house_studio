@@ -2692,33 +2692,51 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 wShape.closePath();
 
                 const isPlanter = w.role === 'planter';
+                const isOpenBalcony = w.role === 'open-balcony';
                 const isRear = w.kind === 'rear-utility';
-                const extrudeH = isPlanter
+                const extrudeH = isOpenBalcony
+                  ? 0.08
+                  : isPlanter
                   ? 0.45
-                  : isRear
+                  : isRear || w.role === 'wet-kitchen'
                   ? 0.88
                   : Math.min(wallDisplayH - 0.18, 2.2);
-                const mat = isPlanter
+                const mat = isOpenBalcony
+                  ? new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.78 })
+                  : isPlanter
                   ? planterBoxMat
-                  : w.role === 'storage'
+                  : w.role === 'storage' || w.role === 'wet-kitchen'
                   ? storageWedgeMat
                   : builtInCabMat;
 
-                // Main slanted polygon carcass
+                // Main slanted polygon carcass (or open terrace anti-slip slab)
                 const wGeo = new THREE.ExtrudeGeometry(wShape, { depth: extrudeH, bevelEnabled: false });
                 wGeo.rotateX(-Math.PI / 2);
                 const wMesh = new THREE.Mesh(wGeo, mat);
                 wMesh.position.y = yBase + 0.12;
-                wMesh.castShadow = true;
+                wMesh.castShadow = !isOpenBalcony;
                 wMesh.receiveShadow = true;
                 houseGroup.add(wMesh);
 
-                // Top cap / countertop & plinth trim so the cabinet reads unmistakably in 3D cutaway & inside!
-                const topGeo = new THREE.ExtrudeGeometry(wShape, { depth: 0.05, bevelEnabled: false });
-                topGeo.rotateX(-Math.PI / 2);
-                const topMesh = new THREE.Mesh(topGeo, isPlanter ? planterSoilMat : cabTrimMat);
-                topMesh.position.y = yBase + 0.12 + extrudeH;
-                houseGroup.add(topMesh);
+                if (isOpenBalcony) {
+                  // Open balcony / side garden / drying logia: safety railing + greenery (T1) or drying bar (T3+)!
+                  if (f === 0) {
+                    const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 1), planterLeafMat);
+                    foliage.position.set(w.cx, yBase + 0.55, w.cz);
+                    foliage.castShadow = true;
+                    houseGroup.add(foliage);
+                  } else {
+                    const railMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.65, roughness: 0.3 });
+                    addBox(houseGroup, Math.max(0.4, w.width * 0.75), 0.05, 0.05, w.cx, yBase + 1.05, w.cz, railMat);
+                  }
+                } else {
+                  // Top cap / countertop & plinth trim so the cabinet reads unmistakably in 3D cutaway & inside!
+                  const topGeo = new THREE.ExtrudeGeometry(wShape, { depth: 0.05, bevelEnabled: false });
+                  topGeo.rotateX(-Math.PI / 2);
+                  const topMesh = new THREE.Mesh(topGeo, isPlanter ? planterSoilMat : cabTrimMat);
+                  topMesh.position.y = yBase + 0.12 + extrudeH;
+                  houseGroup.add(topMesh);
+                }
 
                 if (isPlanter) {
                   const plantCount = Math.max(2, Math.min(4, Math.round(w.linearLengthM / 1.1)));
@@ -2731,7 +2749,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     foliage.castShadow = true;
                     houseGroup.add(foliage);
                   }
-                } else {
+                } else if (!isOpenBalcony) {
                   // Recessed cabinet doors & vertical metallic handles facing inward toward room/corridor
                   const doorCount = Math.max(2, Math.min(7, Math.round(w.linearLengthM / 0.65)));
                   const doorH = Math.max(0.5, extrudeH - 0.18);
@@ -5815,11 +5833,22 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             // Helper for movable & removable furniture groups
             const hiddenSet = new Set(interiorCfg.hiddenObjects || []);
             const offsets = interiorCfg.objectOffsets || {};
-            const makeDraggableGroup = (key: InteriorObjectType, baseX: number, baseZ: number, baseRotY = 0) => {
+            const makeDraggableGroup = (
+              key: InteriorObjectType,
+              baseX: number,
+              baseZ: number,
+              baseRotY = 0,
+              padX = 0.45,
+              padZ = 0.45
+            ) => {
               const g = new THREE.Group();
               const off = offsets[key] || { dx: 0, dz: 0, rotY: 0 };
-              const gx = baseX + off.dx;
-              const gz = baseZ + off.dz;
+              const minGX = room.cx - Math.max(0.1, rw / 2 - padX);
+              const maxGX = room.cx + Math.max(0.1, rw / 2 - padX);
+              const minGZ = room.cz - Math.max(0.1, rd / 2 - padZ);
+              const maxGZ = room.cz + Math.max(0.1, rd / 2 - padZ);
+              const gx = Math.max(minGX, Math.min(maxGX, baseX + off.dx));
+              const gz = Math.max(minGZ, Math.min(maxGZ, baseZ + off.dz));
               g.position.set(gx, yBase, gz);
               g.rotation.y = baseRotY + (off.rotY || 0);
               g.userData.draggableKey = key;
@@ -6119,9 +6148,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   roughness: 0.65,
                   metalness: 0.05,
                 });
-                const dtZ = room.cz + rd * 0.2;
-                const dtX = room.cx - rw * 0.05;
-                const diningGroup = makeDraggableGroup('dining', dtX, dtZ);
+                const isSix = diningStyle === 'rect-6';
+                const dtW = isSix ? Math.min(1.75, rw * 0.56) : Math.min(1.28, rw * 0.44);
+                const dtD = Math.min(0.82, Math.max(0.58, rd * 0.28));
+                // Keep dining table + pulled-out chairs strictly inside kitchen/dining room bounds (never outside doorway!)
+                const chairClearZ = dtD / 2 + 0.48;
+                const chairClearX = dtW / 2 + 0.28;
+                const dtZ = room.cz + Math.min(rd * 0.16, Math.max(0, rd / 2 - chairClearZ));
+                const dtX = room.cx - Math.min(rw * 0.05, Math.max(0, rw / 2 - chairClearX));
+                const diningGroup = makeDraggableGroup('dining', dtX, dtZ, 0, chairClearX, chairClearZ);
 
                 const addDiningChair = (cx: number, cz: number, faceRotY: number) => {
                   const chGroup = new THREE.Group();
@@ -6160,9 +6195,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     addDiningChair(Math.cos(ang) * (rad + 0.28), Math.sin(ang) * (rad + 0.28), -ang - Math.PI / 2);
                   });
                 } else {
-                  const isSix = diningStyle === 'rect-6';
-                  const dtW = isSix ? Math.min(1.85, rw * 0.62) : Math.min(1.35, rw * 0.45);
-                  const dtD = Math.min(0.86, rd * 0.34);
                   addRoundedBox(diningGroup, dtW, 0.06, dtD, 0, 0.78, 0, diningMat, 0.022, 3, 'dining');
                   [-dtW * 0.4, dtW * 0.4].forEach((lx) => {
                     [-dtD * 0.35, dtD * 0.35].forEach((lz) => {

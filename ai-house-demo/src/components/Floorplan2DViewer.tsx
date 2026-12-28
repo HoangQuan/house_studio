@@ -296,6 +296,31 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
               message: `Tầng ${activeFloorNum}: Khối "${w.labelFloor1}" đang vượt ranh giới đất đa giác`,
             });
           }
+          if (w.role === 'cabinet' && w.maxDepthM > 0.65) {
+            issues.push({
+              severity: 'warn',
+              message: `Tầng ${activeFloorNum}: Tủ "${w.labelFloor1}" sâu ${w.maxDepthM}m (> 0,6m chuẩn tủ nông — nên chuyển thành kho có cửa hoặc vùng mở)`,
+            });
+          }
+        }
+        if (activeIrregularShell.cabinetExceedsCap) {
+          issues.push({
+            severity: 'warn',
+            message: `Tầng ${activeFloorNum}: Tổng tủ âm (${activeIrregularShell.cabinetTotalAreaM2}m²) vượt trần cho phép (${activeIrregularShell.cabinetCapM2}m² = min(2,5m², 5% sàn)) — nên đổi bớt sang Ban công / Sân cây`,
+          });
+        }
+        if (irregularMetrics) {
+          if (irregularMetrics.deadAreaPct > 10) {
+            issues.push({
+              severity: 'error',
+              message: `Diện tích chết ${irregularMetrics.deadAreaPct}% (${irregularMetrics.deadAreaM2}/${irregularMetrics.buildableAreaM2}m²) vượt ngưỡng 10% — chưa đạt chuẩn tối ưu`,
+            });
+          } else if (irregularMetrics.deadAreaPct > 5) {
+            issues.push({
+              severity: 'warn',
+              message: `Diện tích chết ${irregularMetrics.deadAreaPct}% (${irregularMetrics.deadAreaM2}m²) vượt mức lý tưởng 5%`,
+            });
+          }
         }
       }
       const audit = getFloorSpaceAudit(floorLayout, activeIrregularShell);
@@ -875,9 +900,11 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 <>
                   {(
                     [
-                      ['cabinet', 'Tủ âm vát'],
-                      ['storage', 'Kho vát'],
+                      ['open-balcony', 'Ban công / Sân mở'],
                       ['planter', 'Bồn cây / Tiểu cảnh'],
+                      ['wet-kitchen', 'Bếp ướt / Giặt'],
+                      ['storage', 'Kho nhỏ có cửa'],
+                      ['cabinet', 'Tủ nông áp tường'],
                     ] as const
                   ).map(([r, lbl]) => (
                     <button
@@ -1028,21 +1055,26 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                       )}
                       {/* TRUE Clipped Smart Interior Utility & Built-in Slanted Cabinet Wedges (Clickable & 0.00m protrusion!) */}
                       {shell.smartWedges.map((w) => {
-                        const isCab = w.kind !== 'rear-utility';
-                        const isPlanter = w.role === 'planter';
+                        const isCab = w.role === 'cabinet';
+                        const isOpen = w.isOpenZone;
                         const isSel = selectedWedgeId === w.id;
-                        const lbl = isFl1 ? w.labelFloor1 : w.labelUpper;
-                        const shortTitle = isPlanter
-                          ? '🌿 Bồn cây vát'
-                          : w.role === 'storage'
-                          ? isCab
-                            ? '📦 Kho vát'
-                            : isFl1
-                            ? '🧺 Khu phụ / Kho vát'
-                            : '👔 Thay đồ / Kho vát'
-                          : isCab
-                          ? '🗄️ Tủ âm vát'
-                          : '🗄️ Bếp ướt / Tủ vát';
+                        const lbl = isFl1 ? w.labelFloor1 : activeFloorNum === 2 && w.labelFloor2 ? w.labelFloor2 : w.labelUpper;
+                        const shortTitle =
+                          w.role === 'open-balcony'
+                            ? isFl1
+                              ? '🌿 Sân cây mở'
+                              : activeFloorNum === 2
+                              ? '🌤️ Ban công mở'
+                              : '👕 Sân phơi mở'
+                            : w.role === 'planter'
+                            ? '🌿 Bồn cây vát'
+                            : w.role === 'wet-kitchen'
+                            ? isFl1
+                              ? '🧺 Bếp ướt / Giặt'
+                              : '👕 Giặt / Phơi'
+                            : w.role === 'storage'
+                            ? '📦 Kho có cửa'
+                            : '🗄️ Tủ nông ≤0.6m';
                         return (
                           <g
                             key={w.id}
@@ -1057,14 +1089,15 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                               fill={
                                 isSel
                                   ? 'rgba(245, 158, 11, 0.34)'
-                                  : isPlanter
-                                  ? 'rgba(34, 197, 94, 0.22)'
+                                  : isOpen
+                                  ? 'rgba(34, 197, 94, 0.18)'
                                   : isCab
                                   ? 'rgba(217, 119, 6, 0.18)'
-                                  : 'rgba(16, 185, 129, 0.16)'
+                                  : 'rgba(14, 165, 233, 0.15)'
                               }
-                              stroke={isSel ? '#B45309' : isPlanter ? '#16A34A' : isCab ? '#D97706' : '#059669'}
+                              stroke={isSel ? '#B45309' : isOpen ? '#16A34A' : isCab ? '#D97706' : '#0284C7'}
                               strokeWidth={isSel ? 2.4 : 1.4}
+                              strokeDasharray={isOpen ? '5 3' : undefined}
                               strokeLinejoin="round"
                             />
                             <text
@@ -1073,7 +1106,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                               textAnchor="middle"
                               fontSize="7.5"
                               fontWeight="800"
-                              fill={isPlanter ? '#166534' : isCab ? '#92400E' : '#065F46'}
+                              fill={isOpen ? '#166534' : isCab ? '#92400E' : '#075985'}
                               pointerEvents="none"
                             >
                               {shortTitle}
@@ -1084,7 +1117,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                               textAnchor="middle"
                               fontSize="7"
                               fontWeight="700"
-                              fill={isPlanter ? '#15803D' : isCab ? '#B45309' : '#047857'}
+                              fill={isOpen ? '#15803D' : isCab ? '#B45309' : '#0369A1'}
                               pointerEvents="none"
                             >
                               {w.areaM2} m² (bấm sửa)

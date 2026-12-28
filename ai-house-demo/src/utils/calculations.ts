@@ -19,7 +19,7 @@ export function getUnifiedFloorAreaM2(
     return Math.round(fl.totalAreaM2 * 10) / 10;
   }
   const rearStructuralM2 = irregularShell.smartWedges
-    .filter((w) => w.kind === 'rear-utility' && w.role !== 'planter')
+    .filter((w) => w.kind === 'rear-utility' && !w.isOpenZone)
     .reduce((sum, w) => sum + w.areaM2, 0);
   return Math.round((fl.totalAreaM2 + rearStructuralM2) * 10) / 10;
 }
@@ -53,7 +53,7 @@ export function getFloorSpaceAudit(
   const rearWedgeAreaM2 = irregularShell
     ? r1(
         irregularShell.smartWedges
-          .filter((w) => w.kind === 'rear-utility' && w.role !== 'planter')
+          .filter((w) => w.kind === 'rear-utility' && !w.isOpenZone)
           .reduce((s, w) => s + w.areaM2, 0)
       )
     : 0;
@@ -681,10 +681,12 @@ export function calculatePaintEstimate(
     }
   }
 
-  // Separate transparent millwork pricing for irregular side slanted cabinets/storage (NEVER charged as turnkey construction m²!)
+  // Separate transparent pricing for irregular wedges:
+  // 1. Shallow wall cabinets / side storage -> priced ONLY by linear meter (NEVER turnkey m²!)
+  // 2. Open balconies / side gardens / planters -> priced ONLY by waterproofing + railing + drainage m² (NEVER enclosed turnkey m²!)
   if (irregularShell) {
     const activeSideMillwork = irregularShell.smartWedges.filter(
-      (w) => w.kind !== 'rear-utility' && w.role !== 'planter'
+      (w) => w.kind !== 'rear-utility' && (w.role === 'cabinet' || w.role === 'storage')
     );
     if (activeSideMillwork.length > 0) {
       const perFloorLinearM = activeSideMillwork.reduce((s, w) => s + w.linearLengthM, 0);
@@ -700,7 +702,7 @@ export function calculatePaintEstimate(
         id: 'irregular-side-cabinets',
         label:
           cabUnitRes.entry?.name ||
-          `Hệ tủ âm / kho vát góc méo (${activeSideMillwork.length} bên × ${config.floors} tầng)`,
+          `Hệ tủ nông / kho nhỏ áp tường (${activeSideMillwork.length} vị trí × ${config.floors} tầng)`,
         category: 'finishing',
         pricingMaterialId: cabUnitRes.entry?.id,
         pricingCode: cabUnitRes.entry?.code || 'interior_slanted_cabinet_md',
@@ -711,27 +713,29 @@ export function calculatePaintEstimate(
         isCompanyCustom: Boolean(cabUnitRes.entry?.owner_company_id),
       });
     }
-    const activePlanters = irregularShell.smartWedges.filter((w) => w.role === 'planter');
-    if (activePlanters.length > 0) {
-      const totalPlanterM2 = Math.round(activePlanters.reduce((s, w) => s + w.areaM2, 0) * config.floors * 10) / 10;
-      const planterUnitRes = getResolvedPrice(
+    const activeOpenZones = irregularShell.smartWedges.filter((w) => w.isOpenZone);
+    if (activeOpenZones.length > 0) {
+      const totalOpenM2 = Math.round(activeOpenZones.reduce((s, w) => s + w.areaM2, 0) * config.floors * 10) / 10;
+      const openUnitRes = getResolvedPrice(
         pricingList,
         { code: 'irregular_planter_m2', companyId },
         1_500_000
       );
-      const planterSubtotal = Math.round(totalPlanterM2 * planterUnitRes.value);
-      addonsVND += planterSubtotal;
+      const openSubtotal = Math.round(totalOpenM2 * openUnitRes.value);
+      addonsVND += openSubtotal;
       costBreakdown.push({
         id: 'irregular-planters',
-        label: planterUnitRes.entry?.name || `Bồn cây & Tiểu cảnh góc vát (${activePlanters.length} khu × ${config.floors} tầng)`,
+        label:
+          openUnitRes.entry?.name ||
+          `Vùng mở góc vát: sân cây / ban công / sân phơi — lan can, chống thấm, thoát nước (${activeOpenZones.length} khu × ${config.floors} tầng)`,
         category: 'finishing',
-        pricingMaterialId: planterUnitRes.entry?.id,
-        pricingCode: planterUnitRes.entry?.code || 'irregular_planter_m2',
-        quantity: totalPlanterM2,
+        pricingMaterialId: openUnitRes.entry?.id,
+        pricingCode: openUnitRes.entry?.code || 'irregular_planter_m2',
+        quantity: totalOpenM2,
         unit: 'm²',
-        unitPriceVND: planterUnitRes.value,
-        subtotalVND: planterSubtotal,
-        isCompanyCustom: Boolean(planterUnitRes.entry?.owner_company_id),
+        unitPriceVND: openUnitRes.value,
+        subtotalVND: openSubtotal,
+        isCompanyCustom: Boolean(openUnitRes.entry?.owner_company_id),
       });
     }
   }

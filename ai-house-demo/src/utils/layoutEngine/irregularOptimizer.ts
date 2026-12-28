@@ -5,6 +5,7 @@ import { computeBuildingLayout } from '../roomLayout';
 import { calculatePaintEstimate, getUnifiedFloorAreaM2 } from '../calculations';
 import {
   buildIrregularShellPlan,
+  CabinetCapPolicy,
   IrregularShellPlan,
   isPolygonInsidePolygon,
   isRectInsidePolygon,
@@ -71,6 +72,9 @@ export interface IrregularDesignOption {
   configPatch: Partial<HouseConfig>;
   shellPlan: IrregularShellPlan;
   unifiedFloorAreaM2: number; // SINGLE SOURCE OF TRUTH matching 2D, 3D, Share & Cost!
+  cabinetAreaM2: number; // active built-in cabinet area per floor (strictly capped <= min(2.5m², 5%))
+  cabinetCostVND: number; // separate transparent cabinet millwork cost across all floors
+  openZoneAreaM2: number; // open garden/balcony/drying/skylight area per floor
   metrics: IrregularPlotMetrics;
   score: ScoreBreakdown;
   estimatedCostMinVND: number;
@@ -437,16 +441,33 @@ export function generateIrregularParetoOptions(
     const hasHardErr = layouts.some((fl) => fl.graphValidation && !fl.graphValidation.valid);
     if (!insideOk || hasHardErr) continue;
 
-    const shellPlan = buildIrregularShellPlan(poly, candCfg.frontSetback, f1.bounds, candCfg.irregularWedgeOverrides);
+    const policy: CabinetCapPolicy =
+      bp.id === 'daylight'
+        ? { preferOpenSideWedges: true, maxCabinetM2: 2.5, maxCabinetPct: 5 }
+        : bp.id === 'economical'
+        ? { noSideCabinets: true, maxCabinetM2: 2.5, maxCabinetPct: 5 }
+        : { maxCabinetM2: 2.5, maxCabinetPct: 5, maxCabinetDepthM: 0.6 };
+
+    const candOverrides =
+      bp.id === 'economical'
+        ? { ...(candCfg.irregularWedgeOverrides || {}), 'wedge-cab-left': 'planter' as const, 'wedge-cab-right': 'planter' as const }
+        : bp.id === 'daylight'
+        ? { ...(candCfg.irregularWedgeOverrides || {}), 'wedge-cab-left': 'open-balcony' as const, 'wedge-cab-right': 'open-balcony' as const }
+        : candCfg.irregularWedgeOverrides;
+    const candCfgWithWedges: HouseConfig = { ...candCfg, irregularWedgeOverrides: candOverrides };
+
+    const shellPlan = buildIrregularShellPlan(poly, candCfgWithWedges.frontSetback, f1.bounds, candOverrides, policy);
     if (!shellPlan) continue;
     // Hard Validator Gate (P0.4): EVERY active slanted wedge polygon must sit strictly inside landPolygon
     const wedgesInsideOk = shellPlan.smartWedges.every((w) => isPolygonInsidePolygon(w.polygon, poly, 0.05));
     if (!wedgesInsideOk) continue;
 
-    const metrics = computeIrregularPlotMetrics(poly, candCfg.frontSetback, f1.bounds, shellPlan);
-    const est = calculatePaintEstimate(candCfg, pricingList, { catalogAssets });
+    const metrics = computeIrregularPlotMetrics(poly, candCfgWithWedges.frontSetback, f1.bounds, shellPlan);
+    const est = calculatePaintEstimate(candCfgWithWedges, pricingList, { catalogAssets });
+    const cabRow = est.costBreakdown.find((r) => r.id === 'irregular-side-cabinets');
+    const cabinetCostVND = cabRow ? cabRow.subtotalVND : 0;
     const score = scoreCandidate(
-      candCfg,
+      candCfgWithWedges,
       metrics,
       shellPlan,
       bp.id,
@@ -455,8 +476,14 @@ export function generateIrregularParetoOptions(
       weights,
       true
     );
+    // Heavy penalty if cabinet exceeds cap or dead area > 10% (Section 9)
+    if (shellPlan.cabinetExceedsCap) {
+      score.spaceUtilization = r1(Math.max(0, score.spaceUtilization - 5));
+      score.total = r1(Math.max(0, score.total - 5));
+      score.deductionReasons.push(`Tủ âm vượt trần (${shellPlan.cabinetTotalAreaM2}m² > ${shellPlan.cabinetCapM2}m²/tầng)`);
+    }
 
-    const sig = `${candCfg.frontSetback}-${candCfg.stairPosition}-${candCfg.roofType}-${shellPlan.shellAreaM2}`;
+    const sig = `${candCfgWithWedges.frontSetback}-${candCfgWithWedges.stairPosition}-${candCfgWithWedges.roofType}-${bp.id}-${shellPlan.cabinetTotalAreaM2}`;
     if (seenSignatures.has(sig)) continue;
     seenSignatures.add(sig);
 
@@ -468,12 +495,12 @@ export function generateIrregularParetoOptions(
     if (rightW) wedgeParts.push(`phải làm ${rightW.labelFloor1} (${rightW.areaM2}m²)`);
     if (rearW) wedgeParts.push(`sau làm ${rearW.labelFloor1} (${rearW.areaM2}m²)`);
     if (shellPlan.acuteLightwell) {
-      wedgeParts.push(`góc nhọn ${shellPlan.acuteLightwell.angleDeg}° làm giếng trời (${shellPlan.acuteLightwell.areaM2}m²)`);
+      wedgeParts.push(`góc nhọn ${shellPlan.acuteLightwell.angleDeg}° để mở (sân cây T1 / ban công T2 / sân phơi T3, ${shellPlan.acuteLightwell.areaM2}m²)`);
     }
     const wedgeSummary =
       wedgeParts.length > 0
-        ? `Xử lý góc méo: ${wedgeParts.join(', ')}; diện tích chết ${metrics.deadAreaPct}%.`
-        : `Diện tích chết ${metrics.deadAreaPct}%.`;
+        ? `Xử lý góc méo: ${wedgeParts.join(', ')}; tủ đóng ${shellPlan.cabinetTotalAreaM2}m²/T; diện tích chết ${metrics.deadAreaPct}%.`
+        : `Tủ đóng ${shellPlan.cabinetTotalAreaM2}m²/T; diện tích chết ${metrics.deadAreaPct}%.`;
 
     const unifiedFloorAreaM2 = getUnifiedFloorAreaM2(f1, shellPlan);
     validOptions.push({
@@ -481,9 +508,12 @@ export function generateIrregularParetoOptions(
       code: bp.code,
       title: bp.title,
       subtitle: bp.subtitle,
-      configPatch: bp.patch,
+      configPatch: { ...bp.patch, irregularWedgeOverrides: candOverrides },
       shellPlan,
       unifiedFloorAreaM2,
+      cabinetAreaM2: shellPlan.cabinetTotalAreaM2,
+      cabinetCostVND,
+      openZoneAreaM2: shellPlan.openZoneAreaM2,
       metrics,
       score,
       estimatedCostMinVND: est.estimatedBuildCostMinVND,
