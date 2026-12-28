@@ -343,6 +343,7 @@ export interface HouseConfig {
   houseShape?: HouseShape; // 'rectangle' (nhà ống / vuông) | 'l-shape' (nhà chữ L có sân góc)
   layoutPattern?: LayoutPattern; // 'mid-stair' (cầu thang giữa nhà) | 'rear-stair' (cầu thang cuối nhà, tầng 1 thông suốt) | 'side-villa' (biệt thự hành lang giữa)
   landPolygon?: Point2D[]; // optional custom irregular plot vertices in meters
+  irregularWedgeOverrides?: Record<string, 'cabinet' | 'storage' | 'planter' | 'hidden'>; // per-wedge user role or hide toggle
   floorOverrides?: Record<number, FloorWallOverride>; // per-floor cantilever / setback / wall shift (key: 1..5)
   customRoomsByFloor?: Record<number, ExplicitRoomSpec[]>; // production explicit room list per floor
   frontSetback: number;   // meters (sân trước, e.g. 3)

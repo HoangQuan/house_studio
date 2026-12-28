@@ -2462,7 +2462,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       const hasIrregularPlot = isIrregularLandPolygon(config.landPolygon);
       const irregularShell3D =
         hasIrregularPlot && config.landPolygon && buildingLayouts[0]
-          ? buildIrregularShellPlan(config.landPolygon, config.frontSetback, buildingLayouts[0].bounds)
+          ? buildIrregularShellPlan(
+              config.landPolygon,
+              config.frontSetback,
+              buildingLayouts[0].bounds,
+              config.irregularWedgeOverrides
+            )
           : null;
       const yardCenterZ = frontZ + setback / 2;
       if (!hasIrregularPlot && setback > 1.2) {
@@ -2666,21 +2671,52 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             houseGroup.add(wallMesh);
           }
 
-          // Smart interior wedges: built-in flush cabinetry & rear slanted utility furnishings (Cutaway/Inside)
+          // Smart interior wedges: TRUE clipped-polygon 3D extrusion matching 2D 1-to-1 (Cutaway/Inside)
           if (cameraViewMode !== 'exterior') {
             const builtInCabMat = new THREE.MeshStandardMaterial({ color: '#B58963', roughness: 0.65 });
-            const utilCounterMat = new THREE.MeshStandardMaterial({ color: '#E2DDD5', roughness: 0.45 });
+            const storageWedgeMat = new THREE.MeshStandardMaterial({ color: '#D6CFC7', roughness: 0.55 });
+            const planterBoxMat = new THREE.MeshStandardMaterial({ color: '#A8A29E', roughness: 0.8 });
+            const planterLeafMat = new THREE.MeshStandardMaterial({ color: '#3F7D3A', roughness: 0.85 });
             irregularShell3D.smartWedges.forEach((w) => {
-              if (w.kind === 'side-cabinet-left' || w.kind === 'side-cabinet-right') {
-                const cabH = Math.min(wallDisplayH - 0.25, 2.15);
-                addBox(houseGroup, Math.max(0.32, w.width * 0.85), cabH, Math.max(1.2, w.depth * 0.82), w.cx, yBase + 0.12 + cabH / 2, w.cz, builtInCabMat);
-              } else if (w.kind === 'rear-utility') {
-                addBox(houseGroup, Math.max(0.9, w.width * 0.72), 0.85, Math.max(0.55, Math.min(0.85, w.depth * 0.48)), w.cx, yBase + 0.54, w.cz, utilCounterMat);
+              if (w.polygon && w.polygon.length >= 3) {
+                const wShape = new THREE.Shape();
+                w.polygon.forEach((pt, idx) => {
+                  if (idx === 0) wShape.moveTo(pt.x, -pt.z);
+                  else wShape.lineTo(pt.x, -pt.z);
+                });
+                wShape.closePath();
+
+                const isPlanter = w.role === 'planter';
+                const isRear = w.kind === 'rear-utility';
+                const extrudeH = isPlanter
+                  ? 0.42
+                  : isRear
+                  ? 0.85
+                  : Math.min(wallDisplayH - 0.25, 2.15);
+                const mat = isPlanter
+                  ? planterBoxMat
+                  : w.role === 'storage'
+                  ? storageWedgeMat
+                  : builtInCabMat;
+
+                const wGeo = new THREE.ExtrudeGeometry(wShape, { depth: extrudeH, bevelEnabled: false });
+                wGeo.rotateX(-Math.PI / 2);
+                const wMesh = new THREE.Mesh(wGeo, mat);
+                wMesh.position.y = yBase + 0.12;
+                wMesh.castShadow = true;
+                wMesh.receiveShadow = true;
+                houseGroup.add(wMesh);
+
+                if (isPlanter) {
+                  const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 1), planterLeafMat);
+                  foliage.position.set(w.cx, yBase + 0.72, w.cz);
+                  houseGroup.add(foliage);
+                }
               }
               if (isCutawayTop) {
                 const wLbl = createRoomLabelSprite(
-                  w.kind === 'rear-utility' ? (f === 0 ? 'Khu phụ góc vát' : 'Thay đồ góc vát') : 'Tủ âm tường vát',
-                  `~${w.areaM2} m²`,
+                  f === 0 ? w.labelFloor1 : w.labelUpper,
+                  `${w.areaM2} m²`,
                   0.52
                 );
                 wLbl.position.set(w.cx, yBase + wallDisplayH + 0.3, w.cz);

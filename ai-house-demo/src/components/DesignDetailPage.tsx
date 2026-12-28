@@ -51,7 +51,9 @@ import {
   toggleDesignLikeApi,
 } from '../services/backendApi';
 import { ArchitecturalConcept, CameraViewMode, HouseConfig, LightingMode, PaintZone } from '../types/house';
-import { calculatePaintEstimate, formatVND } from '../utils/calculations';
+import { calculatePaintEstimate, formatVND, getFloorSpaceAudit } from '../utils/calculations';
+import { isIrregularLandPolygon } from '../utils/landPolygon';
+import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
 import { computeBuildingLayout } from '../utils/roomLayout';
 import { applyPageSEO } from '../utils/seo';
 import { listSavedDesigns, upsertSavedDesign } from '../utils/storage';
@@ -1185,44 +1187,81 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
                 </div>
                 <div className="p-2.5 rounded-xl bg-stone-50 border border-stone-100">
                   <div className="text-[10px] text-stone-500">Cầu thang / Thang máy</div>
-                  <div className="font-bold text-stone-900">
-                    {STAIR_NAMES[config.stairMaterial || 'concrete'].split(' ')[0]}
+                  <div className="font-bold text-stone-900 leading-snug">
+                    {STAIR_NAMES[config.stairMaterial || 'concrete']}
                     {config.hasElevator ? ' + Thang máy' : ''}
                   </div>
                 </div>
               </div>
             </section>
 
-            {/* Floor-by-floor Room Breakdown */}
+            {/* Floor-by-floor Room Breakdown (Single Source of Truth including Stair, Corridor, Slanted Wedges & Walls) */}
             <section className="bg-white rounded-2xl border border-stone-200 p-5 shadow-xs space-y-3">
               <h2 className="text-sm font-extrabold text-stone-900 flex items-center gap-1.5">
                 <Layers className="w-4 h-4 text-amber-500" /> Bố trí công năng từng tầng
               </h2>
               <div className="space-y-2.5">
-                {layouts.map((fl) => (
-                  <div key={fl.floor} className="p-3 rounded-xl bg-stone-50 border border-stone-100 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-stone-900">{fl.floorName}</span>
-                      <span className="text-[11px] font-semibold text-amber-800">{fl.totalAreaM2} m²</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {fl.rooms.map((r) => (
-                        <button
-                          key={r.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedRoomId(r.id);
-                            setViewMode('3d');
-                            setCameraViewMode('inside');
-                          }}
-                          className="text-[11px] px-2 py-0.5 rounded-md bg-white border border-stone-200 hover:border-amber-400 text-stone-700 cursor-pointer"
-                        >
-                          {r.label} ({r.areaM2}m²)
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
+                {(() => {
+                  const detailIrregularShell =
+                    isIrregularLandPolygon(config.landPolygon) && config.landPolygon && layouts[0]
+                      ? buildIrregularShellPlan(
+                          config.landPolygon,
+                          config.frontSetback,
+                          layouts[0].bounds,
+                          config.irregularWedgeOverrides
+                        )
+                      : null;
+                  return layouts.map((fl) => {
+                    const audit = getFloorSpaceAudit(fl, detailIrregularShell);
+                    return (
+                      <div key={fl.floor} className="p-3 rounded-xl bg-stone-50 border border-stone-100 space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-stone-900">{fl.floorName}</span>
+                          <span className="text-[11px] font-semibold text-amber-800">{audit.totalFloorAreaM2} m²</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {fl.rooms.map((r) => (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedRoomId(r.id);
+                                setViewMode('3d');
+                                setCameraViewMode('inside');
+                              }}
+                              className="text-[11px] px-2 py-0.5 rounded-md bg-white border border-stone-200 hover:border-amber-400 text-stone-700 cursor-pointer"
+                            >
+                              {r.label} ({r.areaM2}m²)
+                            </button>
+                          ))}
+                          {audit.stairAreaM2 > 0 && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 border border-stone-200 text-stone-700">
+                              Cầu thang ({audit.stairAreaM2}m²)
+                            </span>
+                          )}
+                          {audit.corridorAreaM2 > 0 && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100 border border-stone-200 text-stone-700">
+                              Hành lang ({audit.corridorAreaM2}m²)
+                            </span>
+                          )}
+                          {detailIrregularShell?.smartWedges.map((w) => (
+                            <span
+                              key={w.id}
+                              className="text-[11px] px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900"
+                            >
+                              {fl.floor === 1 ? w.labelFloor1 : w.labelUpper} ({w.areaM2}m²)
+                            </span>
+                          ))}
+                          {audit.wallAndCircResidualM2 >= 0.2 && (
+                            <span className="text-[11px] px-2 py-0.5 rounded-md bg-stone-100/80 border border-stone-200/80 text-stone-500">
+                              Tường bao &amp; vách ({audit.wallAndCircResidualM2}m²)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             </section>
 

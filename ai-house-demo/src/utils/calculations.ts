@@ -1,36 +1,121 @@
-import { CostLineItem, FloorSummary, HouseConfig, PaintEstimate } from '../types/house';
+import { CostLineItem, FloorLayout, FloorSummary, HouseConfig, PaintEstimate } from '../types/house';
 import { PublicCatalogAssetRow, PublicPricingMaterial } from '../services/backendApi';
 import { computeBuildingLayout } from './roomLayout';
 import { computeAuxiliaryFloorLayouts } from './layoutEngine';
 import { getActualFrontageWidth, isIrregularLandPolygon } from './landPolygon';
-import { buildIrregularShellPlan } from './layoutEngine/polygonSolver';
+import { buildIrregularShellPlan, IrregularShellPlan } from './layoutEngine/polygonSolver';
+
+/**
+ * SINGLE SOURCE OF TRUTH for floor structural area (used identically by 2D, Share page, Validator & Cost Engine).
+ * - Regular houses: exact per-floor `fl.totalAreaM2` (automatically reflects Floor 2 cantilevers/overrides!).
+ * - Irregular houses: core `fl.totalAreaM2` + active rear structural utility wedge (`rear-utility` when not planter).
+ *   Side slanted cabinets (`side-cabinet-*`) are priced separately as millwork/furniture, NEVER inflated as turnkey m²!
+ */
+export function getUnifiedFloorAreaM2(
+  fl: FloorLayout,
+  irregularShell: IrregularShellPlan | null
+): number {
+  if (!irregularShell) {
+    return Math.round(fl.totalAreaM2 * 10) / 10;
+  }
+  const rearStructuralM2 = irregularShell.smartWedges
+    .filter((w) => w.kind === 'rear-utility' && w.role !== 'planter')
+    .reduce((sum, w) => sum + w.areaM2, 0);
+  return Math.round((fl.totalAreaM2 + rearStructuralM2) * 10) / 10;
+}
+
+export interface FloorSpaceAudit {
+  roomsAreaM2: number;
+  stairAreaM2: number;
+  corridorAreaM2: number;
+  rearWedgeAreaM2: number;
+  sideWedgeAreaM2: number;
+  wallAndCircResidualM2: number;
+  totalFloorAreaM2: number;
+}
+
+/**
+ * Exact floor area audit so hand-summing Rooms + Stair + Corridor + Structural Wedge + Walls === totalFloorAreaM2.
+ */
+export function getFloorSpaceAudit(
+  fl: FloorLayout,
+  irregularShell: IrregularShellPlan | null
+): FloorSpaceAudit {
+  const r1 = (n: number) => Math.round(n * 10) / 10;
+  const totalFloorAreaM2 = getUnifiedFloorAreaM2(fl, irregularShell);
+  const roomsAreaM2 = r1(
+    fl.rooms.filter((r) => r.type !== 'skylight').reduce((s, r) => s + r.areaM2, 0)
+  );
+  const stairAreaM2 = fl.stairwell ? r1(fl.stairwell.width * fl.stairwell.depth) : 0;
+  const hasHallwayRoom = fl.rooms.some((r) => r.type === 'hallway');
+  const corridorAreaM2 =
+    fl.corridor && !hasHallwayRoom ? r1(fl.corridor.width * fl.corridor.depth) : 0;
+  const rearWedgeAreaM2 = irregularShell
+    ? r1(
+        irregularShell.smartWedges
+          .filter((w) => w.kind === 'rear-utility' && w.role !== 'planter')
+          .reduce((s, w) => s + w.areaM2, 0)
+      )
+    : 0;
+  const sideWedgeAreaM2 = irregularShell
+    ? r1(
+        irregularShell.smartWedges
+          .filter((w) => w.kind !== 'rear-utility')
+          .reduce((s, w) => s + w.areaM2, 0)
+      )
+    : 0;
+  const accounted = roomsAreaM2 + stairAreaM2 + corridorAreaM2 + rearWedgeAreaM2;
+  const wallAndCircResidualM2 = r1(Math.max(0, totalFloorAreaM2 - accounted));
+  return {
+    roomsAreaM2,
+    stairAreaM2,
+    corridorAreaM2,
+    rearWedgeAreaM2,
+    sideWedgeAreaM2,
+    wallAndCircResidualM2,
+    totalFloorAreaM2,
+  };
+}
 
 export function generateFloorSummaries(config: HouseConfig): FloorSummary[] {
   const layouts = computeBuildingLayout(config);
   const auxMez = config.hasMezzanine ? computeAuxiliaryFloorLayouts(config).mezzanine : undefined;
   const irregularShell =
     isIrregularLandPolygon(config.landPolygon) && config.landPolygon && layouts[0]
-      ? buildIrregularShellPlan(config.landPolygon, config.frontSetback, layouts[0].bounds)
+      ? buildIrregularShellPlan(
+          config.landPolygon,
+          config.frontSetback,
+          layouts[0].bounds,
+          config.irregularWedgeOverrides
+        )
       : null;
   const out: FloorSummary[] = [];
   layouts.forEach((fl) => {
     const items: string[] = [];
-    if (fl.corridor) {
+    const audit = getFloorSpaceAudit(fl, irregularShell);
+    if (fl.corridor && audit.corridorAreaM2 > 0) {
       const corrW = Math.min(fl.corridor.width, fl.corridor.depth);
-      items.push(`Hành lang chung: rộng ${corrW.toFixed(1)}m (${fl.corridor.width}m × ${fl.corridor.depth}m)`);
+      items.push(`Hành lang chung: rộng ${corrW.toFixed(1)}m (${audit.corridorAreaM2} m²)`);
+    }
+    if (fl.stairwell && audit.stairAreaM2 > 0) {
+      items.push(`Cầu thang: ${fl.stairwell.width}m × ${fl.stairwell.depth}m (${audit.stairAreaM2} m²)`);
     }
     fl.rooms.forEach((r) => {
       items.push(`${r.label}: ${r.width}m × ${r.depth}m (${r.areaM2} m²)`);
     });
     if (irregularShell) {
       irregularShell.smartWedges.forEach((w) => {
-        items.push(`${fl.floor === 1 ? w.labelFloor1 : w.labelUpper}: ~${w.areaM2} m²`);
+        const tag = w.kind === 'rear-utility' ? '' : ' [nội thất vát]';
+        items.push(`${fl.floor === 1 ? w.labelFloor1 : w.labelUpper}: ${w.areaM2} m²${tag}`);
       });
       if (irregularShell.acuteLightwell) {
         items.push(
           `Giếng trời góc nhọn (${irregularShell.acuteLightwell.angleDeg}°): ${irregularShell.acuteLightwell.areaM2} m² (lấy sáng & thông gió)`
         );
       }
+    }
+    if (audit.wallAndCircResidualM2 >= 0.2) {
+      items.push(`Tường bao & vách ngăn: ${audit.wallAndCircResidualM2} m²`);
     }
     if (fl.floor > 1 && config.hasBalcony) {
       const trueFrontage = isIrregularLandPolygon(config.landPolygon)
@@ -41,7 +126,7 @@ export function generateFloorSummaries(config: HouseConfig): FloorSummary[] {
     }
     out.push({
       floorName: fl.floorName,
-      areaM2: irregularShell ? irregularShell.shellAreaM2 : fl.totalAreaM2,
+      areaM2: audit.totalFloorAreaM2,
       rooms: items,
     });
     if (fl.floor === 1 && auxMez) {
@@ -269,11 +354,25 @@ export function calculatePaintEstimate(
   const layouts = computeBuildingLayout(config);
   const irregularShell =
     isIrregularLandPolygon(config.landPolygon) && config.landPolygon && layouts[0]
-      ? buildIrregularShellPlan(config.landPolygon, config.frontSetback, layouts[0].bounds)
+      ? buildIrregularShellPlan(
+          config.landPolygon,
+          config.frontSetback,
+          layouts[0].bounds,
+          config.irregularWedgeOverrides
+        )
       : null;
 
-  const buildWidth = Math.max(3.5, config.landWidth);
-  const buildDepth = Math.max(6, config.landDepth - config.frontSetback - 1);
+  // SINGLE SOURCE OF TRUTH: per-floor structural areas directly from computed layouts (never divergent!)
+  const perFloorAreas = layouts.map((fl) => getUnifiedFloorAreaM2(fl, irregularShell));
+  const avgFloorArea =
+    perFloorAreas.length > 0
+      ? perFloorAreas.reduce((s, a) => s + a, 0) / perFloorAreas.length
+      : Math.max(3.5, config.landWidth) * Math.max(6, config.landDepth - config.frontSetback - 1);
+  const floor1Area = perFloorAreas[0] ?? avgFloorArea;
+  const topFloorArea = perFloorAreas[perFloorAreas.length - 1] ?? avgFloorArea;
+
+  const buildWidth = layouts[0]?.bounds.width || Math.max(3.5, config.landWidth);
+  const buildDepth = layouts[0]?.bounds.depth || Math.max(6, config.landDepth - config.frontSetback - 1);
   const isTumTop = config.roofType === 'tum-terrace' && config.floors >= 2;
   const tumStyle = config.tumStyle || 'rear-tum';
 
@@ -307,8 +406,8 @@ export function calculatePaintEstimate(
   const deductedOpeningsM2 = Math.round(rawExteriorM2 * 0.18);
   const exteriorWallAreaM2 = Math.round(rawExteriorM2 - deductedOpeningsM2);
 
-  // Rough interior wall + ceiling estimate (~2.6x floor area per enclosed floor) — uses real irregular polygon area if applicable!
-  const floorArea = irregularShell ? irregularShell.shellAreaM2 : buildWidth * buildDepth;
+  // Rough interior wall + ceiling estimate (~2.6x floor area per enclosed floor) — uses Single Source of Truth!
+  const floorArea = Math.round(avgFloorArea * 10) / 10;
   const interiorWallAreaM2 = Math.round(floorArea * effectiveWallFloors * 2.6);
 
   // Coverage rates (DB-backed via ID or code)
@@ -582,8 +681,48 @@ export function calculatePaintEstimate(
     }
   }
 
-  const totalFactor = Math.round((effectiveStructuralFloors + mezzanineFloorFactor + foundationExtra + roofExtra) * 100) / 100;
-  const totalFloorM2 = Math.round(floorArea * totalFactor * 10) / 10;
+  // Separate transparent millwork pricing for irregular side slanted cabinets/storage (NEVER charged as turnkey construction m²!)
+  if (irregularShell) {
+    const activeSideMillwork = irregularShell.smartWedges.filter(
+      (w) => w.kind !== 'rear-utility' && w.role !== 'planter'
+    );
+    if (activeSideMillwork.length > 0) {
+      const perFloorLinearM = activeSideMillwork.reduce((s, w) => s + w.linearLengthM, 0);
+      const totalLinearM = Math.round(perFloorLinearM * config.floors * 10) / 10;
+      const cabUnitRes = getResolvedPrice(
+        pricingList,
+        { code: 'interior_slanted_cabinet_md', companyId },
+        2_200_000
+      );
+      const cabSubtotal = Math.round(totalLinearM * cabUnitRes.value);
+      addonsVND += cabSubtotal;
+      costBreakdown.push({
+        id: 'irregular-side-cabinets',
+        label:
+          cabUnitRes.entry?.name ||
+          `Hệ tủ âm / kho vát góc méo (${activeSideMillwork.length} bên × ${config.floors} tầng)`,
+        category: 'finishing',
+        pricingMaterialId: cabUnitRes.entry?.id,
+        pricingCode: cabUnitRes.entry?.code || 'interior_slanted_cabinet_md',
+        quantity: totalLinearM,
+        unit: 'md',
+        unitPriceVND: cabUnitRes.value,
+        subtotalVND: cabSubtotal,
+        isCompanyCustom: Boolean(cabUnitRes.entry?.owner_company_id),
+      });
+    }
+  }
+
+  // Sum exact per-floor areas (so Floor 2 cantilevers like 64 m² are ALWAYS reflected accurately!)
+  const tumTopFactor = isTumTop ? Math.max(0.2, effectiveStructuralFloors - Math.max(1, config.floors - 1)) : 1;
+  const sumPerFloorStructuralM2 = perFloorAreas.reduce((acc, a, idx) => {
+    const isTop = idx === perFloorAreas.length - 1;
+    return acc + (isTumTop && isTop ? a * tumTopFactor : a);
+  }, 0);
+  const mezzExtraM2 = floor1Area * mezzanineFloorFactor;
+  const foundationM2 = floor1Area * foundationExtra;
+  const roofM2 = topFloorArea * roofExtra;
+  const totalFloorM2 = Math.round((sumPerFloorStructuralM2 + mezzExtraM2 + foundationM2 + roofM2) * 10) / 10;
   const baseBuildMinVND = Math.round(totalFloorM2 * buildMinM2);
   const baseBuildMaxVND = Math.round(totalFloorM2 * buildMaxM2);
   const estimatedBuildCostMinVND = baseBuildMinVND + addonsVND + estimatedRailingCostVND + catalogItemsCostVND;
@@ -597,7 +736,10 @@ export function calculatePaintEstimate(
       : config.roofType === 'tum-terrace'
       ? `mái Tum ${Math.round(roofExtra * 100)}%`
       : `mái bằng ${Math.round(roofExtra * 100)}%`;
-  const areaFormulaNote = `${Math.round(floorArea * 10) / 10} m²/sàn × (${Math.round(effectiveStructuralFloors * 100) / 100} tầng${mezzanineFloorFactor > 0 ? ` + ${mezzanineFloorFactor} lửng` : ''} + ${Math.round(foundationExtra * 100)}% móng + ${roofLabelFormula}) = ${totalFloorM2} m² quy đổi`;
+  const hasUnevenFloors = perFloorAreas.some((a) => Math.abs(a - floor1Area) >= 0.3);
+  const areaFormulaNote = hasUnevenFloors
+    ? `Tổng sàn thực (${perFloorAreas.map((a, i) => `T${i + 1}: ${a}m²`).join(' + ')}) + ${Math.round(foundationExtra * 100)}% móng + ${roofLabelFormula} = ${totalFloorM2} m² quy đổi`
+    : `${Math.round(floor1Area * 10) / 10} m²/sàn × (${Math.round(effectiveStructuralFloors * 100) / 100} tầng${mezzanineFloorFactor > 0 ? ` + ${mezzanineFloorFactor} lửng` : ''} + ${Math.round(foundationExtra * 100)}% móng + ${roofLabelFormula}) = ${totalFloorM2} m² quy đổi`;
 
   // Exact-sum breakdown: ONLY items summed into estimatedBuildCostMinVND (Paint is already included in turnkey package & displayed separately!)
   const fullBreakdown: CostLineItem[] = [

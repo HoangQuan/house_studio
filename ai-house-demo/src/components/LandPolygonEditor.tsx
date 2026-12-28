@@ -528,6 +528,41 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
             <button
               type="button"
               onClick={() => {
+                // Mirror horizontally (swap left/right edges while keeping front at +Z)
+                const mirrored = pendingPhotoConfirm.polygon
+                  .map((p) => ({ x: Math.round(-p.x * 100) / 100, z: p.z }))
+                  .reverse();
+                const swappedQuad = pendingPhotoConfirm.quad
+                  ? {
+                      ...pendingPhotoConfirm.quad,
+                      leftLen: pendingPhotoConfirm.quad.rightLen,
+                      rightLen: pendingPhotoConfirm.quad.leftLen,
+                      angleA: pendingPhotoConfirm.quad.angleB,
+                      angleB: pendingPhotoConfirm.quad.angleA,
+                    }
+                  : undefined;
+                if (swappedQuad) {
+                  setQuadLeft(String(swappedQuad.leftLen));
+                  setQuadRight(String(swappedQuad.rightLen));
+                  setQuadAngleA(String(swappedQuad.angleA));
+                  setQuadAngleB(String(swappedQuad.angleB));
+                }
+                setPendingPhotoConfirm({
+                  ...pendingPhotoConfirm,
+                  polygon: mirrored,
+                  quad: swappedQuad,
+                  summary: swappedQuad
+                    ? `Mặt tiền ${swappedQuad.frontW}m · Trái ${swappedQuad.leftLen}m · Phải ${swappedQuad.rightLen}m (đã đảo trái/phải)`
+                    : `${pendingPhotoConfirm.summary} (đã đảo trái/phải)`,
+                });
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 text-[11px] font-semibold cursor-pointer"
+            >
+              ⇄ Đảo trái / phải
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setPendingPhotoConfirm(null);
                 setShowQuadInput(true);
               }}
@@ -674,27 +709,58 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
                 <span className="text-[10px] text-amber-800">
                   Mẹo: góc &gt; 90° là nở hậu, góc &lt; 90° là tóp hậu.
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const p = (s: string, fb: number) => {
-                      const v = parseFloat(s.replace(',', '.'));
-                      return Number.isFinite(v) ? v : fb;
-                    };
-                    onChange(
-                      createQuadFromEdgesAndAngles(
-                        p(quadFront, 4.2),
-                        p(quadLeft, 13),
-                        p(quadRight, 17),
-                        p(quadAngleA, 95),
-                        p(quadAngleB, 95)
-                      )
-                    );
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  Áp dụng sổ đỏ
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prevL = quadLeft;
+                      const prevR = quadRight;
+                      const prevA = quadAngleA;
+                      const prevB = quadAngleB;
+                      setQuadLeft(prevR);
+                      setQuadRight(prevL);
+                      setQuadAngleA(prevB);
+                      setQuadAngleB(prevA);
+                      const p = (s: string, fb: number) => {
+                        const v = parseFloat(s.replace(',', '.'));
+                        return Number.isFinite(v) ? v : fb;
+                      };
+                      onChange(
+                        createQuadFromEdgesAndAngles(
+                          p(quadFront, 4.2),
+                          p(prevR, 17),
+                          p(prevL, 13),
+                          p(prevB, 95),
+                          p(prevA, 95)
+                        )
+                      );
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 text-[11px] font-semibold cursor-pointer"
+                  >
+                    ⇄ Đảo trái/phải
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = (s: string, fb: number) => {
+                        const v = parseFloat(s.replace(',', '.'));
+                        return Number.isFinite(v) ? v : fb;
+                      };
+                      onChange(
+                        createQuadFromEdgesAndAngles(
+                          p(quadFront, 4.2),
+                          p(quadLeft, 13),
+                          p(quadRight, 17),
+                          p(quadAngleA, 95),
+                          p(quadAngleB, 95)
+                        )
+                      );
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Áp dụng sổ đỏ
+                  </button>
+                </div>
               </div>
             </div>
           )}

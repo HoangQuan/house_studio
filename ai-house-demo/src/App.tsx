@@ -3223,6 +3223,11 @@ export default function App() {
                                   </span>
                                 </div>
 
+                                {/* Plain-Vietnamese Wedge Explainability (P1.3) */}
+                                <div className="text-[10px] text-stone-700 bg-amber-50/70 border border-amber-200/70 rounded-lg px-2 py-1 leading-snug">
+                                  🧩 {opt.wedgeSummary}
+                                </div>
+
                                 {/* Pros & Cons */}
                                 <div className="space-y-0.5 text-[10px] leading-snug">
                                   {opt.pros.slice(0, 2).map((p, idx) => (
@@ -3677,6 +3682,15 @@ export default function App() {
                       config={config}
                       selectedFloor={cutawayFloor}
                       onSelectFloor={setCutawayFloor}
+                      onUpdateWedgeOverride={(wedgeId, role) =>
+                        setConfig((prev) => ({
+                          ...prev,
+                          irregularWedgeOverrides: {
+                            ...(prev.irregularWedgeOverrides || {}),
+                            [wedgeId]: role,
+                          },
+                        }))
+                      }
                       onEnterRoom={(roomId) => {
                         setSelectedRoomId(roomId);
                         setViewMode('3d');

@@ -2,8 +2,9 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
 import { computePolygonArea, edgeLength, getActualFrontageWidth, getPolygonBounds, isIrregularLandPolygon } from '../utils/landPolygon';
-import { buildIrregularShellPlan, isRectInsidePolygon } from '../utils/layoutEngine/polygonSolver';
+import { buildIrregularShellPlan, IrregularWedgeRole, isPolygonInsidePolygon, isRectInsidePolygon } from '../utils/layoutEngine/polygonSolver';
 import { computeIrregularPlotMetrics } from '../utils/layoutEngine/irregularOptimizer';
+import { getUnifiedFloorAreaM2 } from '../utils/calculations';
 import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
@@ -16,6 +17,7 @@ interface Floorplan2DViewerProps {
   onResizeRoomWeight?: (floorNum: number, roomId: string, nextWeight: number) => void;
   onApplyRoomAction?: (action: RoomAction) => void;
   onToggleRemoveWall?: (wallId: string) => void;
+  onUpdateWedgeOverride?: (wedgeId: string, role: IrregularWedgeRole) => void;
   onUndo?: () => void;
 }
 
@@ -48,11 +50,13 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   onResizeRoomWeight,
   onApplyRoomAction,
   onToggleRemoveWall,
+  onUpdateWedgeOverride,
   onUndo,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoveredRoomId, setHoveredRoomId] = useState<string | null>(null);
   const [selectedRoomId2D, setSelectedRoomId2D] = useState<string | null>(null);
+  const [selectedWedgeId, setSelectedWedgeId] = useState<string | null>(null);
   const [showAllWarnings, setShowAllWarnings] = useState(false);
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [pendingAddTradeoff, setPendingAddTradeoff] = useState<{
@@ -102,12 +106,19 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
 
   const customPoly = config.landPolygon && config.landPolygon.length >= 3 ? config.landPolygon : null;
   const polyBounds = customPoly ? getPolygonBounds(customPoly) : null;
-  const irregularMetrics = useMemo(() => {
+  const activeIrregularShell = useMemo(() => {
     if (!customPoly || !isIrregularLandPolygon(customPoly)) return null;
-    const shell = buildIrregularShellPlan(customPoly, config.frontSetback, floorLayout.bounds);
-    if (!shell) return null;
-    return computeIrregularPlotMetrics(customPoly, config.frontSetback, floorLayout.bounds, shell);
-  }, [customPoly, config.frontSetback, floorLayout.bounds]);
+    return buildIrregularShellPlan(
+      customPoly,
+      config.frontSetback,
+      floorLayout.bounds,
+      config.irregularWedgeOverrides
+    );
+  }, [customPoly, config.frontSetback, floorLayout.bounds, config.irregularWedgeOverrides]);
+  const irregularMetrics = useMemo(() => {
+    if (!customPoly || !activeIrregularShell) return null;
+    return computeIrregularPlotMetrics(customPoly, config.frontSetback, floorLayout.bounds, activeIrregularShell);
+  }, [customPoly, config.frontSetback, floorLayout.bounds, activeIrregularShell]);
   // Tighter auto-fit bounds + larger scale so the 2D floorplan fills the canvas cleanly!
   const viewW = Math.max(W + 0.8, floorLayout.bounds.width + 0.8, polyBounds ? polyBounds.width + 0.6 : W + 0.8);
   const viewD = Math.max(D + 0.8, floorLayout.bounds.depth + 1.6, polyBounds ? polyBounds.depth + 0.6 : D + 0.8);
@@ -246,10 +257,22 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
           message: `Tầng ${activeFloorNum}: Lõi khối nhà đang vượt ranh giới đất đa giác`,
         });
       }
-      if (floorLayout.totalAreaM2 > landArea + 0.5) {
+      // Check EVERY slanted wedge polygon strictly inside landPolygon (P0.4)
+      if (activeIrregularShell) {
+        for (const w of activeIrregularShell.smartWedges) {
+          if (!isPolygonInsidePolygon(w.polygon, customPoly, 0.05)) {
+            issues.push({
+              severity: 'error',
+              message: `Tầng ${activeFloorNum}: Khối "${w.labelFloor1}" đang vượt ranh giới đất đa giác`,
+            });
+          }
+        }
+      }
+      const unifiedArea = getUnifiedFloorAreaM2(floorLayout, activeIrregularShell);
+      if (unifiedArea > landArea + 0.5) {
         issues.push({
           severity: 'error',
-          message: `Tầng ${activeFloorNum}: Diện tích sàn (${floorLayout.totalAreaM2}m²) lớn hơn diện tích đất (${landArea}m²)`,
+          message: `Tầng ${activeFloorNum}: Diện tích sàn (${unifiedArea}m²) lớn hơn diện tích đất (${landArea}m²)`,
         });
       }
       if (activeFloorNum > 1 && config.hasBalcony && floorLayout.bounds.width > trueFrontage + 0.35) {
@@ -555,7 +578,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                     : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
                 }`}
               >
-                Tầng {fl.floor} ({fl.totalAreaM2}m²)
+                Tầng {fl.floor} ({getUnifiedFloorAreaM2(fl, activeIrregularShell)}m²)
               </button>
               {fl.floor === 1 && auxLayouts.mezzanine && (
                 <button
@@ -772,8 +795,84 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
           {irregularMetrics.deadAreaWarning && (
             <span className="text-rose-700 font-semibold">⚠️ {irregularMetrics.deadAreaWarning}</span>
           )}
+          {activeIrregularShell && (activeIrregularShell.hiddenWedgeIds?.length || 0) > 0 && onUpdateWedgeOverride && (
+            <button
+              type="button"
+              onClick={() => {
+                activeIrregularShell.hiddenWedgeIds?.forEach((wid) => onUpdateWedgeOverride(wid, 'cabinet'));
+              }}
+              className="ml-auto px-2 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 font-semibold cursor-pointer"
+            >
+              ↺ Khôi phục {activeIrregularShell.hiddenWedgeIds?.length} khối góc vát đã ẩn
+            </button>
+          )}
         </div>
       )}
+
+      {/* Selected Irregular Wedge Inspector & Role Switcher (P1.1) */}
+      {selectedWedgeId && activeIrregularShell && (() => {
+        const w = activeIrregularShell.smartWedges.find((item) => item.id === selectedWedgeId);
+        if (!w) return null;
+        return (
+          <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-amber-950">
+                📐 Đang chọn: {activeFloorNum === 1 ? w.labelFloor1 : w.labelUpper} ({w.areaM2} m² · dài {w.linearLengthM} md)
+              </span>
+              <span className="text-[11px] text-amber-800">
+                {w.kind === 'rear-utility'
+                  ? 'Tính vào diện tích sàn xây dựng'
+                  : w.role === 'planter'
+                  ? 'Tiểu cảnh / bồn cây (không cộng đơn giá xây thô)'
+                  : 'Tính theo đơn giá tủ âm/kho vát (md), không nhân đơn giá xây thô'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {onUpdateWedgeOverride && (
+                <>
+                  {(
+                    [
+                      ['cabinet', 'Tủ âm vát'],
+                      ['storage', 'Kho vát'],
+                      ['planter', 'Bồn cây / Tiểu cảnh'],
+                    ] as const
+                  ).map(([r, lbl]) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => onUpdateWedgeOverride(w.id, r)}
+                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                        w.role === r
+                          ? 'bg-stone-900 text-white'
+                          : 'bg-white border border-amber-300 text-amber-950 hover:bg-amber-100'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateWedgeOverride(w.id, 'hidden');
+                      setSelectedWedgeId(null);
+                    }}
+                    className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                  >
+                    Xóa / Để trống
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedWedgeId(null)}
+                className="px-2 py-1 rounded-lg text-[11px] font-semibold text-stone-600 hover:bg-amber-100 cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Responsive SVG Canvas */}
       <div className="flex-1 overflow-auto flex items-center justify-center p-3">
@@ -834,14 +933,14 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
               >
                 (Đất đa giác: {computePolygonArea(customPoly)} m²)
               </text>
-              {/* Full-Utilization Built Polygon Shell + Smart Interior Wedges + Acute Skylight (ONLY for irregular plots!) */}
-              {isIrregularLandPolygon(customPoly) &&
+              {/* Full-Utilization Built Polygon Shell + TRUE Clipped Smart Interior Wedges + Acute Skylight (ONLY for irregular plots!) */}
+              {activeIrregularShell &&
                 (() => {
-                  const shell = buildIrregularShellPlan(customPoly, config.frontSetback, floorLayout.bounds);
-                  if (!shell) return null;
+                  const shell = activeIrregularShell;
                   const isFl1 = activeFloorNum === 1 && auxFloorMode === 'none';
+                  const unifiedFloorM2 = getUnifiedFloorAreaM2(floorLayout, shell);
                   return (
-                    <g pointerEvents="none">
+                    <g>
                       {/* Exterior slanted building shell walls & extended interior floor flush with plot boundary */}
                       <polygon
                         points={shell.shellPolygon.map((p) => `${toX(p.x)},${toY(p.z)}`).join(' ')}
@@ -850,10 +949,11 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                         stroke="#1C1917"
                         strokeWidth={4.5}
                         strokeLinejoin="round"
+                        pointerEvents="none"
                       />
                       {/* Triangular Acute Corner Skylight Shaft */}
                       {shell.acuteLightwell && (
-                        <g>
+                        <g pointerEvents="none">
                           <polygon
                             points={shell.acuteLightwell.vertices.map((p) => `${toX(p.x)},${toY(p.z)}`).join(' ')}
                             fill="rgba(14, 165, 233, 0.22)"
@@ -883,22 +983,46 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                           </text>
                         </g>
                       )}
-                      {/* Smart Interior Utility & Built-in Slanted Cabinet Wedges */}
+                      {/* TRUE Clipped Smart Interior Utility & Built-in Slanted Cabinet Wedges (Clickable & 0.00m protrusion!) */}
                       {shell.smartWedges.map((w) => {
                         const isCab = w.kind !== 'rear-utility';
+                        const isPlanter = w.role === 'planter';
+                        const isSel = selectedWedgeId === w.id;
                         const lbl = isFl1 ? w.labelFloor1 : w.labelUpper;
+                        const shortTitle = isPlanter
+                          ? '🌿 Bồn cây vát'
+                          : w.role === 'storage'
+                          ? isCab
+                            ? '📦 Kho vát'
+                            : isFl1
+                            ? '🧺 Khu phụ / Kho vát'
+                            : '👔 Thay đồ / Kho vát'
+                          : isCab
+                          ? '🗄️ Tủ âm vát'
+                          : '🗄️ Bếp ướt / Tủ vát';
                         return (
-                          <g key={w.id}>
-                            <rect
-                              x={toX(w.cx - w.width / 2)}
-                              y={toY(w.cz - w.depth / 2)}
-                              width={Math.max(12, toS(w.width))}
-                              height={Math.max(12, toS(w.depth))}
-                              rx={3}
-                              fill={isCab ? 'rgba(217, 119, 6, 0.14)' : 'rgba(16, 185, 129, 0.14)'}
-                              stroke={isCab ? '#D97706' : '#059669'}
-                              strokeWidth={1.2}
-                              strokeDasharray="4 3"
+                          <g
+                            key={w.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedWedgeId((prev) => (prev === w.id ? null : w.id));
+                            }}
+                            className="cursor-pointer"
+                          >
+                            <polygon
+                              points={w.polygon.map((p) => `${toX(p.x)},${toY(p.z)}`).join(' ')}
+                              fill={
+                                isSel
+                                  ? 'rgba(245, 158, 11, 0.34)'
+                                  : isPlanter
+                                  ? 'rgba(34, 197, 94, 0.22)'
+                                  : isCab
+                                  ? 'rgba(217, 119, 6, 0.18)'
+                                  : 'rgba(16, 185, 129, 0.16)'
+                              }
+                              stroke={isSel ? '#B45309' : isPlanter ? '#16A34A' : isCab ? '#D97706' : '#059669'}
+                              strokeWidth={isSel ? 2.4 : 1.4}
+                              strokeLinejoin="round"
                             />
                             <text
                               x={toX(w.cx)}
@@ -906,43 +1030,47 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                               textAnchor="middle"
                               fontSize="7.5"
                               fontWeight="800"
-                              fill={isCab ? '#92400E' : '#065F46'}
+                              fill={isPlanter ? '#166534' : isCab ? '#92400E' : '#065F46'}
+                              pointerEvents="none"
                             >
-                              {isCab ? '🗄️ Tủ âm vát' : isFl1 ? '🧺 Khu phụ / Kho vát' : '👔 Thay đồ / Góc vát'}
+                              {shortTitle}
                             </text>
                             <text
                               x={toX(w.cx)}
                               y={toY(w.cz) + 8}
                               textAnchor="middle"
                               fontSize="7"
-                              fontWeight="600"
-                              fill={isCab ? '#B45309' : '#047857'}
+                              fontWeight="700"
+                              fill={isPlanter ? '#15803D' : isCab ? '#B45309' : '#047857'}
+                              pointerEvents="none"
                             >
-                              ~{w.areaM2}m²
+                              {w.areaM2} m² (bấm sửa)
                             </text>
-                            <title>{lbl}</title>
+                            <title>{`${lbl} — ${w.areaM2} m² (Bấm để đổi công năng hoặc xóa)`}</title>
                           </g>
                         );
                       })}
-                      {/* Summary Pill: Built Area & Utilization */}
-                      <rect
-                        x={toX(0) - 118}
-                        y={padTop + 4}
-                        width={236}
-                        height={18}
-                        rx={9}
-                        fill="#064E3B"
-                      />
-                      <text
-                        x={toX(0)}
-                        y={padTop + 16}
-                        textAnchor="middle"
-                        fontSize="8.5"
-                        fontWeight="700"
-                        fill="#A7F3D0"
-                      >
-                        ✓ Xây bám ranh đất: {shell.shellAreaM2}m²/sàn (tận dụng {shell.utilizationPct}%)
-                      </text>
+                      {/* Summary Pill: Unified Structural Area (Single Source of Truth) */}
+                      <g pointerEvents="none">
+                        <rect
+                          x={toX(0) - 126}
+                          y={padTop + 4}
+                          width={252}
+                          height={18}
+                          rx={9}
+                          fill="#064E3B"
+                        />
+                        <text
+                          x={toX(0)}
+                          y={padTop + 16}
+                          textAnchor="middle"
+                          fontSize="8.5"
+                          fontWeight="700"
+                          fill="#A7F3D0"
+                        >
+                          ✓ Sàn xây dựng T{activeFloorNum}: {unifiedFloorM2}m² (vỏ đất {shell.utilizationPct}%)
+                        </text>
+                      </g>
                     </g>
                   );
                 })()}

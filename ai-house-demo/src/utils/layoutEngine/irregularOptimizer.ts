@@ -6,6 +6,7 @@ import { calculatePaintEstimate } from '../calculations';
 import {
   buildIrregularShellPlan,
   IrregularShellPlan,
+  isPolygonInsidePolygon,
   isRectInsidePolygon,
   solveInscribedHouseFootprint,
 } from './polygonSolver';
@@ -74,6 +75,7 @@ export interface IrregularDesignOption {
   estimatedCostMaxVND: number;
   pros: string[];
   cons: string[];
+  wedgeSummary: string;
   topologySignature: string;
 }
 
@@ -430,8 +432,11 @@ export function generateIrregularParetoOptions(
     const hasHardErr = layouts.some((fl) => fl.graphValidation && !fl.graphValidation.valid);
     if (!insideOk || hasHardErr) continue;
 
-    const shellPlan = buildIrregularShellPlan(poly, candCfg.frontSetback, f1.bounds);
+    const shellPlan = buildIrregularShellPlan(poly, candCfg.frontSetback, f1.bounds, candCfg.irregularWedgeOverrides);
     if (!shellPlan) continue;
+    // Hard Validator Gate (P0.4): EVERY active slanted wedge polygon must sit strictly inside landPolygon
+    const wedgesInsideOk = shellPlan.smartWedges.every((w) => isPolygonInsidePolygon(w.polygon, poly, 0.05));
+    if (!wedgesInsideOk) continue;
 
     const metrics = computeIrregularPlotMetrics(poly, candCfg.frontSetback, f1.bounds, shellPlan);
     const est = calculatePaintEstimate(candCfg, pricingList, { catalogAssets });
@@ -450,6 +455,21 @@ export function generateIrregularParetoOptions(
     if (seenSignatures.has(sig)) continue;
     seenSignatures.add(sig);
 
+    const wedgeParts: string[] = [];
+    const leftW = shellPlan.smartWedges.find((w) => w.kind === 'side-cabinet-left');
+    const rightW = shellPlan.smartWedges.find((w) => w.kind === 'side-cabinet-right');
+    const rearW = shellPlan.smartWedges.find((w) => w.kind === 'rear-utility');
+    if (leftW) wedgeParts.push(`trái làm ${leftW.labelFloor1} (${leftW.areaM2}m²)`);
+    if (rightW) wedgeParts.push(`phải làm ${rightW.labelFloor1} (${rightW.areaM2}m²)`);
+    if (rearW) wedgeParts.push(`sau làm ${rearW.labelFloor1} (${rearW.areaM2}m²)`);
+    if (shellPlan.acuteLightwell) {
+      wedgeParts.push(`góc nhọn ${shellPlan.acuteLightwell.angleDeg}° làm giếng trời (${shellPlan.acuteLightwell.areaM2}m²)`);
+    }
+    const wedgeSummary =
+      wedgeParts.length > 0
+        ? `Xử lý góc méo: ${wedgeParts.join(', ')}; diện tích chết ${metrics.deadAreaPct}%.`
+        : `Diện tích chết ${metrics.deadAreaPct}%.`;
+
     validOptions.push({
       id: bp.id,
       code: bp.code,
@@ -463,6 +483,7 @@ export function generateIrregularParetoOptions(
       estimatedCostMaxVND: est.estimatedBuildCostMaxVND,
       pros: bp.pros,
       cons: bp.cons,
+      wedgeSummary,
       topologySignature: sig,
     });
   }

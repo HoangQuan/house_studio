@@ -324,16 +324,21 @@ export interface AcuteLightwellZone {
   angleDeg: number;
 }
 
+export type IrregularWedgeRole = 'cabinet' | 'storage' | 'planter' | 'hidden';
+
 export interface SmartWedgeZone {
   id: string;
   kind: 'rear-utility' | 'side-cabinet-left' | 'side-cabinet-right';
+  role: 'cabinet' | 'storage' | 'planter';
   labelFloor1: string;
   labelUpper: string;
+  polygon: Point2D[]; // EXACT clipped polygon strictly inside shellPolygon & landPolygon
   cx: number;
   cz: number;
   width: number;
   depth: number;
-  areaM2: number;
+  linearLengthM: number; // usable cabinet/wall run in linear meters for transparent millwork pricing
+  areaM2: number; // EXACT shoelace area of `polygon`
 }
 
 export interface IrregularShellPlan {
@@ -343,7 +348,92 @@ export interface IrregularShellPlan {
   utilizationPct: number;
   frontCutZ: number;
   acuteLightwell?: AcuteLightwellZone;
-  smartWedges: SmartWedgeZone[];
+  smartWedges: SmartWedgeZone[]; // active (non-hidden) clipped wedges
+  hiddenWedgeIds?: string[]; // user-deleted wedges (can be restored)
+}
+
+/**
+ * Checks whether every vertex AND edge midpoint of `inner` lies strictly inside `outer`.
+ */
+export function isPolygonInsidePolygon(inner: Point2D[], outer: Point2D[], eps = 0.05): boolean {
+  if (inner.length < 3 || outer.length < 3) return false;
+  for (let i = 0; i < inner.length; i++) {
+    const a = inner[i];
+    const b = inner[(i + 1) % inner.length];
+    if (!isPointInPolygon(a, outer, eps)) return false;
+    const mid = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
+    if (!isPointInPolygon(mid, outer, eps)) return false;
+  }
+  return true;
+}
+
+/**
+ * General Sutherland-Hodgman half-plane clipper: keeps points where `evalFn(p) >= 0`.
+ */
+function clipPolygonByHalfPlane(poly: Point2D[], evalFn: (p: Point2D) => number): Point2D[] {
+  if (!poly || poly.length < 3) return [];
+  const out: Point2D[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const cur = poly[i];
+    const next = poly[(i + 1) % poly.length];
+    const dCur = evalFn(cur);
+    const dNext = evalFn(next);
+    const curIn = dCur >= -1e-4;
+    const nextIn = dNext >= -1e-4;
+
+    if (curIn) out.push({ x: r2(cur.x), z: r2(cur.z) });
+    if (curIn !== nextIn && Math.abs(dCur - dNext) > 1e-6) {
+      const t = dCur / (dCur - dNext);
+      out.push({
+        x: r2(cur.x + t * (next.x - cur.x)),
+        z: r2(cur.z + t * (next.z - cur.z)),
+      });
+    }
+  }
+  const cleaned: Point2D[] = [];
+  for (const p of out) {
+    const prev = cleaned[cleaned.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.z - prev.z) > 0.03) {
+      cleaned.push(p);
+    }
+  }
+  if (
+    cleaned.length > 2 &&
+    Math.hypot(cleaned[0].x - cleaned[cleaned.length - 1].x, cleaned[0].z - cleaned[cleaned.length - 1].z) <= 0.03
+  ) {
+    cleaned.pop();
+  }
+  return cleaned;
+}
+
+function polygonCentroid(pts: Point2D[]): Point2D {
+  if (pts.length === 0) return { x: 0, z: 0 };
+  let sx = 0;
+  let sz = 0;
+  for (const p of pts) {
+    sx += p.x;
+    sz += p.z;
+  }
+  return { x: r2(sx / pts.length), z: r2(sz / pts.length) };
+}
+
+/**
+ * Shrinks a clipped wedge polygon slightly inward toward its centroid so it sits cleanly
+ * inside the 0.18m perimeter masonry wall (0.00m protrusion outside land boundary!).
+ */
+function insetPolygonInward(pts: Point2D[], insetM = 0.1): Point2D[] {
+  if (pts.length < 3) return pts;
+  const c = polygonCentroid(pts);
+  return pts.map((p) => {
+    const dx = c.x - p.x;
+    const dz = c.z - p.z;
+    const len = Math.hypot(dx, dz);
+    if (len < insetM * 1.6) return p;
+    return {
+      x: r2(p.x + (dx / len) * insetM),
+      z: r2(p.z + (dz / len) * insetM),
+    };
+  });
 }
 
 function shoelaceArea(pts: Point2D[]): number {
@@ -466,7 +556,8 @@ export function detectAcuteCornerLightwell(shellPoly: Point2D[]): AcuteLightwell
 export function buildIrregularShellPlan(
   landPoly: Point2D[],
   desiredFrontSetback: number,
-  coreBounds?: { minX: number; maxX: number; minZ: number; maxZ: number }
+  coreBounds?: { minX: number; maxX: number; minZ: number; maxZ: number },
+  wedgeOverrides?: Record<string, IrregularWedgeRole>
 ): IrregularShellPlan | null {
   if (!landPoly || landPoly.length < 3) return null;
   const landAreaM2 = r2(shoelaceArea(landPoly));
@@ -490,79 +581,103 @@ export function buildIrregularShellPlan(
   const utilizationPct = Math.min(96, Math.round((shellAreaM2 / landAreaM2) * 1000) / 10);
 
   const smartWedges: SmartWedgeZone[] = [];
+  const hiddenWedgeIds: string[] = [];
+
+  const roleLabels = (
+    role: 'cabinet' | 'storage' | 'planter',
+    isRear: boolean
+  ): { f1: string; upper: string } => {
+    if (role === 'planter') {
+      return { f1: 'Bồn cây & Tiểu cảnh vát', upper: 'Bồn hoa / Ban công vát' };
+    }
+    if (role === 'storage') {
+      return isRear
+        ? { f1: 'Kho & Bếp ướt góc vát', upper: 'Phòng kho / Thay đồ vát' }
+        : { f1: 'Kho vát âm tường', upper: 'Kho vát / Tủ đồ' };
+    }
+    return isRear
+      ? { f1: 'Bếp ướt & Tủ kho góc vát', upper: 'Phòng thay đồ / Bàn học vát' }
+      : { f1: 'Tủ âm tường vát', upper: 'Tủ quần áo âm tường vát' };
+  };
+
+  const pushClippedWedge = (
+    id: string,
+    kind: SmartWedgeZone['kind'],
+    defaultRole: 'cabinet' | 'storage' | 'planter',
+    rawPoly: Point2D[]
+  ) => {
+    if (rawPoly.length < 3) return;
+    const insetPoly = insetPolygonInward(rawPoly, 0.1);
+    const poly = isPolygonInsidePolygon(insetPoly, landPoly, 0.02) ? insetPoly : rawPoly;
+    if (!isPolygonInsidePolygon(poly, landPoly, 0.04)) return;
+    const area = r2(shoelaceArea(poly));
+    if (area < 0.45) return;
+
+    const override = wedgeOverrides?.[id];
+    if (override === 'hidden') {
+      hiddenWedgeIds.push(id);
+      return;
+    }
+    const role: 'cabinet' | 'storage' | 'planter' = override || defaultRole;
+    const xs = poly.map((p) => p.x);
+    const zs = poly.map((p) => p.z);
+    const w = r2(Math.max(...xs) - Math.min(...xs));
+    const d = r2(Math.max(...zs) - Math.min(...zs));
+    const c = polygonCentroid(poly);
+    const labels = roleLabels(role, kind === 'rear-utility');
+    // Usable linear run where cabinet depth is ergonomic (~0.6m deep), capped realistically per floor
+    const rawSpan = kind === 'rear-utility' ? w : d;
+    const linearLengthM = r2(Math.min(rawSpan, Math.max(1.2, area / 0.95), 4.5));
+
+    smartWedges.push({
+      id,
+      kind,
+      role,
+      labelFloor1: labels.f1,
+      labelUpper: labels.upper,
+      polygon: poly,
+      cx: c.x,
+      cz: c.z,
+      width: w,
+      depth: d,
+      linearLengthM,
+      areaM2: area,
+    });
+  };
+
   if (coreBounds) {
-    // 1. Rear slanted utility wedge (between coreBounds.minZ and rear slanted edge, excluding acute skylight apex)
+    // 1. Rear slanted utility wedge: shellPolygon clipped to z <= coreBounds.minZ - 0.08, minus acuteLightwell triangle!
     const rearDepth = coreBounds.minZ - polyMinZ;
-    if (rearDepth >= 0.75) {
-      const sampleZ = coreBounds.minZ - Math.min(rearDepth * 0.42, 1.35);
-      const sp = horizontalSpanAtZ(shellPolygon, sampleZ);
-      if (sp) {
-        // Shift center away from acute lightwell apex so utility area & skylight sit side-by-side cleanly!
-        let wedgeMinX = sp[0];
-        let wedgeMaxX = sp[1];
-        if (acuteLightwell) {
-          if (acuteLightwell.cx > (sp[0] + sp[1]) / 2) {
-            wedgeMaxX = Math.max(wedgeMinX + 1.2, acuteLightwell.cx - 0.6);
-          } else {
-            wedgeMinX = Math.min(wedgeMaxX - 1.2, acuteLightwell.cx + 0.6);
-          }
-        }
-        const w = r2(Math.max(1.0, wedgeMaxX - wedgeMinX));
-        const d = r2(Math.min(rearDepth, 2.4));
-        const area = r2(Math.max(1.5, (rawShellArea - (coreBounds.maxX - coreBounds.minX) * (coreBounds.maxZ - coreBounds.minZ)) * 0.52 - (acuteLightwell?.areaM2 || 0)));
-        if (area >= 1.5) {
-          smartWedges.push({
-            id: 'wedge-rear-utility',
-            kind: 'rear-utility',
-            labelFloor1: 'Khu bếp ướt & Giặt kho (tận dụng góc vát)',
-            labelUpper: 'Phòng thay đồ / Góc làm việc (tận dụng góc vát)',
-            cx: r2((wedgeMinX + wedgeMaxX) / 2),
-            cz: r2(sampleZ),
-            width: w,
-            depth: d,
-            areaM2: area,
-          });
-        }
+    if (rearDepth >= 0.7) {
+      let rearPoly = clipPolygonByHalfPlane(shellPolygon, (p) => coreBounds.minZ - 0.08 - p.z);
+      if (acuteLightwell && rearPoly.length >= 3) {
+        const p1 = acuteLightwell.vertices[1];
+        const p2 = acuteLightwell.vertices[2];
+        const apex = acuteLightwell.apex;
+        // Half-plane of line (p1 -> p2) keeping the side OPPOSITE to apex
+        const nx = -(p2.z - p1.z);
+        const nz = p2.x - p1.x;
+        const apexSign = (apex.x - p1.x) * nx + (apex.z - p1.z) * nz;
+        const keepSign = apexSign >= 0 ? -1 : 1;
+        rearPoly = clipPolygonByHalfPlane(rearPoly, (p) => keepSign * ((p.x - p1.x) * nx + (p.z - p1.z) * nz));
       }
+      pushClippedWedge('wedge-rear-utility', 'rear-utility', 'storage', rearPoly);
     }
 
-    // 2. Left & Right slanted widening strips -> Built-in flush cabinets ("Hệ tủ âm tường vát")
-    const midZ = (coreBounds.minZ + coreBounds.maxZ) / 2;
-    const midSpan = horizontalSpanAtZ(shellPolygon, midZ);
-    if (midSpan) {
-      const leftGap = coreBounds.minX - midSpan[0];
-      if (leftGap >= 0.35) {
-        const w = r2(Math.min(1.1, leftGap));
-        const d = r2(Math.max(2.0, (coreBounds.maxZ - coreBounds.minZ) * 0.62));
-        smartWedges.push({
-          id: 'wedge-cab-left',
-          kind: 'side-cabinet-left',
-          labelFloor1: 'Tủ âm tường & Kệ vát',
-          labelUpper: 'Tủ quần áo âm tường vát',
-          cx: r2(coreBounds.minX - w / 2 - 0.04),
-          cz: r2(midZ),
-          width: w,
-          depth: d,
-          areaM2: r2(w * d),
-        });
-      }
-      const rightGap = midSpan[1] - coreBounds.maxX;
-      if (rightGap >= 0.35) {
-        const w = r2(Math.min(1.1, rightGap));
-        const d = r2(Math.max(2.0, (coreBounds.maxZ - coreBounds.minZ) * 0.62));
-        smartWedges.push({
-          id: 'wedge-cab-right',
-          kind: 'side-cabinet-right',
-          labelFloor1: 'Tủ âm tường & Kho gầm vát',
-          labelUpper: 'Tủ quần áo âm tường vát',
-          cx: r2(coreBounds.maxX + w / 2 + 0.04),
-          cz: r2(midZ),
-          width: w,
-          depth: d,
-          areaM2: r2(w * d),
-        });
-      }
-    }
+    // 2. Left slanted widening pocket -> TRUE clipped polygon strictly inside shellPolygon & left of coreBounds.minX
+    let leftPoly = clipPolygonByHalfPlane(shellPolygon, (p) => coreBounds.minX - 0.06 - p.x);
+    leftPoly = clipPolygonByHalfPlane(leftPoly, (p) => p.z - (coreBounds.minZ + 0.1));
+    leftPoly = clipPolygonByHalfPlane(leftPoly, (p) => coreBounds.maxZ - 0.1 - p.z);
+    // Cap depth to ergonomic 1.25m from core wall so it behaves like a real built-in slanted cabinet/closet
+    leftPoly = clipPolygonByHalfPlane(leftPoly, (p) => p.x - (coreBounds.minX - 1.35));
+    pushClippedWedge('wedge-cab-left', 'side-cabinet-left', 'cabinet', leftPoly);
+
+    // 3. Right slanted widening pocket -> TRUE clipped polygon strictly inside shellPolygon & right of coreBounds.maxX
+    let rightPoly = clipPolygonByHalfPlane(shellPolygon, (p) => p.x - (coreBounds.maxX + 0.06));
+    rightPoly = clipPolygonByHalfPlane(rightPoly, (p) => p.z - (coreBounds.minZ + 0.1));
+    rightPoly = clipPolygonByHalfPlane(rightPoly, (p) => coreBounds.maxZ - 0.1 - p.z);
+    rightPoly = clipPolygonByHalfPlane(rightPoly, (p) => coreBounds.maxX + 1.35 - p.x);
+    pushClippedWedge('wedge-cab-right', 'side-cabinet-right', 'cabinet', rightPoly);
   }
 
   return {
@@ -573,5 +688,6 @@ export function buildIrregularShellPlan(
     frontCutZ: r2(frontCutZ),
     acuteLightwell,
     smartWedges,
+    hiddenWedgeIds,
   };
 }
