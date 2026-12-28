@@ -2435,9 +2435,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         });
         landShape.closePath();
 
+        // When Strategy C ('economical-box') builds a clean 0° rectangular house inside a strongly skewed plot,
+        // turn the irregular side yard outside the house into lush landscaped lawn instead of dead grey concrete!
+        const isEconSideGarden =
+          shouldUseSolverV2ForConfig(config) && config.irregularStrategy === 'economical-box';
+        const landBaseMat = isEconSideGarden
+          ? new THREE.MeshStandardMaterial({ color: '#7FA964', roughness: 0.92 })
+          : concreteMat;
         const landGeo = new THREE.ExtrudeGeometry(landShape, { depth: 0.14, bevelEnabled: false });
         landGeo.rotateX(-Math.PI / 2);
-        const landMesh = new THREE.Mesh(landGeo, concreteMat);
+        const landMesh = new THREE.Mesh(landGeo, landBaseMat);
         landMesh.position.y = 0.0;
         landMesh.receiveShadow = true;
         envGroup.add(landMesh);
@@ -4890,8 +4897,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             stairGroup.rotation.y = sw.cx > fCx ? -Math.PI / 2 : Math.PI / 2;
           }
 
-          const landingD = Math.min(1.0, boxD * 0.32);
-          const flightRun = Math.max(1.2, boxD - landingD - 0.12);
+          const landingD = Math.min(0.95, boxD * 0.32);
+          const flightRun = Math.max(0.72, boxD - landingD - 0.08);
           const gapW = 0.14;
           const flightW = Math.max(0.68, (boxW - gapW) / 2);
           const stepsPerFlight = 7;
@@ -8652,61 +8659,116 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         );
       }
 
-      // ================= ARCHITECTURAL FRONT GATE & SLIM PICKET FENCE =================
+      // ================= ARCHITECTURAL FRONT GATE & SLIM PICKET FENCE (STRICTLY ON USER'S REAL FRONT BOUNDARY!) =================
       if (config.hasGate) {
-        const fenceZ = D / 2 - 0.12;
+        // Compute exact front road boundary segment from landPolygon (so gate NEVER floats onto neighbor's lot on slanted plots!)
+        let gateMidX = 0;
+        let gateMidZ = D / 2 - 0.12;
+        let gateSpan = houseW;
+        let gateAngleY = 0;
+        if (config.landPolygon && config.landPolygon.length >= 3) {
+          const poly = config.landPolygon;
+          const maxLandZ = Math.max(...poly.map((p) => p.z));
+          // Pick the longest boundary edge near the front road (both endpoints within 0.85m of maxLandZ, or highest-avg-Z edge!)
+          let bestA = poly[0];
+          let bestB = poly[1];
+          let bestScore = -Infinity;
+          for (let i = 0; i < poly.length; i++) {
+            const a = poly[i];
+            const b = poly[(i + 1) % poly.length];
+            const len = Math.hypot(b.x - a.x, b.z - a.z);
+            if (len < 1.2) continue;
+            const avgZ = (a.z + b.z) / 2;
+            const bothFront = maxLandZ - a.z <= 0.6 && maxLandZ - b.z <= 0.6;
+            const score = avgZ * 10 + (bothFront ? 100 : 0) + Math.min(len, 10) * 0.5;
+            if (score > bestScore) {
+              bestScore = score;
+              bestA = a;
+              bestB = b;
+            }
+          }
+          // Order left-to-right (smaller X first) so gate always faces outward toward road (+Z)
+          const leftPt = bestA.x <= bestB.x ? bestA : bestB;
+          const rightPt = bestA.x <= bestB.x ? bestB : bestA;
+          gateMidX = (leftPt.x + rightPt.x) / 2;
+          gateMidZ = (leftPt.z + rightPt.z) / 2 - 0.1;
+          gateSpan = Math.max(2.0, Math.hypot(rightPt.x - leftPt.x, rightPt.z - leftPt.z));
+          gateAngleY = -Math.atan2(rightPt.z - leftPt.z, rightPt.x - leftPt.x);
+        }
+
+        const gateGroup = new THREE.Group();
+        gateGroup.position.set(gateMidX, 0, gateMidZ);
+        gateGroup.rotation.y = gateAngleY;
+        houseGroup.add(gateGroup);
+
         const fenceWallMat = mainWallMat;
         const picketMat = new THREE.MeshStandardMaterial({ color: '#383431', roughness: 0.5, metalness: 0.5 });
         const pillarH = 2.15;
-        const pedGateW = Math.min(1.05, houseW * 0.22);
-        const carGateW = Math.min(houseW - pedGateW - 0.95, 2.95);
+        const pillarW = gateSpan < 3.6 ? 0.24 : 0.3;
+        const leftPillarX = -gateSpan / 2 + pillarW / 2 + 0.04;
+        const rightPillarX = gateSpan / 2 - pillarW / 2 - 0.04;
+        const innerSpan = Math.max(1.2, rightPillarX - leftPillarX - pillarW);
 
-        // Left, center-divider & right architectural pillars
-        const leftPillarX = -houseW / 2 + 0.18;
-        const midPillarX = leftPillarX + pedGateW + 0.3;
-        const rightPillarX = houseW / 2 - 0.18;
-        [leftPillarX, midPillarX, rightPillarX].forEach((px) => {
-          addBox(houseGroup, 0.3, pillarH, 0.3, px, pillarH / 2, fenceZ, fenceWallMat, 'accentWall');
-          addBox(houseGroup, 0.36, 0.07, 0.36, px, pillarH + 0.035, fenceZ, trimMat, 'trim');
-        });
+        if (gateSpan < 3.5) {
+          // Compact narrow frontage (< 3.5m): Clean 2-pillar wide double gate fitting 100% inside frontage!
+          [leftPillarX, rightPillarX].forEach((px) => {
+            addBox(gateGroup, pillarW, pillarH, pillarW, px, pillarH / 2, 0, fenceWallMat, 'accentWall');
+            addBox(gateGroup, pillarW + 0.06, 0.07, pillarW + 0.06, px, pillarH + 0.035, 0, trimMat, 'trim');
+          });
+          const gW = Math.max(1.0, innerSpan - 0.08);
+          addBox(gateGroup, gW, 1.82, 0.06, 0, 0.96, 0, gateMat, 'gate');
+          for (let sl = 0; sl < 7; sl++) {
+            addBox(gateGroup, gW - 0.1, 0.03, 0.08, 0, 0.35 + sl * 0.23, 0, picketMat, 'gate');
+          }
+        } else {
+          const pedGateW = Math.min(1.05, Math.max(0.75, innerSpan * 0.24));
+          const midPillarX = leftPillarX + pillarW / 2 + pedGateW + pillarW / 2 + 0.04;
+          const availCarSpan = Math.max(1.1, rightPillarX - midPillarX - pillarW - 0.08);
+          const carGateW = Math.min(availCarSpan, 2.95);
 
-        // 1. Arched Pedestrian Gate on the left (1.0m) with slim vertical metal pickets
-        const pedCx = (leftPillarX + midPillarX) / 2;
-        addBox(houseGroup, pedGateW, 0.04, 0.04, pedCx, 1.9, fenceZ, picketMat, 'gate');
-        addBox(houseGroup, pedGateW, 0.04, 0.04, pedCx, 0.18, fenceZ, picketMat, 'gate');
-        const pedBars = 6;
-        for (let b = 0; b <= pedBars; b++) {
-          const bx = pedCx - pedGateW / 2 + 0.04 + ((pedGateW - 0.08) * b) / pedBars;
-          addBox(houseGroup, 0.024, 1.72, 0.024, bx, 1.04, fenceZ, picketMat, 'gate');
-        }
+          // Left, center-divider & right architectural pillars
+          [leftPillarX, midPillarX, rightPillarX].forEach((px) => {
+            addBox(gateGroup, pillarW, pillarH, pillarW, px, pillarH / 2, 0, fenceWallMat, 'accentWall');
+            addBox(gateGroup, pillarW + 0.06, 0.07, pillarW + 0.06, px, pillarH + 0.035, 0, trimMat, 'trim');
+          });
 
-        // 2. Slim Slatted Car Gate (center-right) — slides partially open if car is parked
-        const carGateStartX = midPillarX + 0.22;
-        const carGateCx = carGateStartX + carGateW / 2;
-        const carShiftX = config.hasCar ? carGateW * 0.48 : 0;
-        const carZ = config.hasCar ? fenceZ - 0.16 : fenceZ;
-        // Solid lower plinth + horizontal slim slats
-        addBox(houseGroup, carGateW, 1.82, 0.06, carGateCx + carShiftX, 0.96, carZ, gateMat, 'gate');
-        for (let sl = 0; sl < 7; sl++) {
-          addBox(houseGroup, carGateW - 0.12, 0.03, 0.08, carGateCx + carShiftX, 0.35 + sl * 0.23, carZ, picketMat, 'gate');
-        }
+          // 1. Pedestrian Gate on the left with slim vertical metal pickets
+          const pedCx = (leftPillarX + midPillarX) / 2;
+          addBox(gateGroup, pedGateW, 0.04, 0.04, pedCx, 1.9, 0, picketMat, 'gate');
+          addBox(gateGroup, pedGateW, 0.04, 0.04, pedCx, 0.18, 0, picketMat, 'gate');
+          const pedBars = 6;
+          for (let b = 0; b <= pedBars; b++) {
+            const bx = pedCx - pedGateW / 2 + 0.04 + ((pedGateW - 0.08) * b) / pedBars;
+            addBox(gateGroup, 0.024, 1.72, 0.024, bx, 1.04, 0, picketMat, 'gate');
+          }
 
-        // 3. Remaining right-side low perimeter curb + slim vertical pickets
-        const remStart = carGateStartX + carGateW + 0.1;
-        const remW = rightPillarX - 0.18 - remStart;
-        if (remW > 0.28) {
-          const remCx = remStart + remW / 2;
-          addBox(houseGroup, remW, 0.62, 0.2, remCx, 0.33, fenceZ, fenceWallMat, 'mainWall');
-          addBox(houseGroup, remW, 0.035, 0.035, remCx, 1.82, fenceZ, picketMat);
-          const pCount = Math.max(3, Math.round(remW / 0.16));
-          for (let i = 0; i <= pCount; i++) {
-            const px = remStart + 0.05 + ((remW - 0.1) * i) / pCount;
-            addBox(houseGroup, 0.022, 1.2, 0.022, px, 1.22, fenceZ, picketMat);
+          // 2. Slim Slatted Car Gate (center-right) — slides partially open if car is parked
+          const carGateStartX = midPillarX + pillarW / 2 + 0.04;
+          const carGateCx = carGateStartX + carGateW / 2;
+          const carShiftX = config.hasCar ? Math.min(carGateW * 0.42, availCarSpan - carGateW + 0.25) : 0;
+          const carZ = config.hasCar ? -0.16 : 0;
+          addBox(gateGroup, carGateW, 1.82, 0.06, carGateCx + carShiftX, 0.96, carZ, gateMat, 'gate');
+          for (let sl = 0; sl < 7; sl++) {
+            addBox(gateGroup, carGateW - 0.12, 0.03, 0.08, carGateCx + carShiftX, 0.35 + sl * 0.23, carZ, picketMat, 'gate');
+          }
+
+          // 3. Remaining right-side low perimeter curb + slim vertical pickets
+          const remStart = carGateStartX + carGateW + 0.06;
+          const remW = rightPillarX - pillarW / 2 - 0.04 - remStart;
+          if (remW > 0.28) {
+            const remCx = remStart + remW / 2;
+            addBox(gateGroup, remW, 0.62, 0.2, remCx, 0.33, 0, fenceWallMat, 'mainWall');
+            addBox(gateGroup, remW, 0.035, 0.035, remCx, 1.82, 0, picketMat);
+            const pCount = Math.max(3, Math.round(remW / 0.16));
+            for (let i = 0; i <= pCount; i++) {
+              const px = remStart + 0.05 + ((remW - 0.1) * i) / pCount;
+              addBox(gateGroup, 0.022, 1.2, 0.022, px, 1.22, 0, picketMat);
+            }
           }
         }
       }
 
-      // ================= TREES / GARDEN (Selectable, Draggable, Resizable, Removable & STRICTLY clamped inside lot bounds!) =================
+      // ================= TREES / GARDEN (Selectable, Draggable, Resizable, Removable & STRICTLY clamped inside lot polygon!) =================
       const hiddenYardSet = new Set(interiorCfg.hiddenObjects || []);
       if (config.hasGarden && !hiddenYardSet.has('gardenTree')) {
         const trunkMat = new THREE.MeshStandardMaterial({ color: '#6E4F3A', roughness: 0.9 });
@@ -8714,9 +8776,27 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const gScale = Math.max(0.5, Math.min(1.4, interiorCfg.gardenTreeScale ?? 1.0));
         const gOff = interiorCfg.objectOffsets?.gardenTree || { dx: 0, dz: 0, rotY: 0 };
 
+        // Helper: exact horizontal span [minX, maxX] inside custom landPolygon at given Z (prevents yard trees from floating on neighbor's lot!)
+        const getLandSpanAtZ = (zVal: number): [number, number] => {
+          if (!config.landPolygon || config.landPolygon.length < 3) return [-W / 2, W / 2];
+          const xs: number[] = [];
+          const poly = config.landPolygon;
+          for (let i = 0; i < poly.length; i++) {
+            const a = poly[i];
+            const b = poly[(i + 1) % poly.length];
+            if ((a.z <= zVal && b.z > zVal) || (b.z <= zVal && a.z > zVal)) {
+              const t = (zVal - a.z) / (b.z - a.z);
+              xs.push(a.x + t * (b.x - a.x));
+            }
+          }
+          if (xs.length < 2) return [entranceCx - entranceW / 2, entranceCx + entranceW / 2];
+          xs.sort((u, v) => u - v);
+          return [xs[0], xs[xs.length - 1]];
+        };
+
         // Base canopy radius strictly inside fence (fenceZ = D/2 - 0.15) & clear of parked car/garage!
         const fenceInnerZ = D / 2 - 0.22;
-        const availYardD = Math.max(0.6, fenceInnerZ - frontZ - 0.25);
+        const availYardD = Math.max(0.6, fenceInnerZ - entranceFrontZ - 0.25);
         const hasParkedCar = Boolean(config.hasCar || config.hasGarage);
         const maxFrontR = Math.max(0.24, Math.min(hasParkedCar ? 0.42 : 0.56, availYardD * 0.28));
         const crownR = maxFrontR * gScale;
@@ -8730,14 +8810,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
         // Compute parked car side so trees NEVER touch car roof!
         const f1MainDoorForTree = buildingLayouts[0]?.doors?.find((d) => d.kind === 'main');
-        const mainDoorXForTree = f1MainDoorForTree ? f1MainDoorForTree.x : 0;
-        const carSideSignForTree = mainDoorXForTree <= 0.1 ? 1 : -1;
+        const mainDoorXForTree = f1MainDoorForTree ? f1MainDoorForTree.x : entranceCx;
+        const carSideSignForTree = mainDoorXForTree <= entranceCx + 0.1 ? 1 : -1;
 
         const addYardTree = (rawTx: number, rawTz: number, localScale = 1) => {
           const r = Math.min(0.62, crownR * localScale);
-          // Hard-clamp strictly inside lot boundaries AND strictly behind the front fence (fenceInnerZ - r - 0.16)!
-          const tx = Math.max(-W / 2 + r + 0.18, Math.min(W / 2 - r - 0.18, rawTx));
-          const tz = Math.max(frontZ + r + 0.22, Math.min(fenceInnerZ - r - 0.18, rawTz));
+          const tz = Math.max(entranceFrontZ + r + 0.22, Math.min(fenceInnerZ - r - 0.18, rawTz));
+          const [spanMinX, spanMaxX] = getLandSpanAtZ(tz);
+          if (spanMaxX - spanMinX < r * 2 + 0.3) return;
+          const tx = Math.max(spanMinX + r + 0.22, Math.min(spanMaxX - r - 0.22, rawTx));
           const trunkH = 1.05 * localScale * gScale;
           const trunk = new THREE.Mesh(
             new THREE.CylinderGeometry(0.075 * localScale * gScale, 0.1 * localScale * gScale, trunkH, 8),
