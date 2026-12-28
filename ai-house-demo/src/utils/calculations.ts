@@ -4,6 +4,8 @@ import { computeBuildingLayout } from './roomLayout';
 import { computeAuxiliaryFloorLayouts } from './layoutEngine';
 import { computePolygonArea, getActualFrontageWidth, isIrregularLandPolygon } from './landPolygon';
 import { buildIrregularShellPlan, IrregularShellPlan, isPolygonInsidePolygon, isRectInsidePolygon } from './layoutEngine/polygonSolver';
+import { shouldUseSolverV2ForConfig, solveIrregularConfigV2 } from './solverV2/adapterV2';
+import { getSolverFeatureFlags } from './solverV2/featureFlags';
 
 /**
  * SINGLE SOURCE OF TRUTH for floor structural area (used identically by 2D, Share page, Validator & Cost Engine).
@@ -190,6 +192,17 @@ export function validateDesignForSave(config: HouseConfig): {
   }
   if (config.bathrooms >= 1 && actualBathrooms === 0) {
     errors.push(`Thiết kế đang bị mất hết nhà vệ sinh (yêu cầu ${config.bathrooms} WC, hiện có 0 WC).`);
+  }
+
+  // 4. Independent Solver V2 Hard Validator check when Solver V2 is active for irregular plots
+  if (shouldUseSolverV2ForConfig(config)) {
+    const v2 = solveIrregularConfigV2(config);
+    for (const e of v2.validation.errors) {
+      if (!errors.includes(e.message)) errors.push(e.message);
+    }
+    for (const w of v2.validation.warnings) {
+      if (!warnings.includes(w.message)) warnings.push(w.message);
+    }
   }
 
   return { canSave: errors.length === 0, errors, warnings };
@@ -885,6 +898,81 @@ export function calculatePaintEstimate(
   const areaFormulaNote = hasUnevenFloors
     ? `Tổng sàn thực (${perFloorAreas.map((a, i) => `T${i + 1}: ${a}m²`).join(' + ')}) + ${Math.round(foundationExtra * 100)}% móng + ${roofLabelFormula} = ${totalFloorM2} m² quy đổi`
     : `${Math.round(floor1Area * 10) / 10} m²/sàn × (${Math.round(effectiveStructuralFloors * 100) / 100} tầng${mezzanineFloorFactor > 0 ? ` + ${mezzanineFloorFactor} lửng` : ''} + ${Math.round(foundationExtra * 100)}% móng + ${roofLabelFormula}) = ${totalFloorM2} m² quy đổi`;
+
+  // Solver V2 Single-Source Cost Derivation (ONLY for irregular plots when solverV2Enabled & estimateV2Enabled!)
+  const flags = getSolverFeatureFlags();
+  if (flags.estimateV2Enabled && shouldUseSolverV2ForConfig(config)) {
+    const cabUnitRes = getResolvedPrice(pricingList, { code: 'interior_slanted_cabinet_md', companyId }, 2_200_000);
+    const openUnitRes = getResolvedPrice(pricingList, { code: 'irregular_planter_m2', companyId }, 1_500_000);
+    const v2 = solveIrregularConfigV2(config, {
+      rates: {
+        turnkeyEnclosedM2VND: buildMinM2,
+        openZoneM2VND: openUnitRes.value,
+        cabinetLinearMVND: cabUnitRes.value,
+        foundationFactor: foundationExtra,
+        roofFactor: roofExtra,
+      },
+    });
+    const v2Lines: CostLineItem[] = v2.derived.costLines.map((ln) => ({
+      id: ln.id,
+      label: ln.label,
+      category: ln.id === 'v2-turnkey-enclosed' ? 'construction' : 'finishing',
+      quantity: ln.quantity,
+      unit: ln.unit,
+      unitPriceVND: ln.unitPriceVND,
+      subtotalVND: ln.subtotalVND,
+    }));
+    const v2ExtraLines = costBreakdown.filter(
+      (r) => r.id !== 'irregular-side-cabinets' && r.id !== 'irregular-planters'
+    );
+    const v2ExtraSum = v2ExtraLines.reduce((s, r) => s + r.subtotalVND, 0);
+    const v2AllLines: CostLineItem[] = [
+      ...v2Lines,
+      ...(railingLengthM > 0
+        ? [
+            {
+              id: 'finishing-railing',
+              label: railRes.entry?.name || `Lan can an toàn (${railStyle === 'iron' ? 'Sắt' : railStyle === 'wood' ? 'Gỗ' : 'Kính'})`,
+              category: 'finishing' as const,
+              pricingMaterialId: railRes.entry?.id,
+              pricingCode: railRes.entry?.code || 'finishing_railing_md',
+              quantity: railingLengthM,
+              unit: 'md',
+              unitPriceVND: railRes.value,
+              subtotalVND: estimatedRailingCostVND,
+              isCompanyCustom: Boolean(railRes.entry?.owner_company_id),
+            },
+          ]
+        : []),
+      ...v2ExtraLines,
+    ];
+    const v2MinTotal = v2.derived.totalCostVND + estimatedRailingCostVND + v2ExtraSum;
+    const maxRatio = buildMinM2 > 0 ? buildMaxM2 / buildMinM2 : 1.25;
+    const v2TurnkeySub = v2Lines[0]?.subtotalVND || 0;
+    const v2MaxTotal = Math.round(v2MinTotal + v2TurnkeySub * Math.max(0, maxRatio - 1));
+    const fl1V2 = v2.derived.floors[0];
+    const v2FormulaNote = fl1V2
+      ? `[Solver V2] Sàn kín ${v2.derived.totalEnclosedAreaM2}m² (${v2.derived.floors.length}T, ${fl1V2.enclosedFloorAreaM2}m²/T) + Vùng mở ${v2.derived.totalOpenAreaM2}m² · Sai số phân hoạch ${fl1V2.partitionDriftPct}%`
+      : areaFormulaNote;
+
+    return {
+      exteriorWallAreaM2,
+      interiorWallAreaM2,
+      deductedOpeningsM2,
+      primerLiters,
+      topcoatLiters,
+      buckets18L,
+      buckets5L,
+      estimatedPaintCostVND,
+      railingLengthM,
+      estimatedRailingCostVND,
+      catalogItemsCostVND,
+      estimatedBuildCostMinVND: v2MinTotal,
+      estimatedBuildCostMaxVND: v2MaxTotal,
+      areaFormulaNote: v2FormulaNote,
+      costBreakdown: v2AllLines,
+    };
+  }
 
   // Exact-sum breakdown: ONLY items summed into estimatedBuildCostMinVND (Paint is already included in turnkey package & displayed separately!)
   const fullBreakdown: CostLineItem[] = [

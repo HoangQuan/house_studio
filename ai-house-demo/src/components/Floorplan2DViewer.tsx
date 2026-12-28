@@ -5,6 +5,7 @@ import { computePolygonArea, edgeLength, getActualFrontageWidth, getPolygonBound
 import { buildIrregularShellPlan, IrregularWedgeRole, isPointInPolygon, isPolygonInsidePolygon, isRectInsidePolygon } from '../utils/layoutEngine/polygonSolver';
 import { computeIrregularPlotMetrics } from '../utils/layoutEngine/irregularOptimizer';
 import { getFloorSpaceAudit, getUnifiedFloorAreaM2 } from '../utils/calculations';
+import { shouldUseSolverV2ForConfig, solveIrregularConfigV2 } from '../utils/solverV2/adapterV2';
 import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
@@ -115,6 +116,10 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
       config.irregularWedgeOverrides
     );
   }, [customPoly, config.frontSetback, floorLayout.bounds, config.irregularWedgeOverrides]);
+  const v2Solve = useMemo(
+    () => (shouldUseSolverV2ForConfig(config) ? solveIrregularConfigV2(config) : null),
+    [config]
+  );
   const irregularMetrics = useMemo(() => {
     if (!customPoly || !activeIrregularShell) return null;
     return computeIrregularPlotMetrics(customPoly, config.frontSetback, floorLayout.bounds, activeIrregularShell, layouts);
@@ -355,6 +360,14 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
           severity: 'error',
           message: `Tầng ${activeFloorNum}: Diện tích sàn (${unifiedArea}m²) lớn hơn diện tích đất (${landArea}m²)`,
         });
+      }
+      if (v2Solve) {
+        for (const ve of v2Solve.validation.errors) {
+          if (ve.floor != null && ve.floor !== activeFloorNum) continue;
+          if (!issues.some((i) => i.message === ve.message)) {
+            issues.push({ severity: 'error', message: `[V2] ${ve.message}` });
+          }
+        }
       }
       if (activeFloorNum > 1 && config.hasBalcony && floorLayout.bounds.width > trueFrontage + 0.35) {
         issues.push({
@@ -849,8 +862,50 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
         </div>
       )}
 
-      {/* Irregular Plot Spatial Efficiency & Dead-Area Explainability Bar */}
-      {irregularMetrics && (
+      {/* Irregular Plot Spatial Efficiency & Dead-Area Explainability Bar (Reads directly from Solver V2 when active!) */}
+      {v2Solve ? (
+        (() => {
+          const d = v2Solve.derived;
+          const flV2 = d.floors.find((f) => f.floor === activeFloorNum) || d.floors[0];
+          return (
+            <div className="px-3 py-1.5 bg-gradient-to-r from-emerald-50/80 via-stone-50 to-sky-50/70 border-b border-stone-200 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-700 text-white font-bold text-[10px]">
+                ⚡ Solver V2 (mm)
+              </span>
+              {flV2 && (
+                <span className="text-stone-800">
+                  Sàn kín T{flV2.floor}: <strong>{flV2.enclosedFloorAreaM2}m²</strong> · Mở: <strong>{flV2.openFloorAreaM2}m²</strong>
+                </span>
+              )}
+              <span className="text-stone-700">
+                Tận dụng đất: <strong>{d.landUtilization.pct}%</strong> ({d.landUtilization.numeratorM2}/{d.landUtilization.denominatorM2}m²)
+              </span>
+              <span className="text-emerald-800">
+                Tận dụng nêm: <strong>{d.wedgeUtilization.pct}%</strong> ({d.wedgeUtilization.numeratorM2}/{d.wedgeUtilization.denominatorM2}m²)
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-semibold ${
+                  d.deadAreaRatio.pct <= 5
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : d.deadAreaRatio.pct <= 10
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-rose-100 text-rose-800'
+                }`}
+              >
+                Diện tích chết: {d.deadAreaRatio.pct}% ({d.deadAreaRatio.numeratorM2}/{d.deadAreaRatio.denominatorM2}m²)
+              </span>
+              <span className="text-stone-700">
+                Phòng chính: <strong>{d.mainRoomEfficiency.pct}%</strong> ({d.mainRoomEfficiency.numeratorM2}/{d.mainRoomEfficiency.denominatorM2}m²)
+              </span>
+              {flV2 && (
+                <span className="text-[10px] text-emerald-700 font-semibold">
+                  ✓ Sai số phân hoạch: {flV2.partitionDriftPct}%
+                </span>
+              )}
+            </div>
+          );
+        })()
+      ) : irregularMetrics && (
         <div className="px-3 py-1.5 bg-gradient-to-r from-emerald-50/70 via-stone-50 to-amber-50/60 border-b border-stone-200 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
           <span className="font-bold text-stone-800">📐 Chỉ số đất méo:</span>
           <span className="text-stone-700">

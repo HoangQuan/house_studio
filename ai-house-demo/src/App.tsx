@@ -105,7 +105,7 @@ import {
   OptimizerWeights,
   ParetoProfileId,
 } from './utils/layoutEngine/irregularOptimizer';
-import { getSolverFeatureFlags } from './utils/solverV2/featureFlags';
+import { getSolverFeatureFlags, setSolverFeatureFlags } from './utils/solverV2/featureFlags';
 import {
   applyRoomActionsWithValidation,
   computeBuildingLayout,
@@ -1323,6 +1323,7 @@ export default function App() {
   const [activeIrregularOptionId, setActiveIrregularOptionId] = useState<ParetoProfileId | null>(null);
   const [showParetoPanel, setShowParetoPanel] = useState(true);
   const [expandedScoreOptId, setExpandedScoreOptId] = useState<ParetoProfileId | null>(null);
+  const [solverV2Active, setSolverV2Active] = useState<boolean>(() => getSolverFeatureFlags().solverV2Enabled);
 
   const effectiveOptimizerWeights = useMemo<OptimizerWeights>(() => {
     const base: OptimizerWeights = { ...DEFAULT_OPTIMIZER_WEIGHTS };
@@ -3110,9 +3111,29 @@ export default function App() {
                       A/B/C
                     </span>
                     <div className="min-w-0">
-                      <h3 className="text-xs sm:text-sm font-bold text-stone-900 truncate">
-                        So sánh Phương án Tối ưu Đất méo ({irregularPareto.options.length} phương án Pareto)
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-xs sm:text-sm font-bold text-stone-900 truncate">
+                          So sánh Phương án Tối ưu Đất méo ({irregularPareto.options.length} phương án Pareto)
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !solverV2Active;
+                            setSolverFeatureFlags({ solverV2Enabled: next, estimateV2Enabled: next });
+                            setSolverV2Active(next);
+                            setConfig((prev) => ({ ...prev }));
+                            showToast(next ? '⚡ Đã bật Solver V2 (phân hoạch mm)' : '↩️ Đã chuyển về Solver V1 (Kill Switch)');
+                          }}
+                          title="Chuyển nhanh giữa Solver V2 (phân hoạch mm) và Solver V1 dự phòng"
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer transition-all ${
+                            solverV2Active
+                              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                              : 'bg-stone-200 text-stone-700 hover:bg-stone-300'
+                          }`}
+                        >
+                          {solverV2Active ? '⚡ Solver V2 (Bấm để về V1)' : 'Solver V1 (Bấm để bật V2)'}
+                        </button>
+                      </div>
                       <p className="text-[11px] text-stone-500 truncate">
                         Chấm điểm đa mục tiêu theo diện tích sử dụng, vùng nêm, diện tích chết, sáng thoáng &amp; chi phí
                       </p>

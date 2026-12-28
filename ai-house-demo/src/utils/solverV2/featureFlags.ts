@@ -12,11 +12,11 @@ export interface SolverFeatureFlags {
 }
 
 const DEFAULT_FLAGS: SolverFeatureFlags = {
-  solverV2Enabled: false, // Kill switch OFF by default — enable via canary/localStorage/query param
+  solverV2Enabled: true, // Enabled as default for irregular plots (rollback anytime via ?solverV2=0 or UI toggle)
   irregularLotEnabled: true,
   paretoOptionsEnabled: true,
-  estimateV2Enabled: false,
-  shadowModeEnabled: true, // Runs v2 alongside v1 silently for diff telemetry
+  estimateV2Enabled: true,
+  shadowModeEnabled: true, // Keeps shadow diff telemetry active alongside v1
 };
 
 const STORAGE_KEY = 'ngoinhaso_solver_flags_v2';
