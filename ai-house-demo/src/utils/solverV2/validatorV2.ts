@@ -12,7 +12,7 @@ import {
   ValidationReportV2,
 } from './types';
 
-export const VALIDATOR_V2_VERSION = '2.0.0';
+export const VALIDATOR_V2_VERSION = '2.1.0-real-openings';
 
 /**
  * INDEPENDENT HARD VALIDATOR V2 (Section 6 & Section 9.1).
@@ -144,10 +144,22 @@ export function validateFloorPlanV2(
       }
     }
 
-    // 2e. Circulation reachability (every room reachable from corridor/stair/outside without crossing bedroom/WC)
+    // 2e. REAL GEOMETRIC CIRCULATION BFS built 100% from `model.openings` (NEVER trusts solver `accessCellIds`!)
+    const flOpenings = model.openings.filter(
+      (op) => op.floor === fl && (op.type === 'door' || op.type === 'open-passage')
+    );
+    const adj = new Map<string, string[]>();
+    for (const op of flOpenings) {
+      if (op.toCellId === 'outside') continue;
+      if (!adj.has(op.fromCellId)) adj.set(op.fromCellId, []);
+      if (!adj.has(op.toCellId)) adj.set(op.toCellId, []);
+      adj.get(op.fromCellId)!.push(op.toCellId);
+      adj.get(op.toCellId)!.push(op.fromCellId);
+    }
+
     const cellsById = new Map(flCells.map((c) => [c.id, c]));
     const roots = flCells.filter(
-      (c) => c.kind === 'corridor' || c.kind === 'stair' || c.roomType === 'living'
+      (c) => c.kind === 'corridor' || c.kind === 'stair' || (fl === 1 && c.roomType === 'living')
     );
     const visited = new Set<string>(roots.map((r) => r.id));
     const queue = [...roots];
@@ -156,7 +168,7 @@ export function validateFloorPlanV2(
       // Private rooms (bedroom, wc) cannot act as transit corridors to other rooms!
       const isPrivateTransitBlocker = cur.roomType === 'bedroom' || cur.kind === 'wc';
       if (isPrivateTransitBlocker) continue;
-      for (const nxtId of cur.accessCellIds) {
+      for (const nxtId of adj.get(cur.id) || []) {
         if (!visited.has(nxtId) && cellsById.has(nxtId)) {
           visited.add(nxtId);
           queue.push(cellsById.get(nxtId)!);
@@ -167,7 +179,22 @@ export function validateFloorPlanV2(
       if ((c.kind === 'room' || c.kind === 'wc') && !visited.has(c.id)) {
         pushErr(
           'UNREACHABLE_ROOM',
-          `Tầng ${fl}: Phòng "${c.label}" không có đường tiếp cận độc lập (bị cô lập hoặc phải đi xuyên phòng ngủ/WC).`,
+          `Tầng ${fl}: Phòng "${c.label}" không có cửa mở thật trên tường chung (bị cô lập hoặc phải đi xuyên phòng ngủ/WC).`,
+          fl,
+          c.id
+        );
+      }
+    }
+
+    // 2f. Real Natural Daylight Check on primary living/bedroom spaces (window on exterior or adjacent open zone)
+    const flWindows = new Set(
+      model.openings.filter((op) => op.floor === fl && op.type === 'window').map((op) => op.fromCellId)
+    );
+    for (const c of flCells) {
+      if (c.kind === 'room' && (c.roomType === 'living' || c.roomType === 'bedroom') && !flWindows.has(c.id)) {
+        pushWarn(
+          'NO_DAYLIGHT_WINDOW',
+          `Tầng ${fl}: Phòng "${c.label}" chưa có cửa sổ trực tiếp ra ngoài hoặc giếng trời.`,
           fl,
           c.id
         );

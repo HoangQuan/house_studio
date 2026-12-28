@@ -343,7 +343,7 @@ import { computeAuxiliaryFloorLayouts } from '../utils/layoutEngine';
 import { isIrregularLandPolygon } from '../utils/landPolygon';
 import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
 import { getUnifiedFloorAreaM2 } from '../utils/calculations';
-import { shouldUseSolverV2ForConfig } from '../utils/solverV2/adapterV2';
+import { getV2ShellPolygonM, getV2WedgeRenderItems, shouldUseSolverV2ForConfig, solveIrregularConfigV2 } from '../utils/solverV2/adapterV2';
 import { validateRoofTumBlocks } from '../utils/roofTumBlocks';
 import {
   fetchPublicCatalogAssets,
@@ -2462,8 +2462,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
       // Front yard paving + lighter pedestrian walkway strip (rectangular plots only; irregular plots build full polygon shell + acute skylight!)
       const hasIrregularPlot = isIrregularLandPolygon(config.landPolygon);
+      const v2Solve3D = shouldUseSolverV2ForConfig(config) ? solveIrregularConfigV2(config) : null;
       const irregularShell3D =
-        hasIrregularPlot && config.landPolygon && buildingLayouts[0]
+        !v2Solve3D && hasIrregularPlot && config.landPolygon && buildingLayouts[0]
           ? buildIrregularShellPlan(
               config.landPolygon,
               config.frontSetback,
@@ -2632,7 +2633,94 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const fLeftX = flBounds ? flBounds.minX : -houseW / 2;
         const fRightX = flBounds ? flBounds.maxX : houseW / 2;
 
-        // Full-Utilization Polygon Building Shell (ONLY for irregular plots — zero impact on rectangular houses!):
+        // PURE SOLVER V2.1 3D SHELL & DISJOINT WEDGE EXTRUSION (100% synced with 2D & Cost!)
+        if (v2Solve3D && v2Solve3D.model.buildableEnvelope.length >= 3) {
+          const sp = getV2ShellPolygonM(v2Solve3D);
+          const v2FrontCutZ = Math.max(...sp.map((p) => p.z));
+          const shellShape = new THREE.Shape();
+          sp.forEach((pt, idx) => {
+            if (idx === 0) shellShape.moveTo(pt.x, -pt.z);
+            else shellShape.lineTo(pt.x, -pt.z);
+          });
+          shellShape.closePath();
+
+          const shellFloorGeo = new THREE.ExtrudeGeometry(shellShape, { depth: 0.14, bevelEnabled: false });
+          shellFloorGeo.rotateX(-Math.PI / 2);
+          const shellFloorMesh = new THREE.Mesh(shellFloorGeo, f === 0 ? tileFloorMat : woodFloorMat);
+          shellFloorMesh.position.y = yBase - 0.02;
+          shellFloorMesh.receiveShadow = true;
+          shellFloorMesh.userData.walkableFloor = true;
+          shellFloorMesh.userData.floorNumber = f + 1;
+          houseGroup.add(shellFloorMesh);
+
+          for (let ei = 0; ei < sp.length; ei++) {
+            const a = sp[ei];
+            const b = sp[(ei + 1) % sp.length];
+            const len = Math.hypot(b.x - a.x, b.z - a.z);
+            if (len < 0.25) continue;
+            const isFrontCutEdge = Math.abs(a.z - v2FrontCutZ) < 0.18 && Math.abs(b.z - v2FrontCutZ) < 0.18;
+            if (isFrontCutEdge) continue;
+            const wallMesh = new THREE.Mesh(new THREE.BoxGeometry(len, wallDisplayH, 0.18), mainWallMat);
+            wallMesh.position.set((a.x + b.x) / 2, wallDisplayMid, (a.z + b.z) / 2);
+            wallMesh.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
+            wallMesh.castShadow = true;
+            wallMesh.receiveShadow = true;
+            houseGroup.add(wallMesh);
+          }
+
+          if (cameraViewMode !== 'exterior') {
+            const v2Wedges = getV2WedgeRenderItems(v2Solve3D, f + 1);
+            const cabMat = new THREE.MeshStandardMaterial({ color: '#C49A6C', roughness: 0.55 });
+            const storMat = new THREE.MeshStandardMaterial({ color: '#D6CFC7', roughness: 0.52 });
+            const openSlabMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.78 });
+            const leafMat = new THREE.MeshStandardMaterial({ color: '#3F7D3A', roughness: 0.85 });
+            const skyMat = new THREE.MeshStandardMaterial({ color: '#7DD3FC', transparent: true, opacity: 0.32, roughness: 0.1 });
+
+            v2Wedges.forEach((w) => {
+              if (w.kind === 'unassigned' || w.polygonM.length < 3) return;
+              const wShape = new THREE.Shape();
+              w.polygonM.forEach((pt, idx) => {
+                if (idx === 0) wShape.moveTo(pt.x, -pt.z);
+                else wShape.lineTo(pt.x, -pt.z);
+              });
+              wShape.closePath();
+
+              const isLight = w.kind === 'lightwell';
+              const isOpen = !w.enclosed;
+              const h = isLight ? 0.06 : isOpen ? 0.08 : w.kind === 'cabinet' ? Math.min(wallDisplayH - 0.2, 2.15) : 0.88;
+              const mat = isLight ? skyMat : isOpen ? openSlabMat : w.kind === 'cabinet' ? cabMat : storMat;
+              const g = new THREE.ExtrudeGeometry(wShape, { depth: h, bevelEnabled: false });
+              g.rotateX(-Math.PI / 2);
+              const mesh = new THREE.Mesh(g, mat);
+              mesh.position.y = yBase + 0.12;
+              mesh.receiveShadow = true;
+              houseGroup.add(mesh);
+
+              if ((isOpen || isLight) && f === 0) {
+                const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 1), leafMat);
+                bush.position.set(w.cx, yBase + 0.55, w.cz);
+                houseGroup.add(bush);
+              }
+              if (isCutawayTop) {
+                const wLbl = createRoomLabelSprite(w.label, `${w.areaM2} m²`, 0.5);
+                wLbl.position.set(w.cx, yBase + wallDisplayH + 0.3, w.cz);
+                houseGroup.add(wLbl);
+              }
+            });
+          }
+
+          if (f === visibleFloors - 1 && cameraViewMode === 'exterior') {
+            const roofSlabGeo = new THREE.ExtrudeGeometry(shellShape, { depth: 0.24, bevelEnabled: false });
+            roofSlabGeo.rotateX(-Math.PI / 2);
+            const roofSlab = new THREE.Mesh(roofSlabGeo, roofMat);
+            roofSlab.position.y = yBase + fH;
+            roofSlab.castShadow = true;
+            roofSlab.receiveShadow = true;
+            houseGroup.add(roofSlab);
+          }
+        }
+
+        // Full-Utilization Polygon Building Shell (V1 Fallback when solverV2Enabled === false):
         // Extrudes floor slab, slanted boundary exterior walls, roof cap, built-in slanted cabinets & acute-corner skylight!
         if (irregularShell3D && irregularShell3D.shellPolygon.length >= 3) {
           const sp = irregularShell3D.shellPolygon;

@@ -317,3 +317,161 @@ export function polygonCentroidMm(poly: PolygonMm): PointMm {
   }
   return { x: Math.round(sx / poly.length), y: Math.round(sy / poly.length) };
 }
+
+/**
+ * Rotates a point / polygon in integer mm around `pivot` by `angleRad`.
+ */
+export function rotatePointMm(pt: PointMm, angleRad: number, pivot: PointMm): PointMm {
+  const c = Math.cos(angleRad);
+  const s = Math.sin(angleRad);
+  const dx = pt.x - pivot.x;
+  const dy = pt.y - pivot.y;
+  return {
+    x: Math.round(pivot.x + dx * c - dy * s),
+    y: Math.round(pivot.y + dx * s + dy * c),
+  };
+}
+
+export function rotatePolygonMm(poly: PolygonMm, angleRad: number, pivot: PointMm): PolygonMm {
+  if (Math.abs(angleRad) < 1e-4) return poly.map((p) => ({ x: p.x, y: p.y }));
+  return cleanPolygonMm(poly.map((p) => rotatePointMm(p, angleRad, pivot)));
+}
+
+/**
+ * Exact horizontal interior span [minX, maxX] of `poly` at scanline `yMm`.
+ */
+export function horizontalSpanAtYMm(poly: PolygonMm, yMm: number): [number, number] | null {
+  const xs: number[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    if ((a.y <= yMm && b.y > yMm) || (b.y <= yMm && a.y > yMm)) {
+      const t = (yMm - a.y) / (b.y - a.y);
+      xs.push(a.x + t * (b.x - a.x));
+    }
+  }
+  if (xs.length < 2) return null;
+  xs.sort((u, v) => u - v);
+  let best: [number, number] = [Math.round(xs[0]), Math.round(xs[1])];
+  let bestLen = xs[1] - xs[0];
+  for (let k = 0; k + 1 < xs.length; k += 2) {
+    const len = xs[k + 1] - xs[k];
+    if (len > bestLen) {
+      bestLen = len;
+      best = [Math.round(xs[k]), Math.round(xs[k + 1])];
+    }
+  }
+  return bestLen >= 200 ? best : null;
+}
+
+/**
+ * Finds the longest real collinear shared wall segment between two polygons (`polyA` and `polyB`).
+ * Works for BOTH axis-aligned AND rotated/slanted polygons!
+ */
+export function extractSharedWallSegmentMm(
+  polyA: PolygonMm,
+  polyB: PolygonMm,
+  minOverlapMm = 650,
+  distTolMm = 75
+): { segment: [PointMm, PointMm]; lengthMm: number } | null {
+  if (polyA.length < 3 || polyB.length < 3) return null;
+  let best: { segment: [PointMm, PointMm]; lengthMm: number } | null = null;
+
+  for (let i = 0; i < polyA.length; i++) {
+    const a1 = polyA[i];
+    const a2 = polyA[(i + 1) % polyA.length];
+    const adx = a2.x - a1.x;
+    const ady = a2.y - a1.y;
+    const aLen = Math.hypot(adx, ady);
+    if (aLen < minOverlapMm) continue;
+    const ux = adx / aLen;
+    const uy = ady / aLen;
+
+    for (let j = 0; j < polyB.length; j++) {
+      const b1 = polyB[j];
+      const b2 = polyB[(j + 1) % polyB.length];
+      const bdx = b2.x - b1.x;
+      const bdy = b2.y - b1.y;
+      const bLen = Math.hypot(bdx, bdy);
+      if (bLen < minOverlapMm) continue;
+
+      // Parallelism check (|cross| <= sin(4°))
+      const cross = Math.abs((ux * bdy - uy * bdx) / bLen);
+      if (cross > 0.08) continue;
+
+      // Perpendicular distance from b1 & b2 to line (a1 -> a2)
+      const perp1 = Math.abs((b1.x - a1.x) * -uy + (b1.y - a1.y) * ux);
+      const perp2 = Math.abs((b2.x - a1.x) * -uy + (b2.y - a1.y) * ux);
+      if (perp1 > distTolMm || perp2 > distTolMm) continue;
+
+      // Project b1 & b2 onto a1 -> a2 parameter t in [0, aLen]
+      const t1 = (b1.x - a1.x) * ux + (b1.y - a1.y) * uy;
+      const t2 = (b2.x - a1.x) * ux + (b2.y - a1.y) * uy;
+      const ovStart = Math.max(0, Math.min(t1, t2));
+      const ovEnd = Math.min(aLen, Math.max(t1, t2));
+      const ovLen = ovEnd - ovStart;
+      if (ovLen >= minOverlapMm && (!best || ovLen > best.lengthMm)) {
+        best = {
+          segment: [
+            { x: Math.round(a1.x + ux * ovStart), y: Math.round(a1.y + uy * ovStart) },
+            { x: Math.round(a1.x + ux * ovEnd), y: Math.round(a1.y + uy * ovEnd) },
+          ],
+          lengthMm: Math.round(ovLen),
+        };
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Finds the longest edge of `cellPoly` that lies along the outer boundary `envelopePoly`
+ * (used for REAL natural daylight window placement!).
+ */
+export function extractExteriorWallSegmentMm(
+  cellPoly: PolygonMm,
+  envelopePoly: PolygonMm,
+  minLenMm = 800
+): { segment: [PointMm, PointMm]; lengthMm: number } | null {
+  return extractSharedWallSegmentMm(cellPoly, envelopePoly, minLenMm, 120);
+}
+
+/**
+ * Exact disjoint partition of `envelope \ (bandA ∪ bandB)` when two non-overlapping horizontal bands
+ * meet cleanly at seam `ySplit`:
+ * - bandA occupies [ySplit, frontMaxY] with [aMinX, aMaxX]
+ * - bandB occupies [rearMinY, ySplit] with [bMinX, bMaxX]
+ * Returns strictly non-overlapping pieces whose areas + area(bandA) + area(bandB) === area(envelope)!
+ */
+export function partitionEnvelopeAroundSteppedCoreMm(
+  envelope: PolygonMm,
+  frontBand: { minX: number; maxX: number; minY: number; maxY: number },
+  rearBand: { minX: number; maxX: number; minY: number; maxY: number }
+): {
+  rear: PolygonMm;
+  front: PolygonMm;
+  frontLeft: PolygonMm;
+  frontRight: PolygonMm;
+  rearLeft: PolygonMm;
+  rearRight: PolygonMm;
+} {
+  const ySplit = frontBand.minY; // === rearBand.maxY
+  const rear = clipPolygonByHalfPlaneMm(envelope, (p) => rearBand.minY - p.y);
+  const front = clipPolygonByHalfPlaneMm(envelope, (p) => p.y - frontBand.maxY);
+
+  const frontSlice = clipPolygonByHalfPlaneMm(
+    clipPolygonByHalfPlaneMm(envelope, (p) => p.y - ySplit),
+    (p) => frontBand.maxY - p.y
+  );
+  const frontLeft = clipPolygonByHalfPlaneMm(frontSlice, (p) => frontBand.minX - p.x);
+  const frontRight = clipPolygonByHalfPlaneMm(frontSlice, (p) => p.x - frontBand.maxX);
+
+  const rearSlice = clipPolygonByHalfPlaneMm(
+    clipPolygonByHalfPlaneMm(envelope, (p) => p.y - rearBand.minY),
+    (p) => ySplit - p.y
+  );
+  const rearLeft = clipPolygonByHalfPlaneMm(rearSlice, (p) => rearBand.minX - p.x);
+  const rearRight = clipPolygonByHalfPlaneMm(rearSlice, (p) => p.x - rearBand.maxX);
+
+  return { rear, front, frontLeft, frontRight, rearLeft, rearRight };
+}

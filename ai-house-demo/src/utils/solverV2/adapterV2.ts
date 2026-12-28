@@ -1,10 +1,10 @@
-import { FloorLayout, HouseConfig, RoomRect, RoomType } from '../../types/house';
+import { FloorDoor, FloorLayout, FloorWindow, HouseConfig, Point2D, RoomRect, RoomType } from '../../types/house';
 import { isIrregularLandPolygon } from '../landPolygon';
 import { PricingRatesV2 } from './derive';
 import { getSolverFeatureFlags } from './featureFlags';
 import { areaM2, fromPolygonMm, getBoundsMm, mmToM, polygonCentroidMm } from './geometryMm';
 import { configToLotModel, configToRoomProgram, solveFloorPlanV2, SolveV2Result } from './solverV2';
-import { Cell, ForbiddenFeature } from './types';
+import { Cell, ForbiddenFeature, StrategyId } from './types';
 
 /**
  * Returns true when Solver V2 should drive irregular-lot geometry, metrics, validation & pricing.
@@ -16,11 +16,11 @@ export function shouldUseSolverV2ForConfig(config: HouseConfig): boolean {
 }
 
 /**
- * Runs Solver V2 for an irregular HouseConfig (respecting active features & pricing rates).
+ * Runs Solver V2.1 for an irregular HouseConfig (respecting selected topology strategy, edits & pricing rates).
  */
 export function solveIrregularConfigV2(
   config: HouseConfig,
-  options?: { promptText?: string; rates?: PricingRatesV2; isFallbackMode?: boolean }
+  options?: { strategy?: StrategyId; promptText?: string; rates?: PricingRatesV2; isFallbackMode?: boolean }
 ): SolveV2Result {
   const lot = configToLotModel(config);
   const program = configToRoomProgram(config, options?.promptText || '');
@@ -31,6 +31,7 @@ export function solveIrregularConfigV2(
   if (config.hasElevator) activeFeatures.push('elevator');
 
   return solveFloorPlanV2(lot, program, {
+    strategy: options?.strategy || config.irregularStrategy || 'max-usable',
     activeFeatures,
     rates: options?.rates,
     isFallbackMode: options?.isFallbackMode,
@@ -55,7 +56,7 @@ function mapCellToRoomType(cell: Cell): RoomType {
 }
 
 /**
- * Adapts a V2 `FloorPlanModel` into legacy `FloorLayout[]` for seamless 2D/3D rendering
+ * Adapts a V2.1 `FloorPlanModel` into `FloorLayout[]` including REAL geometric Doors & Windows
  * while preserving the EXACT single-source-of-truth areas from `v2.derived`.
  */
 export function v2ResultToFloorLayouts(v2: SolveV2Result, config: HouseConfig): FloorLayout[] {
@@ -132,6 +133,56 @@ export function v2ResultToFloorLayouts(v2: SolveV2Result, config: HouseConfig): 
       });
     }
 
+    // Map REAL V2 Openings -> FloorDoor[] and FloorWindow[] for 2D & 3D rendering!
+    const doors: FloorDoor[] = [];
+    const windows: FloorWindow[] = [];
+    for (const op of v2.model.openings) {
+      if (op.floor !== fl) continue;
+      const p1 = op.segment[0];
+      const p2 = op.segment[1];
+      const mx = mmToM((p1.x + p2.x) / 2);
+      const mz = mmToM((p1.y + p2.y) / 2);
+      const isHorizontal = Math.abs(p2.x - p1.x) >= Math.abs(p2.y - p1.y);
+      const orientation: 'x' | 'z' = isHorizontal ? 'x' : 'z';
+      const wM = mmToM(op.widthMm);
+
+      if (op.type === 'window') {
+        const wallSide: FloorWindow['wall'] = isHorizontal
+          ? mz >= (mmToM(minY) + mmToM(maxY)) / 2
+            ? 'front'
+            : 'back'
+          : mx <= (mmToM(minX) + mmToM(maxX)) / 2
+          ? 'left'
+          : 'right';
+        windows.push({
+          id: op.id,
+          roomId: op.fromCellId,
+          kind: 'window',
+          wall: wallSide,
+          x: mx,
+          z: mz,
+          width: wM,
+        });
+      } else {
+        doors.push({
+          id: op.id,
+          fromId: op.fromCellId,
+          toId: op.toCellId === 'outside' ? 'front-yard' : op.toCellId,
+          x: mx,
+          z: mz,
+          width: wM,
+          axis: orientation,
+          swingDir: 1,
+          kind:
+            op.toCellId === 'outside'
+              ? 'main'
+              : op.type === 'open-passage'
+              ? 'open-arch'
+              : 'interior',
+        });
+      }
+    }
+
     const flErrors = v2.validation.errors
       .filter((e) => e.floor == null || e.floor === fl)
       .map((e) => e.message);
@@ -152,8 +203,8 @@ export function v2ResultToFloorLayouts(v2: SolveV2Result, config: HouseConfig): 
       corridor: corridorRect,
       stairwell: stairwellRect,
       rearSetback: 0,
-      doors: [],
-      windows: [],
+      doors,
+      windows,
       graphValidation: {
         valid: flErrors.length === 0,
         errors: flErrors,
@@ -167,13 +218,20 @@ export function v2ResultToFloorLayouts(v2: SolveV2Result, config: HouseConfig): 
 
 export interface V2WedgeRenderItem {
   id: string;
+  overrideKey: string;
   kind: Cell['kind'];
   label: string;
   enclosed: boolean;
   areaM2: number;
-  polygonM: Array<{ x: number; z: number }>;
+  polygonM: Point2D[];
   cx: number;
   cz: number;
+  widthM: number;
+  depthM: number;
+}
+
+export function getV2ShellPolygonM(v2: SolveV2Result): Point2D[] {
+  return fromPolygonMm(v2.model.buildableEnvelope);
 }
 
 export function getV2WedgeRenderItems(v2: SolveV2Result, floorNum: number): V2WedgeRenderItem[] {
@@ -181,8 +239,17 @@ export function getV2WedgeRenderItems(v2: SolveV2Result, floorNum: number): V2We
     .filter((c) => c.floor === floorNum && c.isWedge && c.polygon.length >= 3)
     .map((c) => {
       const cent = polygonCentroidMm(c.polygon);
+      const b = getBoundsMm(c.polygon);
+      const overrideKey = c.id.includes('left')
+        ? 'wedge-cab-left'
+        : c.id.includes('right')
+        ? 'wedge-cab-right'
+        : c.id.includes('rear')
+        ? 'wedge-rear-utility'
+        : c.id;
       return {
         id: c.id,
+        overrideKey,
         kind: c.kind,
         label: c.label,
         enclosed: c.enclosed,
@@ -190,6 +257,8 @@ export function getV2WedgeRenderItems(v2: SolveV2Result, floorNum: number): V2We
         polygonM: fromPolygonMm(c.polygon),
         cx: mmToM(cent.x),
         cz: mmToM(cent.y),
+        widthM: mmToM(b.widthMm),
+        depthM: mmToM(b.depthMm),
       };
     });
 }

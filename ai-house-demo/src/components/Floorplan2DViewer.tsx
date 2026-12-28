@@ -5,7 +5,7 @@ import { computePolygonArea, edgeLength, getActualFrontageWidth, getPolygonBound
 import { buildIrregularShellPlan, IrregularWedgeRole, isPointInPolygon, isPolygonInsidePolygon, isRectInsidePolygon } from '../utils/layoutEngine/polygonSolver';
 import { computeIrregularPlotMetrics } from '../utils/layoutEngine/irregularOptimizer';
 import { getFloorSpaceAudit, getUnifiedFloorAreaM2 } from '../utils/calculations';
-import { shouldUseSolverV2ForConfig, solveIrregularConfigV2 } from '../utils/solverV2/adapterV2';
+import { getV2ShellPolygonM, getV2WedgeRenderItems, shouldUseSolverV2ForConfig, solveIrregularConfigV2 } from '../utils/solverV2/adapterV2';
 import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
@@ -1079,8 +1079,106 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
               >
                 (Đất đa giác: {computePolygonArea(customPoly)} m²)
               </text>
-              {/* Full-Utilization Built Polygon Shell + TRUE Clipped Smart Interior Wedges + Acute Skylight (ONLY for irregular plots!) */}
-              {activeIrregularShell &&
+              {/* PURE SOLVER V2.1 POLYGON SHELL + DISJOINT WEDGE CELLS (Zero V1 Hybrid!) */}
+              {v2Solve && v2Solve.model.buildableEnvelope.length >= 3 ? (
+                (() => {
+                  const shellPolyM = getV2ShellPolygonM(v2Solve);
+                  const v2Wedges = getV2WedgeRenderItems(v2Solve, activeFloorNum);
+                  const flV2 = v2Solve.derived.floors.find((f) => f.floor === activeFloorNum) || v2Solve.derived.floors[0];
+                  return (
+                    <g>
+                      <polygon
+                        points={shellPolyM.map((p) => `${toX(p.x)},${toY(p.z)}`).join(' ')}
+                        fill="#FFFFFF"
+                        fillOpacity={0.94}
+                        stroke="#1C1917"
+                        strokeWidth={4.5}
+                        strokeLinejoin="round"
+                        pointerEvents="none"
+                      />
+                      {v2Wedges.map((w) => {
+                        const isDead = w.kind === 'unassigned';
+                        const isLight = w.kind === 'lightwell';
+                        const isOpen = !w.enclosed && !isDead;
+                        const isCab = w.kind === 'cabinet';
+                        const isSel = selectedWedgeId === w.overrideKey;
+                        const fill = isSel
+                          ? 'rgba(245, 158, 11, 0.34)'
+                          : isDead
+                          ? 'rgba(244, 63, 94, 0.16)'
+                          : isLight
+                          ? 'rgba(14, 165, 233, 0.22)'
+                          : isOpen
+                          ? 'rgba(34, 197, 94, 0.18)'
+                          : isCab
+                          ? 'rgba(217, 119, 6, 0.18)'
+                          : 'rgba(14, 165, 233, 0.14)';
+                        const stroke = isSel
+                          ? '#B45309'
+                          : isDead
+                          ? '#E11D48'
+                          : isLight
+                          ? '#0284C7'
+                          : isOpen
+                          ? '#16A34A'
+                          : isCab
+                          ? '#D97706'
+                          : '#0369A1';
+                        return (
+                          <g
+                            key={w.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedWedgeId((prev) => (prev === w.overrideKey ? null : w.overrideKey));
+                            }}
+                            className="cursor-pointer"
+                          >
+                            <polygon
+                              points={w.polygonM.map((p) => `${toX(p.x)},${toY(p.z)}`).join(' ')}
+                              fill={fill}
+                              stroke={stroke}
+                              strokeWidth={isSel ? 2.4 : 1.4}
+                              strokeDasharray={isOpen || isLight || isDead ? '5 3' : undefined}
+                              strokeLinejoin="round"
+                            />
+                            <text
+                              x={toX(w.cx)}
+                              y={toY(w.cz) - 1}
+                              textAnchor="middle"
+                              fontSize="7.3"
+                              fontWeight="800"
+                              fill={stroke}
+                              pointerEvents="none"
+                            >
+                              {w.label}
+                            </text>
+                            <text
+                              x={toX(w.cx)}
+                              y={toY(w.cz) + 8}
+                              textAnchor="middle"
+                              fontSize="6.8"
+                              fontWeight="700"
+                              fill={stroke}
+                              pointerEvents="none"
+                            >
+                              {w.areaM2} m²
+                            </text>
+                            <title>{`${w.label} — ${w.areaM2} m²`}</title>
+                          </g>
+                        );
+                      })}
+                      {flV2 && (
+                        <g pointerEvents="none">
+                          <rect x={toX(0) - 148} y={padTop + 4} width={296} height={18} rx={9} fill="#064E3B" />
+                          <text x={toX(0)} y={padTop + 16} textAnchor="middle" fontSize="8.3" fontWeight="700" fill="#A7F3D0">
+                            ⚡ V2.1 • {v2Solve.model.topologyTag || 'Phân hoạch mm'} • Sàn kín T{activeFloorNum}: {flV2.enclosedFloorAreaM2}m²
+                          </text>
+                        </g>
+                      )}
+                    </g>
+                  );
+                })()
+              ) : activeIrregularShell &&
                 (() => {
                   const shell = activeIrregularShell;
                   const isFl1 = activeFloorNum === 1 && auxFloorMode === 'none';

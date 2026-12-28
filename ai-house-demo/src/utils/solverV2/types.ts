@@ -10,6 +10,8 @@ export type PointMm = { x: number; y: number }; // integer millimeters (1m = 100
 export type PolygonMm = PointMm[];
 
 export type LotSource = 'drawn' | 'certificate-image' | 'manual-dimensions' | 'preset';
+export type PlotMorphology = 'rectangular' | 'wider-back' | 'narrower-back' | 'l-shape' | 'skewed';
+export type StrategyId = 'max-usable' | 'daylight-open' | 'economical-box';
 
 export interface LotModel {
   version: 2;
@@ -80,6 +82,7 @@ export interface Cell {
   enclosed: boolean;
   isWedge?: boolean;
   maxDepthMm?: number; // for shallow cabinets (<= 600mm)
+  usableRectMm?: { widthMm: number; depthMm: number }; // guaranteed interior furniture-fit rect
   accessCellIds: string[];
 }
 
@@ -114,6 +117,10 @@ export interface FloorPlanModel {
   openings: Opening[];
   furniture: FurnitureFootprint[];
   activeFeatures: ForbiddenFeature[];
+  morphology?: PlotMorphology;
+  strategy?: StrategyId;
+  axisAngleDeg?: number;
+  topologyTag?: string;
   isFallbackMode?: boolean;
   infeasibleReason?: string;
 }

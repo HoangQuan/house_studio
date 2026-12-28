@@ -11,6 +11,8 @@ import {
   isRectInsidePolygon,
   solveInscribedHouseFootprint,
 } from './polygonSolver';
+import { getV2ShellPolygonM, shouldUseSolverV2ForConfig, solveIrregularConfigV2 } from '../solverV2/adapterV2';
+import { StrategyId } from '../solverV2/types';
 
 export interface OptimizerWeights {
   spaceUtilization: number; // default 25
@@ -326,6 +328,189 @@ export function generateIrregularParetoOptions(
     warnings.push(
       `Thửa đất có góc siêu nhọn (${minAngle}°): hiệu quả xây dựng thấp ở mũi nhọn — hệ thống tự động gán mũi nhọn làm tiểu cảnh/giếng trời, không ép phòng ở.`
     );
+  }
+
+  // ==================== PURE SOLVER V2.1 MULTI-TOPOLOGY PARETO ENGINE ====================
+  if (shouldUseSolverV2ForConfig(baseConfig)) {
+    const v2Specs: Array<{
+      id: ParetoProfileId;
+      code: 'A' | 'B' | 'C';
+      strategy: StrategyId;
+      title: string;
+      subtitle: string;
+      patch: Partial<HouseConfig>;
+      pros: string[];
+      cons: string[];
+    }> = [
+      {
+        id: 'max-area',
+        code: 'A',
+        strategy: 'max-usable',
+        title: 'Tối đa không gian ở (Lõi đa khối)',
+        subtitle: 'Mở rộng phòng chính vào hậu rộng / cánh L / trục cạnh dài nhất',
+        patch: { irregularStrategy: 'max-usable', roofType: baseConfig.roofType === 'tum-terrace' ? 'tum-terrace' : 'flat' },
+        pros: [
+          'Phòng khách, bếp ăn & phòng ngủ Master mở rộng tối đa theo thế đất',
+          'Cửa mở & cửa sổ thật trên tường chung, tủ nông ≤ 0,6m',
+        ],
+        cons: ['Kết cấu 2 bậc/cánh L phức tạp hơn lõi vuông đơn'],
+      },
+      {
+        id: 'daylight',
+        code: 'B',
+        strategy: 'daylight-open',
+        title: 'Sáng thoáng & Sân vườn mở',
+        subtitle: 'Tăng sân đệm + giếng trời cánh mở rộng + ban công & sân phơi',
+        patch: { irregularStrategy: 'daylight-open' },
+        pros: [
+          'Sân trước thoáng rộng, mở giếng trời & sân cây góc nhọn đón gió tự nhiên',
+          '0đ chi phí đóng tủ vát phức tạp, phòng chính 2 mặt thoáng',
+        ],
+        cons: ['Diện tích sàn kín ít hơn phương án A để đổi lấy sân vườn & sáng gió'],
+      },
+      {
+        id: 'economical',
+        code: 'C',
+        strategy: 'economical-box',
+        title: 'Tiết kiệm & Lõi vuông dễ thi công',
+        subtitle: 'Lõi vuông thẳng trục 0°, lưới cột đều, phần méo để sân mở',
+        patch: { irregularStrategy: 'economical-box', roofType: 'flat' },
+        pros: [
+          'Lưới cột vuông đều dễ xây dựng, chi phí tối ưu nhất',
+          '0đ chi phí đóng tủ vát, không xây tường xéo tốn nhân công',
+        ],
+        cons: ['Diện tích sàn kín gọn hơn phương án lõi 2 bậc A'],
+      },
+    ];
+
+    const v2Opts: IrregularDesignOption[] = [];
+    const baseV2Est = calculatePaintEstimate(baseConfig, pricingList, { catalogAssets });
+    const baseRefVND = baseV2Est.estimatedBuildCostMinVND || 1_400_000_000;
+
+    for (const sp of v2Specs) {
+      const candCfg: HouseConfig = {
+        ...baseConfig,
+        ...sp.patch,
+        customRoomsByFloor: undefined,
+      };
+      const v2 = solveIrregularConfigV2(candCfg, { strategy: sp.strategy });
+      if (!v2.validation.valid || v2.derived.floors.length === 0) continue;
+
+      const d = v2.derived;
+      const fl1 = d.floors[0];
+      const est = calculatePaintEstimate(candCfg, pricingList, { catalogAssets });
+      const cabRow = est.costBreakdown.find((r) => r.id === 'v2-shallow-cabinets');
+      const cabinetCostVND = cabRow ? cabRow.subtotalVND : 0;
+
+      const deductions: string[] = [];
+      const spacePts = r1(
+        Math.max(
+          0,
+          Math.min(
+            weights.spaceUtilization,
+            (d.landUtilization.pct / 88) * (weights.spaceUtilization * 0.65) +
+              (d.mainRoomEfficiency.pct / 75) * (weights.spaceUtilization * 0.35) -
+              d.deadAreaRatio.pct * 0.6
+          )
+        )
+      );
+      if (d.deadAreaRatio.pct > 5) deductions.push(`Diện tích chết ${d.deadAreaRatio.pct}%`);
+
+      const doorCount = v2.model.openings.filter((o) => o.type !== 'window').length;
+      const winRooms = new Set(v2.model.openings.filter((o) => o.type === 'window').map((o) => o.fromCellId));
+      const primaryRooms = v2.model.cells.filter((c) => c.kind === 'room' && (c.roomType === 'living' || c.roomType === 'bedroom'));
+      const litRatio = primaryRooms.length > 0 ? primaryRooms.filter((r) => winRooms.has(r.id)).length / primaryRooms.length : 1;
+
+      const trafficPts = r1(Math.min(weights.trafficFunction, (doorCount > 0 ? 0.94 : 0.6) * weights.trafficFunction));
+      const daylightPts = r1(
+        Math.min(
+          weights.daylightVent,
+          (0.55 + litRatio * 0.35 + Math.min(0.1, d.totalOpenAreaM2 / 40)) * weights.daylightVent
+        )
+      );
+      if (litRatio < 0.85) deductions.push(`Một số phòng chính chưa có cửa sổ trực tiếp (${Math.round(litRatio * 100)}%)`);
+
+      const privPts = r1((sp.strategy === 'daylight-open' ? 0.94 : 0.88) * weights.privacyAdjacency);
+      const structPts = r1(
+        (sp.strategy === 'economical-box' ? 0.96 : v2.model.axisAngleDeg ? 0.8 : 0.88) * weights.structureBuildability
+      );
+      const costRatio = est.estimatedBuildCostMinVND / Math.max(1, baseRefVND);
+      const costPts = r1(Math.max(3, Math.min(weights.costEfficiency, (1.28 - costRatio * 0.42) * weights.costEfficiency)));
+      const fengPts = r1(0.9 * weights.lightFengShui);
+      const total = r1(spacePts + trafficPts + daylightPts + privPts + structPts + costPts + fengPts);
+
+      const shellPolyM = getV2ShellPolygonM(v2);
+      const dummyShell: IrregularShellPlan = {
+        shellPolygon: shellPolyM,
+        shellAreaM2: fl1.shellAreaM2,
+        landAreaM2: d.lotAreaM2,
+        utilizationPct: d.landUtilization.pct,
+        frontCutZ: 0,
+        smartWedges: [],
+        cabinetTotalAreaM2: fl1.cabinetAreaM2,
+        cabinetCapM2: Math.min(2.5, fl1.enclosedFloorAreaM2 * 0.05),
+        cabinetExceedsCap: false,
+        storageTotalAreaM2: fl1.storageAreaM2,
+        storageCapM2: Math.min(6.0, fl1.enclosedFloorAreaM2 * 0.14),
+        storageExceedsCap: false,
+        openZoneAreaM2: fl1.openFloorAreaM2,
+      };
+
+      v2Opts.push({
+        id: sp.id,
+        code: sp.code,
+        title: sp.title,
+        subtitle: v2.model.topologyTag || sp.subtitle,
+        configPatch: sp.patch,
+        shellPlan: dummyShell,
+        unifiedFloorAreaM2: fl1.enclosedFloorAreaM2,
+        cabinetAreaM2: fl1.cabinetAreaM2,
+        cabinetCostVND,
+        openZoneAreaM2: fl1.openFloorAreaM2,
+        metrics: {
+          landAreaM2: d.lotAreaM2,
+          buildableAreaM2: d.buildableAreaM2,
+          shellAreaM2: fl1.shellAreaM2,
+          coreAreaM2: fl1.mainRoomsAreaM2,
+          usableTotalM2: r1(fl1.enclosedFloorAreaM2 + fl1.openFloorAreaM2),
+          wedgeTotalM2: d.wedgeUtilization.denominatorM2,
+          wedgeAssignedM2: d.wedgeUtilization.numeratorM2,
+          deadAreaM2: fl1.deadAreaM2,
+          utilizationPct: d.landUtilization.pct,
+          deadAreaPct: d.deadAreaRatio.pct,
+          wedgeUtilizationPct: d.wedgeUtilization.pct,
+          mainRoomEfficiencyPct: d.mainRoomEfficiency.pct,
+          actualFrontageM: trueFrontage,
+          minCornerAngleDeg: minAngle,
+        },
+        score: {
+          spaceUtilization: spacePts,
+          trafficFunction: trafficPts,
+          daylightVent: daylightPts,
+          privacyAdjacency: privPts,
+          structureBuildability: structPts,
+          costEfficiency: costPts,
+          lightFengShui: fengPts,
+          total,
+          deductionReasons: deductions,
+        },
+        estimatedCostMinVND: est.estimatedBuildCostMinVND,
+        estimatedCostMaxVND: est.estimatedBuildCostMaxVND,
+        pros: sp.pros,
+        cons: sp.cons,
+        wedgeSummary: `${v2.model.topologyTag || sp.title} · Sàn kín ${fl1.enclosedFloorAreaM2}m²/T · Mở ${fl1.openFloorAreaM2}m²/T · Diện tích chết ${d.deadAreaRatio.pct}% · Sai số ${fl1.partitionDriftPct}%.`,
+        topologySignature: `${sp.strategy}-${v2.model.morphology}-${v2.model.axisAngleDeg || 0}-${fl1.enclosedFloorAreaM2}`,
+      });
+    }
+
+    return {
+      options: v2Opts,
+      warnings,
+      note:
+        v2Opts.length > 0
+          ? `[Solver V2.1] Đã sinh ${v2Opts.length} phương án khác topology thật từ cùng 1 mô hình đa giác nguyên mm (không thay thế hồ sơ thiết kế chi tiết của Kiến trúc sư).`
+          : 'Thửa đất quá hẹp hoặc không đủ điều kiện an toàn tối thiểu để sinh phương án hợp lệ.',
+    };
   }
 
   // Candidate blueprints with genuinely different topology & trade-offs
