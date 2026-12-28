@@ -457,5 +457,6 @@ export interface PaintEstimate {
   catalogItemsCostVND: number;
   estimatedBuildCostMinVND: number;
   estimatedBuildCostMaxVND: number;
+  areaFormulaNote?: string;
   costBreakdown: CostLineItem[];
 }

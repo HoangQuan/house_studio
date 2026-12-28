@@ -485,8 +485,9 @@ export function buildIrregularShellPlan(
 
   const acuteLightwell = detectAcuteCornerLightwell(shellPolygon);
   const rawShellArea = shoelaceArea(shellPolygon);
-  const shellAreaM2 = r2(Math.max(12, rawShellArea - (acuteLightwell?.areaM2 || 0)));
-  const utilizationPct = Math.min(96, Math.round((rawShellArea / landAreaM2) * 100));
+  const shellAreaM2 = r2(Math.min(landAreaM2, Math.max(12, rawShellArea - (acuteLightwell?.areaM2 || 0))));
+  // Exact utilization percentage computed directly from shellAreaM2 / landAreaM2 (single source of truth!)
+  const utilizationPct = Math.min(96, Math.round((shellAreaM2 / landAreaM2) * 1000) / 10);
 
   const smartWedges: SmartWedgeZone[] = [];
   if (coreBounds) {

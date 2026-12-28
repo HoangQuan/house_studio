@@ -1341,8 +1341,18 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
     if (/thang máy/.test(low)) {
       out.hasElevator = isRemove && !isAdd ? false : true;
     }
-    if (/tầng tum|kiểu tum|nhà tum/.test(low) && !isRemove) {
-      out.roofType = 'tum-terrace';
+    if (/tầng tum|kiểu tum|nhà tum/.test(low)) {
+      if (/(?:không|bỏ|xóa|xoá)\s+(?:cần\s*)?(?:tầng\s*tum|nhà\s*tum|tum)/.test(low)) {
+        out.roofType = 'flat';
+      } else if (!isRemove) {
+        out.roofType = 'tum-terrace';
+      }
+    }
+    if (/(?:không|bỏ|xóa|xoá)\s+(?:cần\s*|có\s*)?(?:gara|garage|chỗ để xe|để xe)/.test(low)) {
+      out.hasGarage = false;
+    }
+    if (/(?:không|bỏ|xóa|xoá)\s+(?:cần\s*|có\s*)?(?:ô tô|o to|xe hơi|xe ô tô|car)/.test(low)) {
+      out.hasCar = false;
     }
     return out;
   };
@@ -1375,6 +1385,12 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
         appliedChanges?: string[];
       };
       const mergedPatch: HouseConfigPatch = { ...deterministicStructure, ...(parsed.patch || {}) };
+      // Hard negation enforcement: explicit user negations ("không gara", "bỏ ô tô", "không tum") ALWAYS override AI output!
+      if (deterministicStructure.hasGarage === false) mergedPatch.hasGarage = false;
+      if (deterministicStructure.hasCar === false) mergedPatch.hasCar = false;
+      if (deterministicStructure.hasMezzanine === false) mergedPatch.hasMezzanine = false;
+      if (deterministicStructure.hasBasement === false) mergedPatch.hasBasement = false;
+      if (deterministicStructure.hasElevator === false) mergedPatch.hasElevator = false;
       if (Object.keys(deterministicInterior).length > 0) {
         mergedPatch.interior = { ...deterministicInterior, ...(mergedPatch.interior || {}) };
       }

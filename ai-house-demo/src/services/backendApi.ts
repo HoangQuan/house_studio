@@ -182,10 +182,28 @@ export async function callBackendAIAnalyze(payload: {
             : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Bạn vẫn có thể thực hiện yêu cầu thủ công trực tiếp trên bản thiết kế, liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
       };
     }
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      const detail =
+        typeof errData?.detail === 'string'
+          ? errData.detail
+          : `Máy chủ AI phản hồi HTTP ${res.status}. Vui lòng thử lại sau.`;
+      return {
+        ok: false,
+        provider: 'error',
+        error_notice: detail,
+      };
+    }
     return (await res.json()) as BackendAIJsonResponse;
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      ok: false,
+      provider: 'network_error',
+      error_notice:
+        err instanceof Error && /abort|timeout/i.test(err.message)
+          ? 'Quá thời gian chờ phản hồi AI (timeout). Vui lòng thử chụp ảnh rõ gọn hơn hoặc nhập 4 cạnh thủ công.'
+          : 'Không kết nối được tới máy chủ AI lúc này. Bạn có thể bấm "📐 Nhập sổ đỏ" để nhập 4 cạnh & góc trực tiếp.',
+    };
   }
 }
 
@@ -217,10 +235,28 @@ export async function callBackendAIChat(payload: {
             : 'Bạn đã hết hạn mức gọi AI Ngôi Nhà Số hôm nay. Bạn vẫn có thể thực hiện yêu cầu thủ công trực tiếp trên bản thiết kế, liên hệ Admin để nâng cấp hoặc chờ sang ngày hôm sau.',
       };
     }
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      const detail =
+        typeof errData?.detail === 'string'
+          ? errData.detail
+          : `Máy chủ AI phản hồi HTTP ${res.status}. Vui lòng thử lại sau.`;
+      return {
+        ok: false,
+        provider: 'error',
+        error_notice: detail,
+      };
+    }
     return (await res.json()) as BackendAIJsonResponse;
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      ok: false,
+      provider: 'network_error',
+      error_notice:
+        err instanceof Error && /abort|timeout/i.test(err.message)
+          ? 'Quá thời gian chờ phản hồi AI (timeout). Vui lòng thử chụp ảnh rõ gọn hơn hoặc nhập 4 cạnh thủ công.'
+          : 'Không kết nối được tới máy chủ AI lúc này. Bạn có thể bấm "📐 Nhập sổ đỏ" để nhập 4 cạnh & góc trực tiếp.',
+    };
   }
 }
 

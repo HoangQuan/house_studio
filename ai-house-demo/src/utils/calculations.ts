@@ -2,7 +2,7 @@ import { CostLineItem, FloorSummary, HouseConfig, PaintEstimate } from '../types
 import { PublicCatalogAssetRow, PublicPricingMaterial } from '../services/backendApi';
 import { computeBuildingLayout } from './roomLayout';
 import { computeAuxiliaryFloorLayouts } from './layoutEngine';
-import { isIrregularLandPolygon } from './landPolygon';
+import { getActualFrontageWidth, isIrregularLandPolygon } from './landPolygon';
 import { buildIrregularShellPlan } from './layoutEngine/polygonSolver';
 
 export function generateFloorSummaries(config: HouseConfig): FloorSummary[] {
@@ -33,7 +33,11 @@ export function generateFloorSummaries(config: HouseConfig): FloorSummary[] {
       }
     }
     if (fl.floor > 1 && config.hasBalcony) {
-      items.push(`Ban công trước (mặt tiền): rộng ${fl.bounds.width}m × đua 1.1m`);
+      const trueFrontage = isIrregularLandPolygon(config.landPolygon)
+        ? getActualFrontageWidth(config.landPolygon, config.landWidth)
+        : fl.bounds.width;
+      const balconyW = Math.round(Math.min(fl.bounds.width, trueFrontage) * 10) / 10;
+      items.push(`Ban công trước (mặt tiền): rộng ${balconyW}m × đua 1.1m`);
     }
     out.push({
       floorName: fl.floorName,
@@ -552,21 +556,54 @@ export function calculatePaintEstimate(
         : 0.74;
     effectiveStructuralFloors = Math.max(1, config.floors - 1) + tumFloorFactor;
     roofExtra = tumStyle === 'tum-japanese' ? 0.32 : tumStyle === 'open-stairbox' ? 0.12 : 0.22;
-    if (tumStyle === 'tum-pergola') addonsVND += 35_000_000;
-    if (tumStyle === 'tum-glass') addonsVND += 45_000_000;
+    if (tumStyle === 'tum-pergola') {
+      addonsVND += 35_000_000;
+      costBreakdown.push({
+        id: 'addon-tum-pergola',
+        label: 'Giàn lam Pergola sân thượng',
+        category: 'addon',
+        quantity: 1,
+        unit: 'hệ',
+        unitPriceVND: 35_000_000,
+        subtotalVND: 35_000_000,
+      });
+    }
+    if (tumStyle === 'tum-glass') {
+      addonsVND += 45_000_000;
+      costBreakdown.push({
+        id: 'addon-tum-glass',
+        label: 'Mái kính cường lực tầng tum',
+        category: 'addon',
+        quantity: 1,
+        unit: 'hệ',
+        unitPriceVND: 45_000_000,
+        subtotalVND: 45_000_000,
+      });
+    }
   }
 
-  const totalFloorM2 = Math.round(floorArea * (effectiveStructuralFloors + mezzanineFloorFactor + foundationExtra + roofExtra) * 10) / 10;
+  const totalFactor = Math.round((effectiveStructuralFloors + mezzanineFloorFactor + foundationExtra + roofExtra) * 100) / 100;
+  const totalFloorM2 = Math.round(floorArea * totalFactor * 10) / 10;
   const baseBuildMinVND = Math.round(totalFloorM2 * buildMinM2);
   const baseBuildMaxVND = Math.round(totalFloorM2 * buildMaxM2);
   const estimatedBuildCostMinVND = baseBuildMinVND + addonsVND + estimatedRailingCostVND + catalogItemsCostVND;
   const estimatedBuildCostMaxVND = baseBuildMaxVND + addonsVND + estimatedRailingCostVND + catalogItemsCostVND;
 
-  // Prepend core structural, paint & railing lines at the top of costBreakdown
+  const roofLabelFormula =
+    config.roofType === 'thai'
+      ? `mái Thái ${Math.round(roofExtra * 100)}%`
+      : config.roofType === 'japanese'
+      ? `mái Nhật ${Math.round(roofExtra * 100)}%`
+      : config.roofType === 'tum-terrace'
+      ? `mái Tum ${Math.round(roofExtra * 100)}%`
+      : `mái bằng ${Math.round(roofExtra * 100)}%`;
+  const areaFormulaNote = `${Math.round(floorArea * 10) / 10} m²/sàn × (${Math.round(effectiveStructuralFloors * 100) / 100} tầng${mezzanineFloorFactor > 0 ? ` + ${mezzanineFloorFactor} lửng` : ''} + ${Math.round(foundationExtra * 100)}% móng + ${roofLabelFormula}) = ${totalFloorM2} m² quy đổi`;
+
+  // Exact-sum breakdown: ONLY items summed into estimatedBuildCostMinVND (Paint is already included in turnkey package & displayed separately!)
   const fullBreakdown: CostLineItem[] = [
     {
       id: 'build-structure',
-      label: buildMinRes.entry?.name || 'Xây dựng trọn gói (quy đổi sàn + móng + mái)',
+      label: buildMinRes.entry?.name || 'Xây dựng trọn gói (đã gồm sơn bả & hoàn thiện cơ bản)',
       category: 'construction',
       pricingMaterialId: buildMinRes.entry?.id,
       pricingCode: buildMinRes.entry?.code || 'build_turnkey_min_m2',
@@ -575,30 +612,6 @@ export function calculatePaintEstimate(
       unitPriceVND: buildMinM2,
       subtotalVND: baseBuildMinVND,
       isCompanyCustom: Boolean(buildMinRes.entry?.owner_company_id),
-    },
-    {
-      id: 'paint-exterior',
-      label: extPaintRes.entry?.name || 'Sơn ngoại thất hoàn thiện',
-      category: 'paint',
-      pricingMaterialId: extPaintRes.entry?.id,
-      pricingCode: extPaintRes.entry?.code || 'paint_exterior_m2',
-      quantity: exteriorWallAreaM2,
-      unit: 'm²',
-      unitPriceVND: extPaintRes.value,
-      subtotalVND: extPaintCost,
-      isCompanyCustom: Boolean(extPaintRes.entry?.owner_company_id),
-    },
-    {
-      id: 'paint-interior',
-      label: intPaintRes.entry?.name || 'Sơn nội thất & trần',
-      category: 'paint',
-      pricingMaterialId: intPaintRes.entry?.id,
-      pricingCode: intPaintRes.entry?.code || 'paint_interior_m2',
-      quantity: interiorWallAreaM2,
-      unit: 'm²',
-      unitPriceVND: intPaintRes.value,
-      subtotalVND: intPaintCost,
-      isCompanyCustom: Boolean(intPaintRes.entry?.owner_company_id),
     },
     ...(railingLengthM > 0
       ? [
@@ -633,8 +646,13 @@ export function calculatePaintEstimate(
     catalogItemsCostVND,
     estimatedBuildCostMinVND,
     estimatedBuildCostMaxVND,
+    areaFormulaNote,
     costBreakdown: fullBreakdown,
   };
+}
+
+export function formatVNDExact(amount: number): string {
+  return `${Math.round(amount).toLocaleString('vi-VN')} đ`;
 }
 
 export function formatVND(amount: number): string {
@@ -642,7 +660,8 @@ export function formatVND(amount: number): string {
     return `${(amount / 1_000_000_000).toFixed(2)} tỷ VNĐ`;
   }
   if (amount >= 1_000_000) {
-    return `${Math.round(amount / 1_000_000)} triệu VNĐ`;
+    const millions = amount / 1_000_000;
+    return `${Number.isInteger(millions) ? millions : millions.toFixed(1).replace(/\.0$/, '')} triệu VNĐ`;
   }
-  return `${amount.toLocaleString('vi-VN')} VNĐ`;
+  return `${Math.round(amount).toLocaleString('vi-VN')} VNĐ`;
 }

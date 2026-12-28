@@ -18,6 +18,7 @@ interface LandPolygonEditorProps {
   polygon: Point2D[];
   landWidth: number;
   landDepth: number;
+  frontSetback?: number;
   onChange: (nextPolygon: Point2D[]) => void;
 }
 
@@ -36,6 +37,7 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
   polygon,
   landWidth,
   landDepth,
+  frontSetback = 2.5,
   onChange,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
@@ -51,6 +53,14 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
   const [isReadingPhoto, setIsReadingPhoto] = useState<boolean>(false);
   const [isDraggingPhotoOver, setIsDraggingPhotoOver] = useState<boolean>(false);
   const [photoScanMsg, setPhotoScanMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [pendingPhotoConfirm, setPendingPhotoConfirm] = useState<{
+    previewUrl: string;
+    polygon: Point2D[];
+    summary: string;
+    areaM2: number;
+    quad?: { frontW: number; leftLen: number; rightLen: number; angleA: number; angleB: number };
+    warning?: string;
+  } | null>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   const processLandSketchFile = useCallback(
@@ -61,8 +71,9 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
       }
       setIsReadingPhoto(true);
       setPhotoScanMsg(null);
+      setPendingPhotoConfirm(null);
       try {
-        // Compress camera/sketch photo to <= 1280px JPEG so mobile uploads are fast & reliable
+        // Compress camera/sketch photo to <= 1024px JPEG (0.8) so mobile/desktop AI vision calls stay fast & reliable
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onerror = () => reject(new Error('Không đọc được file ảnh'));
@@ -70,7 +81,7 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
             const img = new Image();
             img.onerror = () => resolve(String(reader.result));
             img.onload = () => {
-              const maxDim = 1280;
+              const maxDim = 1024;
               const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
               const canvas = document.createElement('canvas');
               canvas.width = Math.max(1, Math.round(img.width * scale));
@@ -83,7 +94,7 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
               ctx.fillStyle = '#FFFFFF';
               ctx.fillRect(0, 0, canvas.width, canvas.height);
               ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-              resolve(canvas.toDataURL('image/jpeg', 0.85));
+              resolve(canvas.toDataURL('image/jpeg', 0.8));
             };
             img.src = String(reader.result);
           };
@@ -92,33 +103,45 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
 
         const res = await extractLandPolygonFromPhoto(dataUrl);
         if (res.ok && res.polygon && res.polygon.length >= 3) {
-          onChange(res.polygon);
-          setTool('edit');
+          const calcArea = computePolygonArea(res.polygon);
+          let warn: string | undefined;
           if (res.quad) {
             setQuadFront(String(res.quad.frontW));
             setQuadLeft(String(res.quad.leftLen));
             setQuadRight(String(res.quad.rightLen));
             setQuadAngleA(String(res.quad.angleA));
             setQuadAngleB(String(res.quad.angleB));
-            setShowQuadInput(true);
+            if (Math.abs(res.quad.leftLen - res.quad.rightLen) > 8) {
+              warn = 'Hai cạnh bên chênh lệch lớn (>8m) — vui lòng đối chiếu lại số đo sổ đỏ trước khi xác nhận.';
+            }
           }
-          setPhotoScanMsg({ kind: 'ok', text: `✨ ${res.summary}` });
+          // Mandatory user confirmation step before overwriting the single source of truth lotPolygon!
+          setPendingPhotoConfirm({
+            previewUrl: dataUrl,
+            polygon: res.polygon,
+            summary: res.summary,
+            areaM2: calcArea,
+            quad: res.quad,
+            warning: warn,
+          });
         } else {
           setPhotoScanMsg({
             kind: 'err',
             text: res.errorNotice || 'Chưa đọc được kích thước mảnh đất từ ảnh này.',
           });
+          setShowQuadInput(true);
         }
       } catch {
         setPhotoScanMsg({
           kind: 'err',
-          text: 'Không thể xử lý ảnh tải lên. Bạn hãy thử ảnh khác hoặc nhập số đo thủ công nhé.',
+          text: 'Không thể xử lý ảnh tải lên. Bạn hãy thử ảnh khác hoặc nhập số đo thủ công bên dưới nhé.',
         });
+        setShowQuadInput(true);
       } finally {
         setIsReadingPhoto(false);
       }
     },
-    [onChange]
+    []
   );
 
   const handleLandSketchPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -332,11 +355,11 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
 
   const areaM2 = computePolygonArea(polygon);
   const isIrregular = isIrregularLandPolygon(polygon);
-  const inscribedPreview = isIrregular ? solveInscribedHouseFootprint(polygon, 2.2, 1.0) : null;
+  const inscribedPreview = isIrregular ? solveInscribedHouseFootprint(polygon, frontSetback, 1.0) : null;
   const shellPreview = isIrregular
     ? buildIrregularShellPlan(
         polygon,
-        2.2,
+        frontSetback,
         inscribedPreview
           ? {
               minX: inscribedPreview.minX,
@@ -470,6 +493,64 @@ export const LandPolygonEditor: React.FC<LandPolygonEditorProps> = ({
       <div className="text-[10.5px] text-amber-900 bg-amber-50/70 border border-amber-200/80 rounded-lg px-2.5 py-1 flex items-center justify-between gap-2">
         <span>💡 Mẹo: <strong>Dán (Ctrl/Cmd+V)</strong> hoặc <strong>kéo thả ảnh sổ đỏ / bản vẽ tay</strong> thẳng vào khung này để AI tự vẽ!</span>
       </div>
+
+      {pendingPhotoConfirm && (
+        <div className="rounded-xl bg-amber-50 border-2 border-amber-400 p-3 space-y-2.5 shadow-sm">
+          <div className="flex items-start justify-between gap-2">
+            <div className="text-xs font-extrabold text-amber-950">
+              📋 Xác nhận số đo AI đọc được từ ảnh (bắt buộc trước khi áp dụng)
+            </div>
+            <button
+              type="button"
+              onClick={() => setPendingPhotoConfirm(null)}
+              className="text-stone-500 hover:text-stone-900 text-xs font-bold cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="flex items-start gap-3">
+            <img
+              src={pendingPhotoConfirm.previewUrl}
+              alt="Ảnh sổ đỏ tải lên"
+              className="w-20 h-20 object-cover rounded-lg border border-amber-300 bg-white shrink-0"
+            />
+            <div className="min-w-0 flex-1 space-y-1 text-[11px] text-stone-800">
+              <div className="font-semibold text-stone-900">{pendingPhotoConfirm.summary}</div>
+              <div className="text-emerald-800 font-bold">
+                Đa giác đề xuất: {pendingPhotoConfirm.polygon.length} góc · Diện tích tính toán: {pendingPhotoConfirm.areaM2} m²
+              </div>
+              {pendingPhotoConfirm.warning && (
+                <div className="text-[10.5px] text-red-700 font-semibold">⚠️ {pendingPhotoConfirm.warning}</div>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setPendingPhotoConfirm(null);
+                setShowQuadInput(true);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-white border border-stone-300 hover:bg-stone-50 text-stone-700 text-[11px] font-semibold cursor-pointer"
+            >
+              Sửa tay số đo
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onChange(pendingPhotoConfirm.polygon);
+                setTool('edit');
+                if (pendingPhotoConfirm.quad) setShowQuadInput(true);
+                setPhotoScanMsg({ kind: 'ok', text: `✓ Đã xác nhận & áp dụng: ${pendingPhotoConfirm.summary}` });
+                setPendingPhotoConfirm(null);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs cursor-pointer"
+            >
+              ✓ Xác nhận dáng đất này
+            </button>
+          </div>
+        </div>
+      )}
 
       {photoScanMsg && (
         <div

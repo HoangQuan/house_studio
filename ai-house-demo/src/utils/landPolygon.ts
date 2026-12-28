@@ -58,6 +58,44 @@ export function isIrregularLandPolygon(pts?: Point2D[]): boolean {
   return uniqueX.size > 2 || uniqueZ.size > 2;
 }
 
+/**
+ * Computes the TRUE street frontage width (mặt tiền thật AB at bottom +Z edge) of a land polygon,
+ * NEVER using the inflated outer bounding-box width!
+ */
+export function getActualFrontageWidth(pts?: Point2D[], fallbackWidth = 5): number {
+  if (!pts || pts.length < 3) return Math.round(fallbackWidth * 10) / 10;
+  const maxZ = Math.max(...pts.map((p) => p.z));
+  // Collect all edges lying near the front street line (maxZ)
+  let bestFrontEdge = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    if (Math.abs(a.z - maxZ) <= 0.35 && Math.abs(b.z - maxZ) <= 0.35) {
+      const len = Math.hypot(b.x - a.x, b.z - a.z);
+      if (len > bestFrontEdge) bestFrontEdge = len;
+    }
+  }
+  if (bestFrontEdge >= 1.5) {
+    return Math.round(bestFrontEdge * 10) / 10;
+  }
+  // Fallback: horizontal span at z = maxZ - 0.15
+  const zTest = maxZ - 0.15;
+  const xs: number[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    if ((a.z <= zTest && b.z > zTest) || (b.z <= zTest && a.z > zTest)) {
+      const t = (zTest - a.z) / (b.z - a.z);
+      xs.push(a.x + t * (b.x - a.x));
+    }
+  }
+  if (xs.length >= 2) {
+    xs.sort((u, v) => u - v);
+    return Math.round((xs[xs.length - 1] - xs[0]) * 10) / 10;
+  }
+  return Math.round(fallbackWidth * 10) / 10;
+}
+
 export function createRectPolygon(w: number, d: number): Point2D[] {
   const hw = Math.round((w / 2) * 10) / 10;
   const hd = Math.round((d / 2) * 10) / 10;

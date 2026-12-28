@@ -97,8 +97,8 @@ import {
   PaintZone,
   RoofType,
 } from './types/house';
-import { calculatePaintEstimate, formatVND, generateFloorSummaries } from './utils/calculations';
-import { createRectPolygon, getPolygonBounds } from './utils/landPolygon';
+import { calculatePaintEstimate, formatVND, formatVNDExact, generateFloorSummaries } from './utils/calculations';
+import { createRectPolygon, getActualFrontageWidth, getPolygonBounds } from './utils/landPolygon';
 import {
   applyRoomActionsWithValidation,
   computeBuildingLayout,
@@ -2892,12 +2892,15 @@ export default function App() {
                     polygon={config.landPolygon || createRectPolygon(config.landWidth, config.landDepth)}
                     landWidth={config.landWidth}
                     landDepth={config.landDepth}
+                    frontSetback={config.frontSetback}
                     onChange={(nextPoly) => {
                       const bounds = getPolygonBounds(nextPoly);
+                      const trueFrontage = getActualFrontageWidth(nextPoly, bounds.width);
                       setConfig((prev) => ({
                         ...prev,
                         landPolygon: nextPoly,
-                        landWidth: Math.max(3.5, Math.min(18, bounds.width)),
+                        // Store TRUE street frontage width (e.g. 4.2m) rather than inflated outer bounding box (6.8m)!
+                        landWidth: Math.max(3.5, Math.min(18, trueFrontage)),
                         landDepth: Math.max(8, Math.min(30, bounds.depth)),
                       }));
                     }}
@@ -4228,17 +4231,24 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Detailed DB-Driven Cost Breakdown Table (bound by pricing_material_id & catalog_asset_id) */}
+                  {/* Detailed DB-Driven Cost Breakdown Table (Exact-Sum — Paint already included in turnkey, NOT double-counted!) */}
                   {paintEstimate.costBreakdown && paintEstimate.costBreakdown.length > 0 && (
                     <div className="rounded-xl border border-stone-200 overflow-hidden bg-white">
-                      <div className="px-3.5 py-2 bg-stone-50 border-b border-stone-200 flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-stone-800">
-                          Bảng kê chi tiết theo đơn giá hệ thống ({paintEstimate.costBreakdown.length} hạng mục)
-                        </span>
-                        {paintEstimate.catalogItemsCostVND > 0 && (
-                          <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                            Đồ nội thất đặt thêm: {formatVND(paintEstimate.catalogItemsCostVND)}
+                      <div className="px-3.5 py-2.5 bg-stone-50 border-b border-stone-200 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-stone-800">
+                            Bảng kê chi tiết dự toán theo đơn giá Database ({paintEstimate.costBreakdown.length} hạng mục)
                           </span>
+                          {paintEstimate.catalogItemsCostVND > 0 && (
+                            <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                              Đồ nội thất đặt thêm: {formatVND(paintEstimate.catalogItemsCostVND)}
+                            </span>
+                          )}
+                        </div>
+                        {paintEstimate.areaFormulaNote && (
+                          <div className="text-[10.5px] text-stone-600 font-medium">
+                            📐 Công thức quy đổi: {paintEstimate.areaFormulaNote}
+                          </div>
                         )}
                       </div>
                       <div className="divide-y divide-stone-100">
@@ -4249,8 +4259,8 @@ export default function App() {
                           >
                             <div className="min-w-0">
                               <div className="font-semibold text-stone-800 truncate">{line.label}</div>
-                              <div className="text-[10.5px] text-stone-500">
-                                {line.quantity} {line.unit} × {formatVND(line.unitPriceVND)}
+                              <div className="text-[10.5px] text-stone-500 font-mono">
+                                {line.quantity} {line.unit} × {formatVNDExact(line.unitPriceVND)}
                               </div>
                             </div>
                             <span className="font-bold text-stone-900 whitespace-nowrap shrink-0">
@@ -4258,6 +4268,17 @@ export default function App() {
                             </span>
                           </div>
                         ))}
+                        <div className="px-3.5 py-2 bg-amber-50/70 flex items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-amber-950">Tổng cộng bảng kê (mức tiêu chuẩn)</span>
+                          <span className="font-extrabold text-amber-900">
+                            {formatVND(paintEstimate.estimatedBuildCostMinVND)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="px-3.5 py-2 bg-stone-50/80 border-t border-stone-200 text-[10.5px] text-stone-500 leading-relaxed">
+                        <strong>Ghi chú tách trùng:</strong> Hạng mục sơn bả tiêu chuẩn (~{formatVND(paintEstimate.estimatedPaintCostVND)}) <strong>đã nằm trong gói Xây dựng trọn gói</strong>, chỉ bóc tách riêng ở ô trên để tham khảo khối lượng mua sơn lẻ (không cộng trùng).
+                        <br />
+                        <strong>Chưa bao gồm:</strong> Ép cọc/xử lý nền đất yếu · Giấy phép xây dựng &amp; hoàn công · Đấu nối điện nước ngoài ranh đất · Đồ nội thất rời chưa đặt trong 3D · Chi phí dự phòng (5–10%) &amp; thuế VAT.
                       </div>
                     </div>
                   )}

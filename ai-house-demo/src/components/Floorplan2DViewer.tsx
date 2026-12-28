@@ -1,8 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
-import { computePolygonArea, edgeLength, getPolygonBounds, isIrregularLandPolygon } from '../utils/landPolygon';
-import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
+import { computePolygonArea, edgeLength, getActualFrontageWidth, getPolygonBounds, isIrregularLandPolygon } from '../utils/landPolygon';
+import { buildIrregularShellPlan, isRectInsidePolygon } from '../utils/layoutEngine/polygonSolver';
 import { applyRoomActionsWithValidation, computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, validateFloorLayouts } from '../utils/layoutEngine';
 
@@ -222,7 +222,45 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
       issues.push({ severity: 'error', roomId: matchedRm?.id, message: msg });
     }
 
-    // 4. Include cross-floor layoutEngine warnings for this floor
+    // 4. Hard Architectural Checks: Containment, Frontage, Area & No Duplicate Singleton Rooms
+    if (customPoly && isIrregularLandPolygon(customPoly)) {
+      const landArea = computePolygonArea(customPoly);
+      const trueFrontage = getActualFrontageWidth(customPoly, config.landWidth);
+      const inside = isRectInsidePolygon(
+        floorLayout.bounds.minX,
+        floorLayout.bounds.maxX,
+        floorLayout.bounds.minZ,
+        floorLayout.bounds.maxZ,
+        customPoly
+      );
+      if (!inside) {
+        issues.push({
+          severity: 'error',
+          message: `Tầng ${activeFloorNum}: Lõi khối nhà đang vượt ranh giới đất đa giác`,
+        });
+      }
+      if (floorLayout.totalAreaM2 > landArea + 0.5) {
+        issues.push({
+          severity: 'error',
+          message: `Tầng ${activeFloorNum}: Diện tích sàn (${floorLayout.totalAreaM2}m²) lớn hơn diện tích đất (${landArea}m²)`,
+        });
+      }
+      if (activeFloorNum > 1 && config.hasBalcony && floorLayout.bounds.width > trueFrontage + 0.35) {
+        issues.push({
+          severity: 'warn',
+          message: `Tầng ${activeFloorNum}: Chiều rộng ban công được giới hạn theo mặt tiền thật (${trueFrontage}m)`,
+        });
+      }
+    }
+    const altarCount = floorLayout.rooms.filter((r) => r.type === 'altar').length;
+    if (altarCount > 1) {
+      issues.push({
+        severity: 'error',
+        message: `Tầng ${activeFloorNum}: Bị trùng ${altarCount} Phòng thờ trên cùng một tầng`,
+      });
+    }
+
+    // 5. Include cross-floor layoutEngine warnings for this floor
     for (const w of layoutValidation.warnings) {
       if (w.floor != null && w.floor !== activeFloorNum) continue;
       if (issues.some((i) => i.message === w.message)) continue;
@@ -230,7 +268,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
     }
 
     return { issues, flaggedRoomIds };
-  }, [floorLayout, activeFloorNum, config.interior?.placedItems, layoutValidation.warnings]);
+  }, [floorLayout, activeFloorNum, config.interior?.placedItems, config.landWidth, config.hasBalcony, customPoly, layoutValidation.warnings]);
 
   // Detect shared interior walls between adjacent rooms on this floor for direct 2D dragging!
   const sharedInnerWalls = useMemo(() => {

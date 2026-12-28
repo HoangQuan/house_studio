@@ -215,6 +215,16 @@ export function applyRoomActionsWithValidation(
         appliedNotes.push(`Mở rộng lên ${nextFloors} tầng`);
       }
       const list = byFloor[targetFloor] || [];
+      // Prevent duplicating singleton rooms (Phòng thờ, Phòng khách, Bếp) on the same floor!
+      if (
+        (act.type === 'altar' || act.type === 'living' || act.type === 'kitchen') &&
+        list.some((r) => r.type === act.type)
+      ) {
+        appliedNotes.push(
+          `${isMez ? 'Tầng lửng' : `Tầng ${targetFloor}`} đã có sẵn "${act.label || act.type}" (không nhân đôi phòng)`
+        );
+        continue;
+      }
       const maxRooms = isMez ? 4 : 6;
       if (list.length >= maxRooms) {
         appliedNotes.push(
@@ -330,7 +340,16 @@ export function applyRoomActionsWithValidation(
         nextFloors = targetFloor;
       }
       const maxRooms = isMez ? 4 : 6;
-      byFloor[targetFloor] = act.rooms.slice(0, maxRooms).map((rm, idx) => ({
+      // Deduplicate singleton room types (altar/living/kitchen) within set_floor_rooms so AI can never double Phòng thờ!
+      const seenSingletons = new Set<string>();
+      const dedupedRooms = act.rooms.filter((rm) => {
+        if (rm.type === 'altar' || rm.type === 'living' || rm.type === 'kitchen') {
+          if (seenSingletons.has(rm.type)) return false;
+          seenSingletons.add(rm.type);
+        }
+        return true;
+      });
+      byFloor[targetFloor] = dedupedRooms.slice(0, maxRooms).map((rm, idx) => ({
         id: `${isMez ? 'fm' : `f${targetFloor}`}-${rm.type}-${idx}-${Date.now()}`,
         type: rm.type,
         label: rm.label || 'Phòng',
