@@ -271,16 +271,34 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
   const patch: HouseConfigPatch = {};
   const changes: string[] = [];
 
-  // Facade artistic style (Nhiệt đới bo cong / Vòm Địa Trung Hải / Gạch bông gió / Hiện đại)
+  // Facade artistic style (10 parametric facade archetypes)
   if (text.includes('bo cong') || text.includes('uốn cong') || text.includes('ô thoáng hình lá') || text.includes('mảng chắn cong')) {
     patch.facadeStyle = 'tropical-curved';
     changes.push('Mặt tiền Nhiệt đới Bo cong nghệ thuật');
   } else if (text.includes('vòm') || text.includes('địa trung hải') || text.includes('cổng vòm')) {
     patch.facadeStyle = 'arch-classic';
-    changes.push('Mặt tiền Vòm Địa Trung Hải / Tân cổ điển');
+    changes.push('Mặt tiền Vòm Địa Trung Hải');
   } else if (text.includes('bông gió') || text.includes('gạch thông gió')) {
     patch.facadeStyle = 'breeze-block';
     changes.push('Mặt tiền Gạch bông gió chắn nắng');
+  } else if (text.includes('indochine') || text.includes('đông dương') || text.includes('cửa chớp')) {
+    patch.facadeStyle = 'indochine-louvers';
+    changes.push('Mặt tiền Indochine Cửa chớp');
+  } else if (text.includes('hộp bay') || text.includes('giật khối') || text.includes('cantilever')) {
+    patch.facadeStyle = 'cantilever-box';
+    changes.push('Mặt tiền Giật khối Hộp bay');
+  } else if (text.includes('kính toàn khối') || text.includes('kính luxury') || text.includes('vách kính mặt tiền')) {
+    patch.facadeStyle = 'full-glass-luxury';
+    changes.push('Mặt tiền Kính Toàn khối Luxury');
+  } else if (text.includes('lam nhật') || text.includes('lam gỗ nhật') || text.includes('japandi')) {
+    patch.facadeStyle = 'japanese-timber';
+    changes.push('Mặt tiền Lam gỗ Nhật Japandi');
+  } else if (text.includes('mặt tiền xanh') || text.includes('bồn cây mặt tiền') || text.includes('biệt thự xanh')) {
+    patch.facadeStyle = 'green-terrace';
+    changes.push('Mặt tiền Biệt thự Xanh Bồn cây');
+  } else if (text.includes('tân cổ điển') && (text.includes('mặt tiền') || text.includes('cột') || text.includes('phào'))) {
+    patch.facadeStyle = 'neoclassical-columns';
+    changes.push('Mặt tiền Tân Cổ Điển Cột & Phào');
   }
 
   // Solar panels on roof (pin mặt trời)
@@ -293,6 +311,40 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     const removeSolar = text.includes('bỏ ') || text.includes('xóa ') || text.includes('gỡ ') || text.includes('không ');
     patch.hasSolarPanels = !removeSolar;
     changes.push(removeSolar ? 'Gỡ tấm pin năng lượng mặt trời' : 'Lắp hệ thống tấm pin năng lượng mặt trời trên mái');
+  }
+
+  // Explicit rectangular WxD dimensions (e.g. "9x18m", "9×18m", "trên đất 8 x 15")
+  // Parse BEFORE bedrooms so recommendedFloorsForBedrooms uses the NEW plot width & depth,
+  // and clear any stale irregular landPolygon carried over from a previous design!
+  const mentionsIrregularLot =
+    /(đất\s*méo|dat\s*meo|xiên|xien|nở\s*hậu|no\s*hau|thóp\s*hậu|thop\s*hau|hình\s*thang|hinh\s*thang|vát\s*góc|vat\s*goc|đa\s*giác|tam\s*giác)/i.test(
+      text
+    );
+  const rectDimMatch = text.match(/(?:^|[\s,(])(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*m?(?:$|[\s,.;)!?])/i);
+  if (rectDimMatch) {
+    const rawW = parseFloat(rectDimMatch[1].replace(',', '.'));
+    const rawD = parseFloat(rectDimMatch[2].replace(',', '.'));
+    if (rawW >= 3 && rawW <= 20 && rawD >= 7 && rawD <= 35) {
+      const nextW = Math.max(3.5, Math.min(18, rawW));
+      const nextD = Math.max(8, Math.min(30, rawD));
+      patch.landWidth = nextW;
+      patch.landDepth = nextD;
+      if (!mentionsIrregularLot) {
+        patch.landPolygon = undefined;
+      }
+      changes.push(`Kích thước đất ${nextW}×${nextD}m`);
+    }
+  }
+
+  // Dimensions (e.g. "mặt tiền 6m", "rộng 7m")
+  const widthMatch = text.match(/(?:rộng|mặt tiền|ngang)\s*(\d+(?:[.,]\d+)?)\s*m?/);
+  if (widthMatch && patch.landWidth === undefined) {
+    const w = Math.max(3.5, Math.min(18, parseFloat(widthMatch[1].replace(',', '.'))));
+    patch.landWidth = w;
+    if (!mentionsIrregularLot) {
+      patch.landPolygon = undefined;
+    }
+    changes.push(`Mặt tiền ${w}m`);
   }
 
   // Floors
@@ -323,8 +375,11 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     const b = Math.max(1, Math.min(8, parseInt(bedMatch[1], 10)));
     patch.bedrooms = b;
     changes.push(`Bố trí ${b} phòng ngủ`);
-    const neededFloors = recommendedFloorsForBedrooms(b, patch.floors ?? current.floors, current.landDepth);
-    if (neededFloors > (patch.floors ?? current.floors)) {
+    const effFloors = patch.floors ?? current.floors;
+    const effDepth = patch.landDepth ?? current.landDepth;
+    const effWidth = patch.landWidth ?? current.landWidth;
+    const neededFloors = recommendedFloorsForBedrooms(b, effFloors, effDepth, effWidth);
+    if (neededFloors > effFloors) {
       patch.floors = neededFloors;
       changes.push(`Tự động tăng lên ${neededFloors} tầng để đủ ${b} phòng ngủ`);
     }
@@ -336,14 +391,6 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     const wc = Math.max(1, Math.min(6, parseInt(bathMatch[1], 10)));
     patch.bathrooms = wc;
     changes.push(`Bố trí ${wc} nhà vệ sinh (WC)`);
-  }
-
-  // Dimensions (e.g. "mặt tiền 6m", "rộng 7m")
-  const widthMatch = text.match(/(?:rộng|mặt tiền|ngang)\s*(\d+(?:[.,]\d+)?)\s*m?/);
-  if (widthMatch) {
-    const w = Math.max(3.5, Math.min(18, parseFloat(widthMatch[1].replace(',', '.'))));
-    patch.landWidth = w;
-    changes.push(`Mặt tiền ${w}m`);
   }
 
   // House Shape (L-shape vs Rectangle / Townhouse)
@@ -1682,7 +1729,7 @@ CRITICAL GEOMETRY-LOCK RULES (HIGHEST PRIORITY):
 Exact Synchronized House Specifications (matching the latest 3D model):
 - Plot: ${config.landWidth}m wide × ${config.landDepth}m deep, front yard setback ${config.frontSetback}m
 - Floors & Roof (STRICT): ${floorStructureDesc}${config.hasMezzanine ? ' Includes interior mezzanine.' : ''}${config.hasBasement ? ' Includes semi-basement with entry ramp.' : ''}
-- Footprint & Silhouette: ${config.houseShape === 'l-shape' ? 'L-shaped footprint' : 'rectangular footprint'} following the exact 3D geometry shown (do NOT override 3D geometry with generic "${STYLE_LABELS[config.style]}" templates or ornate arches).
+- Footprint & Silhouette: ${config.houseShape === 'l-shape' ? 'L-shaped footprint' : 'rectangular footprint'} following the exact 3D geometry shown (facade archetype: "${config.facadeStyle || 'modern-box'}"; do NOT override the 3D geometry with generic "${STYLE_LABELS[config.style]}" templates or unrequested arches).
 - Railing & Openings: ${railingDesc}; frame color ${config.interior?.windowFrameColor || '#26292E'}; ${
     isEnclosedTownhouse ? 'ZERO side windows' : `${config.sideWindowCount} side window(s) per enclosed floor`
   }${config.frontExtraWindows ? `; ${config.frontExtraWindows} front side window(s)` : ''}.

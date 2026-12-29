@@ -27,7 +27,7 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES } from '../data/houseTemplates';
+import { getFacadeStyleInfo, HOUSE_TEMPLATES } from '../data/houseTemplates';
 import { DEFAULT_PAINT_CONFIG, PAINT_ZONE_LABELS } from '../data/paintPalettes';
 import {
   adminListTemplates,
@@ -326,7 +326,7 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
               tagline: tpl.summary,
               highlights: [
                 `Diện tích khu đất ${tpl.preset.landWidth}m × ${tpl.preset.landDepth}m, ${tpl.preset.floors} tầng`,
-                `Mặt tiền ${FACADE_STYLE_LABELS[tpl.preset.facadeStyle].label}`,
+                `Mặt tiền ${getFacadeStyleInfo(tpl.preset.facadeStyle).label}`,
                 `${tpl.preset.bedrooms} phòng ngủ • ${tpl.preset.bathrooms} nhà vệ sinh`,
               ],
               colorStory: `Bảng màu hài hòa giữa sơn chính ${tpl.mainHex}, điểm nhấn ${tpl.accentHex} và mái ${tpl.roofHex}.`,
@@ -1195,7 +1195,7 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
                 <div className="p-2.5 rounded-xl bg-stone-50 border border-stone-100">
                   <div className="text-[10px] text-stone-500">Mặt tiền</div>
                   <div className="font-bold text-stone-900">
-                    {FACADE_STYLE_LABELS[config.facadeStyle || 'modern-box'].short}
+                    {getFacadeStyleInfo(config.facadeStyle).short}
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl bg-stone-50 border border-stone-100">

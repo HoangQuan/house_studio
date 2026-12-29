@@ -38,9 +38,14 @@ export function getFloorOverride(config: HouseConfig, floorNum: number): FloorWa
 /**
  * Computes minimum floors needed to comfortably fit the requested bedrooms
  */
-export function recommendedFloorsForBedrooms(bedrooms: number, currentFloors: number, landDepth: number): number {
-  const maxGroundBed = landDepth >= 13 ? 1 : 0;
-  const perUpper = landDepth >= 18 ? 3 : 2;
+export function recommendedFloorsForBedrooms(
+  bedrooms: number,
+  currentFloors: number,
+  landDepth: number,
+  landWidth = 6
+): number {
+  const maxGroundBed = landDepth >= 13 || (landWidth >= 8 && landDepth >= 11) ? 1 : 0;
+  const perUpper = landDepth >= 18 || (landWidth >= 8 && landDepth >= 14) ? 3 : 2;
   const remainingForUpper = Math.max(0, bedrooms - maxGroundBed);
   const neededUpper = Math.ceil(remainingForUpper / perUpper);
   const neededTotal = Math.min(5, Math.max(1, 1 + neededUpper));

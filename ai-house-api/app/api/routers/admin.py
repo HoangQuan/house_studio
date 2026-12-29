@@ -199,12 +199,45 @@ def admin_delete_template(
 
 
 
-def _sanitize_catalog_metadata(meta: Optional[dict]) -> dict:
+_ALLOWED_FACADE_BASE_STYLES = {
+    "modern-box",
+    "tropical-curved",
+    "arch-classic",
+    "breeze-block",
+    "neoclassical-columns",
+    "indochine-louvers",
+    "cantilever-box",
+    "full-glass-luxury",
+    "japanese-timber",
+    "green-terrace",
+}
+_ALLOWED_FACADE_RAILINGS = {"glass", "iron", "baluster", "planter"}
+_ALLOWED_FACADE_SHADINGS = {"none", "vertical-wood", "horizontal-slat", "breeze-block", "cnc-frame"}
+_ALLOWED_FACADE_CLADDINGS = {"none", "stone", "wood", "dark-frame", "concrete"}
+_ALLOWED_FACADE_COLUMNS = {"minimal", "classical", "framed"}
+
+
+def _sanitize_catalog_metadata(meta: Optional[dict], asset_type: Optional[str] = None) -> dict:
     cleaned = dict(meta or {})
     for num_key in ("texture_repeat_m", "default_width", "default_depth", "default_height"):
         val = cleaned.get(num_key)
         if val is not None and isinstance(val, (int, float)):
             cleaned[num_key] = round(float(val), 2)
+    if asset_type == "facade":
+        bs = str(cleaned.get("base_style") or "modern-box").strip()
+        cleaned["base_style"] = bs if bs in _ALLOWED_FACADE_BASE_STYLES else "modern-box"
+        rl = str(cleaned.get("railing_style") or "glass").strip()
+        cleaned["railing_style"] = rl if rl in _ALLOWED_FACADE_RAILINGS else "glass"
+        sh = str(cleaned.get("shading_type") or "none").strip()
+        cleaned["shading_type"] = sh if sh in _ALLOWED_FACADE_SHADINGS else "none"
+        cl = str(cleaned.get("cladding_material") or "none").strip()
+        cleaned["cladding_material"] = cl if cl in _ALLOWED_FACADE_CLADDINGS else "none"
+        co = str(cleaned.get("column_style") or "minimal").strip()
+        cleaned["column_style"] = co if co in _ALLOWED_FACADE_COLUMNS else "minimal"
+        cleaned["has_led_trim"] = bool(cleaned.get("has_led_trim", False))
+        cleaned["has_planter_box"] = bool(cleaned.get("has_planter_box", False))
+        if cleaned.get("short_label") is not None:
+            cleaned["short_label"] = str(cleaned["short_label"]).strip()[:32]
     return cleaned
 
 
@@ -225,7 +258,7 @@ def admin_list_catalog(
     rows = query.order_by(CatalogAsset.sort_order.asc(), CatalogAsset.created_at.desc()).all()
     for r in rows:
         if r.metadata_json:
-            r.metadata_json = _sanitize_catalog_metadata(r.metadata_json)
+            r.metadata_json = _sanitize_catalog_metadata(r.metadata_json, r.asset_type)
     return rows
 
 
@@ -238,7 +271,7 @@ def admin_create_catalog_asset(
     if db.query(CatalogAsset).filter(CatalogAsset.slug == payload.slug.strip()).first():
         raise HTTPException(status_code=400, detail="Slug vật phẩm đã tồn tại.")
     data = payload.model_dump()
-    data["metadata_json"] = _sanitize_catalog_metadata(data.get("metadata_json"))
+    data["metadata_json"] = _sanitize_catalog_metadata(data.get("metadata_json"), data.get("asset_type"))
     row = CatalogAsset(**data)
     db.add(row)
     db.commit()
@@ -257,7 +290,7 @@ def admin_update_catalog_asset(
     if not row:
         raise HTTPException(status_code=404, detail="Không tìm thấy vật phẩm.")
     data = payload.model_dump()
-    data["metadata_json"] = _sanitize_catalog_metadata(data.get("metadata_json"))
+    data["metadata_json"] = _sanitize_catalog_metadata(data.get("metadata_json"), data.get("asset_type"))
     for k, v in data.items():
         setattr(row, k, v)
     row.updated_at = datetime.datetime.utcnow()

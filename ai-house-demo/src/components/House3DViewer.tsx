@@ -317,6 +317,7 @@ import {
   DiningStyle,
   DoorMaterial,
   DoorMechanism,
+  FacadeStyle,
   FloorTileType,
   FloorWallOverride,
   HouseConfig,
@@ -568,6 +569,7 @@ interface House3DViewerProps {
   onUpdateRoofConfig?: (
     patch: Partial<Pick<HouseConfig, 'roofType' | 'tumStyle' | 'hasRooftopGarden' | 'hasBasement' | 'hasMezzanine' | 'hasSolarPanels'>>
   ) => void;
+  onUpdateFacadeStyle?: (style: FacadeStyle) => void;
   onUpdateFloorOverride?: (floorNum: number, patch: Partial<FloorWallOverride>) => void;
   onResizeRoomWeight?: (floorNum: number, roomId: string, nextWeight: number) => void;
   autoRotate?: boolean;
@@ -590,6 +592,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       onUpdateWindowConfig,
       onUpdateStairConfig,
       onUpdateRoofConfig,
+      onUpdateFacadeStyle,
       onUpdateFloorOverride,
       onResizeRoomWeight,
       autoRotate = false,
@@ -4840,17 +4843,141 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               fRightX - frontWinW / 2 - 0.35
             );
 
-            const activeFacadeStyle = config.facadeStyle || 'modern-box';
+            const activeFacadeKind = String(config.facadeStyle || 'modern-box');
+            const dbFacadeAsset = liveCatalogAssets.find(
+              (a) =>
+                a.asset_type === 'facade' &&
+                (a.kind === activeFacadeKind || a.slug === activeFacadeKind || a.slug === `facade-${activeFacadeKind}`)
+            );
+            const fMeta = (dbFacadeAsset?.metadata_json || {}) as Record<string, unknown>;
+            const activeFacadeStyle = String(fMeta.base_style || activeFacadeKind);
+            const facadeRailingStyle = String(
+              fMeta.railing_style ||
+                (activeFacadeStyle === 'neoclassical-columns'
+                  ? 'baluster'
+                  : activeFacadeStyle === 'green-terrace'
+                  ? 'planter'
+                  : activeFacadeStyle === 'tropical-curved' ||
+                    activeFacadeStyle === 'arch-classic' ||
+                    activeFacadeStyle === 'indochine-louvers'
+                  ? 'iron'
+                  : 'glass')
+            );
+            const facadeShadingType = String(
+              fMeta.shading_type ||
+                (activeFacadeStyle === 'breeze-block'
+                  ? 'breeze-block'
+                  : activeFacadeStyle === 'japanese-timber' || activeFacadeStyle === 'green-terrace'
+                  ? 'vertical-wood'
+                  : activeFacadeStyle === 'indochine-louvers'
+                  ? 'horizontal-slat'
+                  : activeFacadeStyle === 'cantilever-box'
+                  ? 'cnc-frame'
+                  : 'none')
+            );
+            const facadeCladding = String(
+              fMeta.cladding_material ||
+                (activeFacadeStyle === 'neoclassical-columns' || activeFacadeStyle === 'full-glass-luxury'
+                  ? 'stone'
+                  : activeFacadeStyle === 'tropical-curved' ||
+                    activeFacadeStyle === 'indochine-louvers' ||
+                    activeFacadeStyle === 'japanese-timber'
+                  ? 'wood'
+                  : activeFacadeStyle === 'cantilever-box'
+                  ? 'dark-frame'
+                  : activeFacadeStyle === 'green-terrace'
+                  ? 'concrete'
+                  : 'none')
+            );
+            const facadeColumnStyle = String(
+              fMeta.column_style ||
+                (activeFacadeStyle === 'neoclassical-columns' || activeFacadeStyle === 'indochine-louvers'
+                  ? 'classical'
+                  : activeFacadeStyle === 'cantilever-box' || activeFacadeStyle === 'full-glass-luxury'
+                  ? 'framed'
+                  : 'minimal')
+            );
+            const facadeHasLed =
+              fMeta.has_led_trim !== undefined
+                ? Boolean(fMeta.has_led_trim)
+                : ['neoclassical-columns', 'cantilever-box', 'full-glass-luxury', 'japanese-timber', 'green-terrace'].includes(
+                    activeFacadeStyle
+                  );
+            const facadeHasPlanter =
+              fMeta.has_planter_box !== undefined
+                ? Boolean(fMeta.has_planter_box)
+                : ['green-terrace', 'indochine-louvers', 'japanese-timber'].includes(activeFacadeStyle);
+            const facadeAccentHex = String(
+              fMeta.accent_color ||
+                (activeFacadeStyle === 'cantilever-box' || activeFacadeStyle === 'full-glass-luxury'
+                  ? '#26292E'
+                  : activeFacadeStyle === 'neoclassical-columns'
+                  ? '#D8CBB8'
+                  : '#7C5638')
+            );
 
             if (config.hasBalcony) {
-              const balW = activeFacadeStyle === 'tropical-curved' ? fW * 0.88 : fW * 0.82;
+              const balW =
+                activeFacadeStyle === 'tropical-curved' || activeFacadeStyle === 'green-terrace'
+                  ? fW * 0.88
+                  : fW * 0.82;
               const balD = 1.25;
               // Balcony slab + warm cedar wood soffit underside
               addBox(houseGroup, balW, 0.18, balD, fCx, yBase + 0.08, fFrontZ + balD / 2, trimMat, 'trim');
               addBox(houseGroup, balW - 0.1, 0.04, balD - 0.08, fCx, yBase - 0.02, fFrontZ + balD / 2, warmWoodSoffitMat);
 
-              const useSlimPickets = activeFacadeStyle === 'tropical-curved' || activeFacadeStyle === 'arch-classic';
-              if (useSlimPickets) {
+              if (facadeHasLed) {
+                const ledMat = new THREE.MeshStandardMaterial({
+                  color: '#FFF3C4',
+                  emissive: '#FBBF24',
+                  emissiveIntensity: config.lighting === 'night' ? 1.5 : 0.45,
+                  roughness: 0.2,
+                });
+                addBox(houseGroup, balW - 0.16, 0.03, 0.05, fCx, yBase - 0.04, fFrontZ + balD - 0.12, ledMat);
+              }
+
+              if (facadeRailingStyle === 'baluster') {
+                // Classical balustrade with molded bottom plinth, top handrail & balusters ("con tiện cổ điển")
+                const stoneMat = new THREE.MeshStandardMaterial({ color: '#F3EFE6', roughness: 0.55 });
+                addBox(houseGroup, balW, 0.14, 0.12, fCx, yBase + 0.22, fFrontZ + balD - 0.06, stoneMat, 'trim');
+                addBox(houseGroup, balW + 0.06, 0.09, 0.16, fCx, yBase + 1.04, fFrontZ + balD - 0.06, stoneMat, 'trim');
+                const balCount = Math.max(7, Math.round(balW / 0.26));
+                for (let bi = 0; bi <= balCount; bi++) {
+                  const bx = fCx - balW / 2 + 0.12 + ((balW - 0.24) * bi) / Math.max(1, balCount);
+                  addBox(houseGroup, 0.085, 0.72, 0.085, bx, yBase + 0.64, fFrontZ + balD - 0.06, stoneMat, 'trim');
+                }
+                addBox(houseGroup, 0.12, 0.88, balD, fCx - balW / 2 + 0.06, yBase + 0.62, fFrontZ + balD / 2, stoneMat, 'trim');
+                addBox(houseGroup, 0.12, 0.88, balD, fCx + balW / 2 - 0.06, yBase + 0.62, fFrontZ + balD / 2, stoneMat, 'trim');
+              } else if (facadeRailingStyle === 'planter') {
+                // Architectural concrete planter wall spanning the balcony edge + lush multi-layer greenery + safety glass behind
+                const concreteCurbMat = new THREE.MeshStandardMaterial({ color: '#D6D2C8', roughness: 0.82 });
+                const foliageDark = new THREE.MeshStandardMaterial({ color: '#466D48', roughness: 0.88 });
+                const foliageLight = new THREE.MeshStandardMaterial({ color: '#64925E', roughness: 0.85 });
+                addBox(houseGroup, balW, 0.52, 0.34, fCx, yBase + 0.42, fFrontZ + balD - 0.17, concreteCurbMat, 'trim');
+                const bushCount = Math.max(4, Math.round(balW / 0.82));
+                for (let gi = 0; gi < bushCount; gi++) {
+                  const gx = fCx - balW * 0.42 + ((balW * 0.84) * gi) / Math.max(1, bushCount - 1);
+                  const bushH = 0.28 + (gi % 2) * 0.14;
+                  addBox(
+                    houseGroup,
+                    Math.min(0.68, (balW * 0.75) / bushCount),
+                    bushH,
+                    0.26,
+                    gx,
+                    yBase + 0.68 + bushH / 2,
+                    fFrontZ + balD - 0.18,
+                    gi % 2 === 0 ? foliageDark : foliageLight
+                  );
+                }
+                const glassGuardMat = new THREE.MeshStandardMaterial({
+                  color: '#A7CCE0',
+                  transparent: true,
+                  opacity: 0.34,
+                  roughness: 0.08,
+                });
+                addBox(houseGroup, balW - 0.08, 0.52, 0.035, fCx, yBase + 0.84, fFrontZ + balD - 0.35, glassGuardMat);
+                addBox(houseGroup, balW, 0.04, 0.05, fCx, yBase + 1.1, fFrontZ + balD - 0.35, frameMat);
+              } else if (facadeRailingStyle === 'iron') {
                 const darkIronMat = new THREE.MeshStandardMaterial({ color: '#2F2C29', roughness: 0.45, metalness: 0.55 });
                 // Slim architectural top & bottom horizontal rails
                 addBox(houseGroup, balW, 0.04, 0.045, fCx, yBase + 1.05, fFrontZ + balD - 0.04, darkIronMat);
@@ -4877,7 +5004,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 addBox(houseGroup, 0.04, 0.92, balD, fCx + balW / 2 - 0.03, yBase + 0.61, fFrontZ + balD / 2, railMat);
               }
 
-              if (config.hasGarden) {
+              if ((config.hasGarden || facadeHasPlanter) && facadeRailingStyle !== 'planter') {
                 const planterCurbMat = new THREE.MeshStandardMaterial({ color: '#D6D1C7', roughness: 0.85 });
                 const planterMat1 = new THREE.MeshStandardMaterial({ color: '#5A7D56', roughness: 0.9 });
                 const planterMat2 = new THREE.MeshStandardMaterial({ color: '#709668', roughness: 0.9 });
@@ -5030,9 +5157,160 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               for (let r = 1; r < rows; r++) {
                 addBox(houseGroup, bbW, 0.055, 0.14, fLeftX + bbW / 2 + 0.12, yBase + 0.12 + r * cellH, bbZ, bbMat);
               }
+            } else if (activeFacadeStyle === 'neoclassical-columns' && !isCutawayTop) {
+              // Signature Neoclassical Facade: flanking classical columns (plinth + fluted shaft + molded capital) + projecting cornice crown
+              const colMat = new THREE.MeshStandardMaterial({ color: facadeAccentHex || '#EFEAE0', roughness: 0.52 });
+              const colOffset = fW * 0.41;
+              const colZ = fFrontZ + (config.hasBalcony ? 1.12 : 0.18);
+              [fCx - colOffset, fCx + colOffset].forEach((cxCol) => {
+                addBox(houseGroup, 0.44, 0.24, 0.44, cxCol, yBase + 0.12, colZ, colMat, 'trim');
+                addBox(houseGroup, 0.32, fH - 0.48, 0.32, cxCol, yMid, colZ, colMat, 'trim');
+                addBox(houseGroup, 0.46, 0.22, 0.46, cxCol, yBase + fH - 0.11, colZ, colMat, 'trim');
+              });
+              // Stepped classical crown cornice spanning full facade width
+              addBox(houseGroup, fW + 0.24, 0.14, 0.42, fCx, yBase + fH - 0.04, colZ + 0.04, trimMat, 'trim');
+              addBox(houseGroup, fW + 0.36, 0.08, 0.52, fCx, yBase + fH + 0.05, colZ + 0.08, colMat, 'trim');
+            } else if (activeFacadeStyle === 'indochine-louvers' && !isCutawayTop) {
+              // Signature Indochine Facade: warm dark-timber horizontal louvered shutters flanking front bay + overhanging tile-style eave lintel
+              const timberMat = new THREE.MeshStandardMaterial({ color: facadeAccentHex || '#6E4C32', roughness: 0.65 });
+              const shutW = Math.min(1.05, fW * 0.2);
+              const shutH = fH - 0.48;
+              const shutZ = fFrontZ + 0.16;
+              [fLeftX + shutW / 2 + 0.16, fRightX - shutW / 2 - 0.16].forEach((sx) => {
+                addBox(houseGroup, shutW, 0.06, 0.08, sx, yBase + 0.28, shutZ, timberMat);
+                addBox(houseGroup, shutW, 0.06, 0.08, sx, yBase + 0.28 + shutH, shutZ, timberMat);
+                addBox(houseGroup, 0.06, shutH, 0.08, sx - shutW / 2 + 0.03, yBase + 0.28 + shutH / 2, shutZ, timberMat);
+                addBox(houseGroup, 0.06, shutH, 0.08, sx + shutW / 2 - 0.03, yBase + 0.28 + shutH / 2, shutZ, timberMat);
+                const slatRows = Math.max(8, Math.round(shutH / 0.18));
+                for (let sr = 1; sr < slatRows; sr++) {
+                  addBox(houseGroup, shutW - 0.08, 0.035, 0.065, sx, yBase + 0.28 + (shutH * sr) / slatRows, shutZ, timberMat);
+                }
+              });
+              // Warm Indochine projecting eave canopy
+              addBox(houseGroup, fW + 0.28, 0.12, 0.62, fCx, yBase + fH - 0.04, fFrontZ + 0.34, timberMat);
+            } else if (activeFacadeStyle === 'cantilever-box' && !isCutawayTop) {
+              // Signature Cantilever Box Facade: alternating offset architectural portal frame with dark steel rim & warm soffit
+              const darkPortalMat = new THREE.MeshStandardMaterial({
+                color: facadeAccentHex || '#26292E',
+                roughness: 0.42,
+                metalness: 0.32,
+              });
+              const boxW = fW * 0.78;
+              const shiftX = (f % 2 === 1 ? -1 : 1) * Math.min(0.45, fW * 0.08);
+              const boxCx = fCx + shiftX;
+              const boxDepth = config.hasBalcony ? 1.38 : 0.65;
+              const boxZ = fFrontZ + boxDepth / 2;
+              const frameThick = 0.22;
+              addBox(houseGroup, boxW, frameThick, boxDepth, boxCx, yBase + fH - frameThick / 2, boxZ, darkPortalMat, 'accentWall');
+              addBox(houseGroup, boxW, frameThick * 0.85, boxDepth, boxCx, yBase + frameThick * 0.4, boxZ, darkPortalMat, 'accentWall');
+              addBox(houseGroup, frameThick, fH, boxDepth, boxCx - boxW / 2 + frameThick / 2, yMid, boxZ, darkPortalMat, 'accentWall');
+              addBox(houseGroup, frameThick, fH, boxDepth, boxCx + boxW / 2 - frameThick / 2, yMid, boxZ, darkPortalMat, 'accentWall');
+              addBox(houseGroup, boxW - frameThick * 2, 0.04, boxDepth - 0.1, boxCx, yBase + fH - frameThick - 0.02, boxZ, warmWoodSoffitMat);
+            } else if (activeFacadeStyle === 'full-glass-luxury' && !isCutawayTop) {
+              // Signature Full-Glass Luxury Curtain Wall: tall black aluminum mullions + reflective tinted architectural glass + flanking stone piers
+              const curtainGlassMat = new THREE.MeshStandardMaterial({
+                color: '#7CB8D8',
+                roughness: 0.08,
+                metalness: 0.38,
+                transparent: true,
+                opacity: 0.58,
+              });
+              const mullionMat = new THREE.MeshStandardMaterial({
+                color: facadeAccentHex || '#1E293B',
+                roughness: 0.32,
+                metalness: 0.55,
+              });
+              const stonePierMat = new THREE.MeshStandardMaterial({ color: '#CFCBC2', roughness: 0.72 });
+              const pierW = Math.min(0.68, fW * 0.12);
+              const glassW = Math.max(2.0, fW - pierW * 2 - 0.16);
+              const glassZ = fFrontZ + 0.12;
+              addBox(houseGroup, pierW, fH, 0.24, fLeftX + pierW / 2, yMid, fFrontZ + 0.1, stonePierMat, 'accentWall');
+              addBox(houseGroup, pierW, fH, 0.24, fRightX - pierW / 2, yMid, fFrontZ + 0.1, stonePierMat, 'accentWall');
+              addBox(houseGroup, glassW, fH - 0.26, 0.06, fCx, yMid, glassZ, curtainGlassMat);
+              const mulCount = Math.max(3, Math.round(glassW / 1.15));
+              for (let mi = 0; mi <= mulCount; mi++) {
+                const mx = fCx - glassW / 2 + (glassW * mi) / mulCount;
+                addBox(houseGroup, 0.055, fH - 0.22, 0.1, mx, yMid, glassZ + 0.02, mullionMat);
+              }
+              addBox(houseGroup, glassW + 0.06, 0.08, 0.12, fCx, yBase + fH - 0.12, glassZ + 0.02, mullionMat);
+              addBox(houseGroup, glassW + 0.06, 0.08, 0.12, fCx, yBase + 0.14, glassZ + 0.02, mullionMat);
+            } else if (activeFacadeStyle === 'japanese-timber' && !isCutawayTop) {
+              // Signature Japandi Timber Screen: crisp vertical cedar slats on right bay + slim overhanging eave + stone base accent
+              const cedarMat = new THREE.MeshStandardMaterial({ color: facadeAccentHex || '#A67C52', roughness: 0.62 });
+              const screenW = Math.min(2.1, fW * 0.38);
+              const slatNum = Math.max(6, Math.round(screenW / 0.16));
+              const screenZ = fFrontZ + (config.hasBalcony ? 1.14 : 0.2);
+              for (let si = 0; si < slatNum; si++) {
+                const sx = fRightX - 0.18 - (screenW * si) / Math.max(1, slatNum - 1);
+                addBox(houseGroup, 0.055, fH - 0.14, 0.12, sx, yMid, screenZ, cedarMat);
+              }
+              addBox(houseGroup, fW + 0.24, 0.1, 0.56, fCx, yBase + fH - 0.04, fFrontZ + 0.28, cedarMat);
+            } else if (activeFacadeStyle === 'green-terrace' && !isCutawayTop) {
+              // Signature Green Terrace Facade: continuous warm cedar soffit louvers + vertical green trellis fins
+              const timberMat = new THREE.MeshStandardMaterial({ color: '#9C734B', roughness: 0.64 });
+              const leafFinMat = new THREE.MeshStandardMaterial({ color: facadeAccentHex || '#4E7A51', roughness: 0.85 });
+              const finZ = fFrontZ + (config.hasBalcony ? 1.15 : 0.24);
+              [fLeftX + 0.22, fRightX - 0.22].forEach((fx) => {
+                addBox(houseGroup, 0.12, fH - 0.16, 0.22, fx, yMid, finZ, timberMat);
+                addBox(houseGroup, 0.22, fH * 0.55, 0.18, fx + (fx < fCx ? 0.14 : -0.14), yBase + fH * 0.35, finZ + 0.04, leafFinMat);
+              });
+              addBox(houseGroup, fW * 0.94, 0.08, 0.42, fCx, yBase + fH - 0.05, fFrontZ + 0.22, timberMat);
             }
 
-            if (config.hasWoodSlats && activeFacadeStyle !== 'arch-classic') {
+            // Modular Admin Facade Overrides (apply cleanly when Admin mixes modules onto ANY base style!)
+            if (!isCutawayTop) {
+              if (facadeShadingType === 'cnc-frame' && activeFacadeStyle !== 'cantilever-box') {
+                const cncMat = new THREE.MeshStandardMaterial({ color: facadeAccentHex || '#26292E', roughness: 0.45, metalness: 0.4 });
+                const cncW = Math.min(1.6, fW * 0.3);
+                const cncZ = fFrontZ + (config.hasBalcony ? 1.14 : 0.2);
+                const bars = Math.max(5, Math.round(cncW / 0.18));
+                for (let ci = 0; ci < bars; ci++) {
+                  addBox(houseGroup, 0.04, fH - 0.22, 0.08, fLeftX + 0.18 + (cncW * ci) / Math.max(1, bars - 1), yMid, cncZ, cncMat);
+                }
+                addBox(houseGroup, cncW + 0.08, 0.06, 0.1, fLeftX + 0.18 + cncW / 2, yBase + fH - 0.12, cncZ, cncMat);
+                addBox(houseGroup, cncW + 0.08, 0.06, 0.1, fLeftX + 0.18 + cncW / 2, yBase + 0.12, cncZ, cncMat);
+              } else if (
+                facadeShadingType === 'vertical-wood' &&
+                activeFacadeStyle !== 'japanese-timber' &&
+                activeFacadeStyle !== 'green-terrace'
+              ) {
+                const woodScreenMat = new THREE.MeshStandardMaterial({ color: '#A67C52', roughness: 0.62 });
+                const swW = Math.min(1.5, fW * 0.28);
+                const swCount = Math.max(5, Math.round(swW / 0.18));
+                for (let wi = 0; wi < swCount; wi++) {
+                  addBox(houseGroup, 0.055, fH - 0.2, 0.11, fRightX - 0.2 - (swW * wi) / Math.max(1, swCount - 1), yMid, fFrontZ + 0.2, woodScreenMat);
+                }
+              } else if (facadeShadingType === 'breeze-block' && activeFacadeStyle !== 'breeze-block') {
+                const bbW2 = Math.min(1.6, fW * 0.32);
+                const bbH2 = fH - 0.32;
+                const bbMat2 = new THREE.MeshStandardMaterial({ color: '#EAE5DA', roughness: 0.82 });
+                const bbZ2 = fFrontZ + (config.hasBalcony ? 1.14 : 0.2);
+                for (let c = 0; c <= 4; c++) {
+                  addBox(houseGroup, 0.05, bbH2, 0.12, fLeftX + 0.14 + (bbW2 * c) / 4, yBase + 0.16 + bbH2 / 2, bbZ2, bbMat2);
+                }
+                for (let r = 0; r <= 5; r++) {
+                  addBox(houseGroup, bbW2, 0.05, 0.12, fLeftX + 0.14 + bbW2 / 2, yBase + 0.16 + (bbH2 * r) / 5, bbZ2, bbMat2);
+                }
+              }
+
+              if (facadeCladding === 'stone' && activeFacadeStyle !== 'full-glass-luxury') {
+                const stoneCladMat = new THREE.MeshStandardMaterial({ color: '#D3CEC4', roughness: 0.78 });
+                const stripW = Math.min(0.65, fW * 0.12);
+                addBox(houseGroup, stripW, fH - 0.08, 0.08, fLeftX + stripW / 2 + 0.04, yMid, fFrontZ + 0.05, stoneCladMat, 'accentWall');
+              } else if (facadeCladding === 'dark-frame' && activeFacadeStyle !== 'cantilever-box') {
+                const rimMat = new THREE.MeshStandardMaterial({ color: '#26292E', roughness: 0.4, metalness: 0.3 });
+                addBox(houseGroup, fW + 0.08, 0.1, 0.18, fCx, yBase + fH - 0.05, fFrontZ + 0.08, rimMat);
+              }
+
+              if (facadeColumnStyle === 'classical' && activeFacadeStyle !== 'neoclassical-columns') {
+                const pilMat = new THREE.MeshStandardMaterial({ color: '#EFEAE0', roughness: 0.55 });
+                [fLeftX + 0.2, fRightX - 0.2].forEach((px) => {
+                  addBox(houseGroup, 0.26, fH - 0.16, 0.16, px, yMid, fFrontZ + 0.09, pilMat, 'trim');
+                });
+              }
+            }
+
+            if (config.hasWoodSlats && activeFacadeStyle !== 'arch-classic' && activeFacadeStyle !== 'neoclassical-columns') {
               const slatStartX = fRightX - 1.18;
               for (let s = 0; s < 5; s++) {
                 addBox(houseGroup, 0.06, fH - 0.24, 0.14, slatStartX + s * 0.19, yMid, fFrontZ + 0.22, woodMat);
@@ -12809,6 +13087,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                           onUpdateRoofConfig?.({ roofType: validRoofs.includes(rawStyle) ? rawStyle : 'flat' });
                         } else if (hit.assetType === 'tum') {
                           onUpdateRoofConfig?.({ roofType: 'tum-terrace', tumStyle: hit.kind as TumStyle });
+                        } else if (hit.assetType === 'facade') {
+                          onUpdateFacadeStyle?.(hit.kind as FacadeStyle);
                         }
                       };
 
@@ -13467,14 +13747,73 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       </div>
                     </div>
 
-                    {/* Mái nhà & Tầng Tum đang hiển thị từ Admin DB */}
+                    {/* Mái nhà, Tầng Tum & Mặt tiền đang hiển thị từ Admin DB */}
                     {(() => {
                       const dbRoofs = liveCatalogAssets.filter((a) => a.asset_type === 'roof' && a.kind);
                       const dbTums = liveCatalogAssets.filter((a) => a.asset_type === 'tum' && a.kind);
-                      if (dbRoofs.length === 0 && dbTums.length === 0) return null;
+                      const dbFacades = liveCatalogAssets.filter((a) => a.asset_type === 'facade' && a.kind);
+                      if (dbRoofs.length === 0 && dbTums.length === 0 && dbFacades.length === 0) return null;
                       const validRoofs: RoofType[] = ['flat', 'japanese', 'thai', 'half-terrace', 'tum-terrace'];
                       return (
                         <>
+                          {dbFacades.length > 0 && (
+                            <div>
+                              <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide block mb-1.5">
+                                Kiểu Mặt tiền nghệ thuật ({dbFacades.length})
+                              </span>
+                              <div className="grid grid-cols-2 gap-1">
+                                {dbFacades.map((fc) => {
+                                  const tier = getAssetAccessTier(fc);
+                                  const locked = isAssetLocked(tier);
+                                  const thumbSrc =
+                                    fc.thumbnail_url ||
+                                    resolveCatalogThumb([fc.slug, fc.kind], `/static/previews/catalog/${fc.slug}.svg`);
+                                  return (
+                                    <button
+                                      key={fc.id || fc.slug}
+                                      type="button"
+                                      title={`${fc.name}${fc.description ? ` — ${fc.description}` : ''}`}
+                                      onClick={() => {
+                                        if (!checkAssetAccess(tier, fc.name)) return;
+                                        onUpdateFacadeStyle?.(fc.kind as FacadeStyle);
+                                      }}
+                                      className={`flex items-center justify-between gap-1.5 px-1.5 py-1.5 rounded-lg text-[10px] font-semibold text-left cursor-pointer ${
+                                        (config.facadeStyle || 'modern-box') === fc.kind
+                                          ? 'bg-amber-500 text-white'
+                                          : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                                      }`}
+                                    >
+                                      <span className="flex items-center gap-1.5 min-w-0">
+                                        <img
+                                          src={thumbSrc}
+                                          alt={fc.name}
+                                          className="w-6 h-5 rounded-xs object-cover shrink-0 bg-stone-100"
+                                        />
+                                        <span className="truncate">
+                                          {String(fc.metadata_json?.short_label || fc.name.replace(/^Mặt tiền\s+/i, ''))}
+                                        </span>
+                                      </span>
+                                      {tier !== 'free' && (
+                                        <span
+                                          className={`px-1 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
+                                            tier === 'paid'
+                                              ? locked
+                                                ? 'bg-amber-400 text-stone-950'
+                                                : 'bg-amber-400/30 text-amber-200'
+                                              : locked
+                                              ? 'bg-sky-500 text-white'
+                                              : 'bg-sky-500/30 text-sky-200'
+                                          }`}
+                                        >
+                                          {tier === 'paid' ? '👑' : '🔒'}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                           {dbRoofs.length > 0 && (
                             <div>
                               <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide block mb-1.5">

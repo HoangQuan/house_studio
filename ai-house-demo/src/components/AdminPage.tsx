@@ -257,6 +257,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     if (assetType === 'wall_art') return 'wall-art-';
     if (assetType === 'roof') return 'roof-';
     if (assetType === 'tum') return 'tum-';
+    if (assetType === 'facade') return 'facade-';
     return 'item-';
   };
   const [roleFilter, setRoleFilter] = useState('all');
@@ -426,6 +427,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       const cleanedMeta = { ...(editingCat.metadata_json || {}) };
       if (cleanedMeta.texture_repeat_m != null && !Number.isNaN(Number(cleanedMeta.texture_repeat_m))) {
         cleanedMeta.texture_repeat_m = Math.round(Number(cleanedMeta.texture_repeat_m) * 100) / 100;
+      }
+      if (metaJsonError) {
+        setError(`Lỗi metadata_json: ${metaJsonError}`);
+        return;
       }
       if ((editingCat.asset_type === 'tum' || editingCat.asset_type === 'roof') && cleanedMeta.blocks != null) {
         const blkCheck = validateRoofTumBlocks(cleanedMeta.blocks);
@@ -611,6 +616,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <option value="ceiling">Trần nhà</option>
                   <option value="roof">Mái nhà</option>
                   <option value="tum">Tầng Tum &amp; Sân thượng</option>
+                  <option value="facade">Mặt tiền nghệ thuật</option>
                 </select>
                 <select
                   value={catalogTierFilter}
@@ -1799,21 +1805,29 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           <form
             onSubmit={handleSaveCatalog}
             className={`bg-white rounded-2xl w-full ${
-              editingCat.asset_type === 'roof' || editingCat.asset_type === 'tum' ? 'max-w-2xl' : 'max-w-lg'
+              editingCat.asset_type === 'roof' || editingCat.asset_type === 'tum' || editingCat.asset_type === 'facade'
+                ? 'max-w-2xl'
+                : 'max-w-lg'
             } p-6 space-y-3 shadow-2xl text-xs`}
           >
             <div className="flex items-center justify-between gap-2 border-b border-stone-100 pb-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-bold text-sm">{editingCat.id ? 'Chỉnh sửa vật phẩm / vật liệu' : 'Thêm vật phẩm / vật liệu mới'}</h3>
-                {(editingCat.asset_type === 'roof' || editingCat.asset_type === 'tum') && (
+                {(editingCat.asset_type === 'roof' || editingCat.asset_type === 'tum' || editingCat.asset_type === 'facade') && (
                   <button
                     type="button"
                     onClick={() => {
-                      document.getElementById('admin-parametric-blocks-editor')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      const targetId =
+                        editingCat.asset_type === 'facade'
+                          ? 'admin-facade-json-editor'
+                          : 'admin-parametric-blocks-editor';
+                      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }}
                     className="px-2.5 py-1 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold border border-amber-300 cursor-pointer transition-colors"
                   >
-                    ⚙️ Tới trình sửa Parametric Blocks JSON ↓
+                    {editingCat.asset_type === 'facade'
+                      ? '⚙️ Tới trình nhập JSON Mặt tiền ↓'
+                      : '⚙️ Tới trình sửa Parametric Blocks JSON ↓'}
                   </button>
                 )}
               </div>
@@ -1831,8 +1845,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     const defaultCat =
                       nextType === 'furniture'
                         ? 'living'
-                        : nextType === 'staircase'
+                        : nextType === 'staircase' || nextType === 'roof' || nextType === 'tum'
                         ? 'structure'
+                        : nextType === 'facade'
+                        ? 'exterior'
                         : 'material';
                     setEditingCat((prev) => {
                       if (!prev) return prev;
@@ -1855,6 +1871,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <option value="wall_art">Tranh treo tường (wall_art)</option>
                   <option value="roof">Kiểu Mái nhà tương tác (roof)</option>
                   <option value="tum">Kiểu tầng Tum tương tác (tum)</option>
+                  <option value="facade">Kiểu Mặt tiền nghệ thuật (facade)</option>
                 </select>
               </label>
               <label className="block">
@@ -1870,6 +1887,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <option value="door">Tường, Vách &amp; Cửa (door)</option>
                   <option value="structure">Kết cấu / Cầu thang (structure)</option>
                   <option value="material">Vật liệu bề mặt (material)</option>
+                  <option value="exterior">Ngoại thất / Mặt tiền (exterior)</option>
                 </select>
               </label>
               <label className="block col-span-2">
@@ -2250,6 +2268,170 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     💡 Kiểu Tum dùng tham số cấu trúc để người dùng vẫn <strong>đi vào trong, thêm/xóa phòng, kéo vách 2D–3D và đặt máy giặt/bồn nước/cây cảnh</strong> tự do trên tầng thượng.
                   </p>
                 </div>
+              ) : editingCat.asset_type === 'facade' ? (
+                <div className="block col-span-2 p-3 rounded-xl bg-teal-50/80 border border-teal-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-teal-950">🏛️ Cấu hình Mặt tiền nghệ thuật tham số (tự co giãn chuẩn mọi bề ngang 3.5m–15m)</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] text-teal-950">
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Hình khối nền (`base_style`)</span>
+                      <select
+                        value={String(editingCat.metadata_json?.base_style || editingCat.kind || 'modern-box')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), base_style: e.target.value },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-teal-300 bg-white font-semibold"
+                      >
+                        <option value="modern-box">Hiện đại Vuông vắn</option>
+                        <option value="tropical-curved">Nhiệt đới Bo cong</option>
+                        <option value="arch-classic">Vòm Địa Trung Hải</option>
+                        <option value="breeze-block">Gạch Bông Gió</option>
+                        <option value="neoclassical-columns">Tân Cổ Điển Cột &amp; Phào</option>
+                        <option value="indochine-louvers">Indochine Cửa Chớp</option>
+                        <option value="cantilever-box">Giật Khối Hộp Bay</option>
+                        <option value="full-glass-luxury">Kính Toàn Khối Luxury</option>
+                        <option value="japanese-timber">Lam Gỗ Nhật Japandi</option>
+                        <option value="green-terrace">Biệt Thự Xanh Bồn Cây</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Tên ngắn trên nút Chỉnh nhanh</span>
+                      <input
+                        value={String(editingCat.metadata_json?.short_label || '')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), short_label: e.target.value },
+                          })
+                        }
+                        placeholder="VD: Tân cổ điển, Hộp bay..."
+                        className="w-full px-2 py-1.5 rounded-lg border border-teal-300 bg-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Lan can ban công</span>
+                      <select
+                        value={String(editingCat.metadata_json?.railing_style || 'glass')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), railing_style: e.target.value },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-teal-300 bg-white font-semibold"
+                      >
+                        <option value="glass">Kính cường lực</option>
+                        <option value="iron">Nan sắt mảnh</option>
+                        <option value="baluster">Con tiện Cổ điển</option>
+                        <option value="planter">Bồn cây bê tông</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Hệ lam / Mảng chắn nắng</span>
+                      <select
+                        value={String(editingCat.metadata_json?.shading_type || 'none')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), shading_type: e.target.value },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-teal-300 bg-white font-semibold"
+                      >
+                        <option value="none">Không dùng thêm</option>
+                        <option value="vertical-wood">Lam gỗ dọc</option>
+                        <option value="horizontal-slat">Cửa chớp / Lam ngang</option>
+                        <option value="breeze-block">Gạch bông gió</option>
+                        <option value="cnc-frame">Khung thép CNC đen</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Mảng ốp mặt tiền</span>
+                      <select
+                        value={String(editingCat.metadata_json?.cladding_material || 'none')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), cladding_material: e.target.value },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-teal-300 bg-white font-semibold"
+                      >
+                        <option value="none">Sơn trơn theo bảng màu</option>
+                        <option value="stone">Ốp đá tự nhiên</option>
+                        <option value="wood">Ốp gỗ nhựa ngoài trời</option>
+                        <option value="dark-frame">Khung viền nhôm đen</option>
+                        <option value="concrete">Hiệu ứng bê tông trần</option>
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-semibold block mb-0.5">Hệ cột &amp; Phào</span>
+                      <select
+                        value={String(editingCat.metadata_json?.column_style || 'minimal')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), column_style: e.target.value },
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg border border-teal-300 bg-white font-semibold"
+                      >
+                        <option value="minimal">Tối giản hiện đại</option>
+                        <option value="classical">Cột trụ &amp; Phào cổ điển</option>
+                        <option value="framed">Khung hộp viền nổi</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 text-[11px] text-teal-950 pt-0.5">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editingCat.metadata_json?.has_led_trim)}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), has_led_trim: e.target.checked },
+                          })
+                        }
+                      />
+                      <span>💡 Đèn LED hắt viền trần ban công</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editingCat.metadata_json?.has_planter_box)}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), has_planter_box: e.target.checked },
+                          })
+                        }
+                      />
+                      <span>🌿 Bồn cây xanh mặt tiền</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 font-semibold">
+                      <span>Màu nhấn:</span>
+                      <input
+                        type="color"
+                        value={String(editingCat.metadata_json?.accent_color || '#4A5568')}
+                        onChange={(e) =>
+                          setEditingCat({
+                            ...editingCat,
+                            metadata_json: { ...(editingCat.metadata_json || {}), accent_color: e.target.value },
+                          })
+                        }
+                        className="w-7 h-6 rounded border border-teal-300 cursor-pointer bg-white"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[10px] text-teal-900/90 leading-relaxed">
+                    💡 Mặt tiền tham số tự co giãn chuẩn theo bề rộng, số tầng, cửa đi/cửa sổ và đồng bộ trực tiếp lên thanh <strong>Chỉnh nhanh → Mặt tiền</strong>, <strong>Thư viện 3D</strong> và <strong>Ảnh ghép AI</strong> (không ảnh hưởng bố trí phòng hay validate).
+                  </p>
+                </div>
               ) : (editingCat.asset_type || 'furniture') === 'furniture' &&
               !['partition-brick', 'partition-gypsum', 'wall-custom'].includes(editingCat.kind || '') ? (
               <div className="block col-span-2 p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2">
@@ -2555,6 +2737,169 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 </p>
               </div>
               )}
+
+              {/* Direct JSON Editor (`metadata_json`) + 1-Click Starter Presets + Live Validator for Facade! */}
+              {editingCat.asset_type === 'facade' && (() => {
+                const FACADE_JSON_PRESETS: Array<{ id: string; label: string; meta: Record<string, unknown> }> = [
+                  {
+                    id: 'neo',
+                    label: '👑 Tân cổ điển',
+                    meta: {
+                      base_style: 'neoclassical-columns',
+                      short_label: 'Tân cổ điển',
+                      railing_style: 'baluster',
+                      shading_type: 'none',
+                      cladding_material: 'stone',
+                      column_style: 'classical',
+                      has_led_trim: true,
+                      has_planter_box: false,
+                      accent_color: '#D8CBB8',
+                    },
+                  },
+                  {
+                    id: 'indo',
+                    label: '🏮 Indochine',
+                    meta: {
+                      base_style: 'indochine-louvers',
+                      short_label: 'Indochine',
+                      railing_style: 'iron',
+                      shading_type: 'horizontal-slat',
+                      cladding_material: 'wood',
+                      column_style: 'classical',
+                      has_led_trim: false,
+                      has_planter_box: true,
+                      accent_color: '#7C5638',
+                    },
+                  },
+                  {
+                    id: 'canti',
+                    label: '📦 Hộp bay',
+                    meta: {
+                      base_style: 'cantilever-box',
+                      short_label: 'Hộp bay',
+                      railing_style: 'glass',
+                      shading_type: 'cnc-frame',
+                      cladding_material: 'dark-frame',
+                      column_style: 'framed',
+                      has_led_trim: true,
+                      has_planter_box: false,
+                      accent_color: '#26292E',
+                    },
+                  },
+                  {
+                    id: 'glass',
+                    label: '✨ Kính Luxury',
+                    meta: {
+                      base_style: 'full-glass-luxury',
+                      short_label: 'Kính Luxury',
+                      railing_style: 'glass',
+                      shading_type: 'none',
+                      cladding_material: 'stone',
+                      column_style: 'framed',
+                      has_led_trim: true,
+                      has_planter_box: false,
+                      accent_color: '#1E293B',
+                    },
+                  },
+                  {
+                    id: 'jp',
+                    label: '🪵 Lam Nhật',
+                    meta: {
+                      base_style: 'japanese-timber',
+                      short_label: 'Lam Nhật',
+                      railing_style: 'glass',
+                      shading_type: 'vertical-wood',
+                      cladding_material: 'wood',
+                      column_style: 'minimal',
+                      has_led_trim: true,
+                      has_planter_box: true,
+                      accent_color: '#A67C52',
+                    },
+                  },
+                  {
+                    id: 'green',
+                    label: '🌳 Mặt tiền Xanh',
+                    meta: {
+                      base_style: 'green-terrace',
+                      short_label: 'Mặt tiền Xanh',
+                      railing_style: 'planter',
+                      shading_type: 'vertical-wood',
+                      cladding_material: 'concrete',
+                      column_style: 'minimal',
+                      has_led_trim: true,
+                      has_planter_box: true,
+                      accent_color: '#4E7A51',
+                    },
+                  },
+                ];
+                return (
+                  <div
+                    id="admin-facade-json-editor"
+                    className="block col-span-2 p-3 rounded-xl bg-stone-50 border-2 border-teal-300 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-stone-800 text-[11px]">
+                        ⚙️ Chỉnh trực tiếp JSON Mặt tiền (<code>metadata_json</code>)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMetaJsonDraft(JSON.stringify(editingCat.metadata_json || {}, null, 2));
+                          setMetaJsonError(null);
+                        }}
+                        className="text-[10px] font-semibold text-teal-700 hover:underline cursor-pointer"
+                      >
+                        ↻ Đồng bộ từ form trên
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] text-stone-500 font-semibold">Chèn mẫu JSON nhanh:</span>
+                      {FACADE_JSON_PRESETS.map((pr) => (
+                        <button
+                          key={pr.id}
+                          type="button"
+                          onClick={() => {
+                            const nextMeta = { ...(editingCat.metadata_json || {}), ...pr.meta };
+                            setEditingCat({ ...editingCat, metadata_json: nextMeta });
+                            setMetaJsonDraft(JSON.stringify(nextMeta, null, 2));
+                            setMetaJsonError(null);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white hover:bg-teal-50 border border-stone-200 hover:border-teal-300 text-[10px] font-semibold text-stone-700 cursor-pointer transition-colors"
+                        >
+                          {pr.label}
+                        </button>
+                      ))}
+                    </div>
+                    <textarea
+                      rows={8}
+                      value={metaJsonDraft || JSON.stringify(editingCat.metadata_json || {}, null, 2)}
+                      onChange={(e) => {
+                        const txt = e.target.value;
+                        setMetaJsonDraft(txt);
+                        try {
+                          const parsed = JSON.parse(txt);
+                          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                            setMetaJsonError(null);
+                            setEditingCat({ ...editingCat, metadata_json: parsed });
+                          } else {
+                            setMetaJsonError('JSON phải là một đối tượng { ... }');
+                          }
+                        } catch {
+                          setMetaJsonError('Cú pháp JSON chưa hợp lệ (kiểm tra dấu ngoặc / dấu phẩy)');
+                        }
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg border border-stone-300 bg-white font-mono text-[10.5px] leading-relaxed text-stone-800"
+                    />
+                    {metaJsonError ? (
+                      <div className="text-[10.5px] font-semibold text-red-600">❌ {metaJsonError}</div>
+                    ) : (
+                      <div className="text-[10px] text-teal-800">
+                        ✓ JSON hợp lệ — hỗ trợ các trường: <code>base_style</code>, <code>short_label</code>, <code>railing_style</code>, <code>shading_type</code>, <code>cladding_material</code>, <code>column_style</code>, <code>has_led_trim</code>, <code>has_planter_box</code>, <code>accent_color</code>, <code>access_tier</code>.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Advanced Direct JSON Structure Editor (`metadata_json`) + Live 2D Block Preview + Validator for Tum & Roof! */}
               {(editingCat.asset_type === 'tum' || editingCat.asset_type === 'roof') && (() => {

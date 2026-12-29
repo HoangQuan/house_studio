@@ -26,7 +26,7 @@ export interface HouseTemplate {
   };
 }
 
-export const FACADE_STYLE_LABELS: Record<FacadeStyle, { label: string; short: string; desc: string }> = {
+export const FACADE_STYLE_LABELS: Record<string, { label: string; short: string; desc: string }> = {
   'modern-box': {
     label: 'Hiện đại Vuông vắn',
     short: 'Hiện đại',
@@ -47,7 +47,48 @@ export const FACADE_STYLE_LABELS: Record<FacadeStyle, { label: string; short: st
     short: 'Bông gió',
     desc: 'Mặt tiền gạch bông gió cản nắng đón gió tự nhiên kiểu nhiệt đới',
   },
+  'neoclassical-columns': {
+    label: 'Tân Cổ Điển Cột & Phào',
+    short: 'Tân cổ điển',
+    desc: 'Hệ cột trụ cổ điển có chân/đầu cột, phào chỉ nổi & lan can con tiện sang trọng',
+  },
+  'indochine-louvers': {
+    label: 'Indochine Cửa Chớp',
+    short: 'Indochine',
+    desc: 'Phong cách Đông Dương tinh tế với hệ cửa chớp gỗ ấm & lan can sắt nghệ thuật',
+  },
+  'cantilever-box': {
+    label: 'Giật Khối Hộp Bay',
+    short: 'Hộp bay',
+    desc: 'Khối khung đua sole ấn tượng, viền khung thép đen & LED hắt trần ban công',
+  },
+  'full-glass-luxury': {
+    label: 'Kính Toàn Khối Luxury',
+    short: 'Kính Luxury',
+    desc: 'Vách kính lớn kịch trần khung nhôm đen kết hợp ốp đá tự nhiên & đèn LED kiến trúc',
+  },
+  'japanese-timber': {
+    label: 'Lam Gỗ Nhật Japandi',
+    short: 'Lam Nhật',
+    desc: 'Hệ lam gỗ dọc chống nắng tinh tế, ốp đá trung tính & ánh sáng ấm tối giản',
+  },
+  'green-terrace': {
+    label: 'Biệt Thự Xanh Bồn Cây',
+    short: 'Mặt tiền Xanh',
+    desc: 'Bồn cây bê tông chạy dài mặt tiền kết hợp mảng xanh treo tầng & trần lam gỗ',
+  },
 };
+
+export function getFacadeStyleInfo(style?: string): { label: string; short: string; desc: string } {
+  const key = style || 'modern-box';
+  return (
+    FACADE_STYLE_LABELS[key] || {
+      label: key,
+      short: key,
+      desc: 'Kiểu mặt tiền kiến trúc tùy chỉnh từ Admin',
+    }
+  );
+}
 
 export const HOUSE_TEMPLATES: HouseTemplate[] = [
   {

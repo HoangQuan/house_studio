@@ -18,7 +18,7 @@ import {
   Trophy,
   Wand2,
 } from 'lucide-react';
-import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES, HouseTemplate } from '../data/houseTemplates';
+import { getFacadeStyleInfo, HOUSE_TEMPLATES, HouseTemplate } from '../data/houseTemplates';
 import { AuthUser } from '../services/authApi';
 import {
   fetchPublicLeaderboard,
@@ -601,7 +601,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                       <div className="text-[11px] font-semibold text-amber-800">{tpl.specsLabel}</div>
                       <p className="text-[11px] text-stone-600 line-clamp-2 leading-relaxed">{tpl.summary}</p>
                       <div className="text-[10px] text-stone-500 pt-0.5">
-                        Mặt tiền: <strong>{FACADE_STYLE_LABELS[tpl.preset.facadeStyle].short}</strong>
+                        Mặt tiền: <strong>{getFacadeStyleInfo(tpl.preset.facadeStyle).short}</strong>
                       </div>
                     </div>
                   </div>

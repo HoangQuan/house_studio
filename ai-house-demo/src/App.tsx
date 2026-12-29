@@ -69,7 +69,7 @@ import {
   PAINT_ZONE_LABELS,
   REAL_LAND_PHOTOS,
 } from './data/paintPalettes';
-import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES, HouseTemplate } from './data/houseTemplates';
+import { FACADE_STYLE_LABELS, getFacadeStyleInfo, HOUSE_TEMPLATES, HouseTemplate } from './data/houseTemplates';
 import { analyzeInitialDesignPrompt, chatAndPatchHouse, generateLandComposite } from './services/geminiService';
 import { isChatCompositeImageIntent } from './utils/chatIntent';
 import {
@@ -219,9 +219,17 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
   }
 
   const { roomActions, furnitureActions, paint: _paint, interior: interiorPatch, ...restPatch } = patch;
+  // If a patch sets new rectangular dimensions (landWidth/landDepth) without providing a new landPolygon,
+  // or explicitly clears landPolygon, NEVER leak an old irregular polygon from a previous design!
+  const dimChangedWithoutNewPoly =
+    restPatch.landPolygon === undefined &&
+    (('landPolygon' in restPatch) ||
+      (restPatch.landWidth !== undefined && Math.abs(restPatch.landWidth - prev.landWidth) > 0.15) ||
+      (restPatch.landDepth !== undefined && Math.abs(restPatch.landDepth - prev.landDepth) > 0.15));
   let merged: HouseConfig = {
     ...prev,
     ...restPatch,
+    ...(dimChangedWithoutNewPoly ? { landPolygon: undefined } : {}),
     paint: nextPaint,
     interior: interiorPatch
       ? {
@@ -236,7 +244,7 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
     if (restPatch.roofType && restPatch.roofType !== prev.roofType) realAppliedNotes.push(`Đổi kiểu mái`);
     if (restPatch.tumStyle && restPatch.tumStyle !== prev.tumStyle) realAppliedNotes.push(`Đổi kiểu tầng Tum (${restPatch.tumStyle})`);
     if (restPatch.facadeStyle && restPatch.facadeStyle !== prev.facadeStyle) {
-      realAppliedNotes.push(`Đổi mặt tiền: ${FACADE_STYLE_LABELS[restPatch.facadeStyle].label}`);
+      realAppliedNotes.push(`Đổi mặt tiền: ${getFacadeStyleInfo(restPatch.facadeStyle).label}`);
     }
     if (restPatch.floorOverrides) realAppliedNotes.push(`Cập nhật văng sàn / tường tầng`);
     if (restPatch.stairPosition && restPatch.stairPosition !== prev.stairPosition) realAppliedNotes.push(`Dời cầu thang`);
@@ -645,6 +653,7 @@ export default function App() {
   const [renamingRoomDraft, setRenamingRoomDraft] = useState('');
   const [renamingRoomType, setRenamingRoomType] = useState<RoomType>('living');
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+  const [facadeAccessModal, setFacadeAccessModal] = useState<{ tier: 'login' | 'paid'; label: string } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [landPhoto, setLandPhoto] = useState<string>(() => createSampleLandPhotoDataUrl('townhouse'));
   const [hasCustomLandPhoto, setHasCustomLandPhoto] = useState<boolean>(false);
@@ -1475,6 +1484,7 @@ export default function App() {
   const handleApplyReferenceTemplate = (tpl: HouseTemplate) => {
     setActiveTemplateId(tpl.id);
     setManualLandPreset(null);
+    setStep1LeftTab('photo');
     // Reset cleanly from INITIAL_CONFIG so structural flags (hasBasement, hasElevator, hasMezzanine, hasPool, houseShape, floorOverrides...) NEVER leak from a previous design!
     setConfig({
       ...INITIAL_CONFIG,
@@ -1526,8 +1536,33 @@ export default function App() {
     setIsStartingFromStep1(true);
     try {
       // Reset stale per-house interior items, walls, doors, floor overrides & custom rooms from any previous design!
+      // Also: if the Step 1 prompt explicitly specifies rectangular WxD dimensions (e.g. "trên đất 9x18m")
+      // WITHOUT irregular-lot keywords, clear any stale irregular landPolygon carried over from a previous design!
+      const step1Notes = (config.userNotes || '').toLowerCase();
+      const step1MentionsIrregular =
+        /(đất\s*méo|dat\s*meo|xiên|xien|nở\s*hậu|no\s*hau|thóp\s*hậu|thop\s*hau|hình\s*thang|hinh\s*thang|vát\s*góc|vat\s*goc|đa\s*giác|tam\s*giác)/i.test(
+          step1Notes
+        );
+      const step1RectMatch = step1Notes.match(
+        /(?:^|[\s,(])(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)\s*m?(?:$|[\s,.;)!?])/i
+      );
+      let step1W = config.landWidth;
+      let step1D = config.landDepth;
+      let step1Poly = config.landPolygon;
+      if (step1RectMatch && !step1MentionsIrregular) {
+        const pw = parseFloat(step1RectMatch[1].replace(',', '.'));
+        const pd = parseFloat(step1RectMatch[2].replace(',', '.'));
+        if (pw >= 3 && pw <= 20 && pd >= 7 && pd <= 35) {
+          step1W = Math.max(3.5, Math.min(18, pw));
+          step1D = Math.max(8, Math.min(30, pd));
+          step1Poly = undefined;
+        }
+      }
       const freshBaseConfig: HouseConfig = {
         ...config,
+        landWidth: step1W,
+        landDepth: step1D,
+        landPolygon: step1Poly,
         floorOverrides: undefined,
         customRoomsByFloor: undefined,
         interior: {
@@ -2743,6 +2778,24 @@ export default function App() {
               </div>
 
               <div className="space-y-1.5">
+                {isIrregularLandPolygon(config.landPolygon) && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-950 bg-amber-100/80 border border-amber-300 rounded-lg px-3 py-1.5">
+                    <span>
+                      📐 Đang áp dụng dáng đất méo 2D ({config.landWidth}×{config.landDepth}m)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfig((prev) => ({ ...prev, landPolygon: undefined }));
+                        setStep1LeftTab('photo');
+                        showToast('✓ Đã đặt lại về đất vuông tiêu chuẩn');
+                      }}
+                      className="px-2 py-0.5 rounded-md bg-white hover:bg-amber-50 text-amber-900 border border-amber-300 text-[10px] font-bold cursor-pointer shrink-0"
+                    >
+                      ✕ Bỏ đất méo
+                    </button>
+                  </div>
+                )}
                 {highlightGenerateBtn && !isStartingFromStep1 && (
                   <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded-lg px-3 py-1 animate-bounce">
                     <Sparkles className="w-3.5 h-3.5 text-amber-600" />
@@ -3068,7 +3121,7 @@ export default function App() {
                         <p className="text-[11px] text-stone-600 line-clamp-2 leading-relaxed">{tpl.summary}</p>
                       </div>
                       <div className="pt-1.5 border-t border-stone-200/70 flex items-center justify-between text-[10px] font-semibold text-stone-500">
-                        <span>{FACADE_STYLE_LABELS[tpl.preset.facadeStyle].short}</span>
+                        <span>{getFacadeStyleInfo(tpl.preset.facadeStyle).short}</span>
                         <span className={isSelected ? 'text-amber-700' : 'text-stone-800'}>
                           {isSelected ? '✓ Đã chọn' : 'Thử mẫu →'}
                         </span>
@@ -3803,6 +3856,7 @@ export default function App() {
                       setConfig((prev) => ({ ...prev, ...patch }))
                     }
                     onUpdateRoofConfig={(patch) => requestRoofTumChange(patch)}
+                    onUpdateFacadeStyle={(style) => setConfig((prev) => ({ ...prev, facadeStyle: style }))}
                     onUpdateFloorOverride={(floorNum, patch) =>
                       setConfig((prev) => ({
                         ...prev,
@@ -4136,21 +4190,91 @@ export default function App() {
                   </button>
                   <span className="text-stone-300">|</span>
                   <span className="text-[11px] font-semibold text-stone-500">Mặt tiền:</span>
-                  {(['modern-box', 'tropical-curved', 'arch-classic', 'breeze-block'] as FacadeStyle[]).map((fs) => (
-                    <button
-                      key={fs}
-                      type="button"
-                      title={FACADE_STYLE_LABELS[fs].desc}
-                      onClick={() => setConfig((prev) => ({ ...prev, facadeStyle: fs }))}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                        (config.facadeStyle || 'modern-box') === fs
-                          ? 'bg-amber-500 text-white border-amber-500'
-                          : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
-                      }`}
-                    >
-                      {FACADE_STYLE_LABELS[fs].short}
-                    </button>
-                  ))}
+                  {(() => {
+                    const dbFacades = publicCatalogAssets.filter((a) => a.asset_type === 'facade' && a.kind);
+                    const facadeItems =
+                      dbFacades.length > 0
+                        ? dbFacades.map((a) => {
+                            const rawTier = a.metadata_json?.access_tier;
+                            const tier: 'free' | 'login' | 'paid' =
+                              rawTier === 'login' || rawTier === 'paid' ? rawTier : 'free';
+                            return {
+                              key: a.id || a.slug || a.kind,
+                              kind: a.kind as FacadeStyle,
+                              label: a.name || getFacadeStyleInfo(a.kind).label,
+                              short: String(
+                                a.metadata_json?.short_label ||
+                                  a.name?.replace(/^Mặt tiền\s+/i, '') ||
+                                  getFacadeStyleInfo(a.kind).short
+                              ),
+                              desc: a.description || getFacadeStyleInfo(a.kind).desc,
+                              tier,
+                            };
+                          })
+                        : Object.entries(FACADE_STYLE_LABELS).map(([kind, info]) => ({
+                            key: `builtin-${kind}`,
+                            kind: kind as FacadeStyle,
+                            label: info.label,
+                            short: info.short,
+                            desc: info.desc,
+                            tier: 'free' as const,
+                          }));
+                    const roleLower = String(currentUser?.role || '').toLowerCase();
+                    const isAdminLike =
+                      Boolean(currentUser) &&
+                      (roleLower === 'admin' || roleLower === 'company_admin' || roleLower === 'superadmin');
+                    const isLockedTier = (tier: 'free' | 'login' | 'paid') => {
+                      if (tier === 'free' || isAdminLike) return false;
+                      if (tier === 'login') return !currentUser;
+                      if (currentUser?.plan && currentUser.plan.toLowerCase() !== 'free') return false;
+                      return true;
+                    };
+                    return facadeItems.map((fc) => {
+                      const locked = isLockedTier(fc.tier);
+                      const active = (config.facadeStyle || 'modern-box') === fc.kind;
+                      return (
+                        <button
+                          key={fc.key}
+                          type="button"
+                          title={fc.desc}
+                          onClick={() => {
+                            if (locked) {
+                              setFacadeAccessModal({
+                                tier: fc.tier === 'paid' ? 'paid' : 'login',
+                                label: fc.label,
+                              });
+                              return;
+                            }
+                            setConfig((prev) => ({ ...prev, facadeStyle: fc.kind }));
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-amber-500 text-white border-amber-500'
+                              : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                          }`}
+                        >
+                          <span>{fc.short}</span>
+                          {fc.tier !== 'free' && (
+                            <span
+                              className={`text-[9px] font-extrabold ${
+                                active
+                                  ? 'text-white'
+                                  : fc.tier === 'paid'
+                                  ? locked
+                                    ? 'text-amber-600'
+                                    : 'text-amber-500/70'
+                                  : locked
+                                  ? 'text-sky-600'
+                                  : 'text-sky-500/70'
+                              }`}
+                            >
+                              {fc.tier === 'paid' ? '👑' : '🔒'}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    });
+                  })()}
                   <button
                     type="button"
                     onClick={() =>
@@ -5466,6 +5590,80 @@ export default function App() {
             showToast(`👋 Chào mừng ${u.full_name}! Bạn có thể chia sẻ thiết kế ngay bây giờ.`);
           }}
         />
+      )}
+
+      {/* ================= FACADE ACCESS TIER MODAL ================= */}
+      {facadeAccessModal && (
+        <div
+          onClick={() => setFacadeAccessModal(null)}
+          className="fixed inset-0 z-[70] bg-stone-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white text-stone-900 rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-stone-200 space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center text-lg ${
+                    facadeAccessModal.tier === 'paid' ? 'bg-amber-100' : 'bg-sky-100'
+                  }`}
+                >
+                  {facadeAccessModal.tier === 'paid' ? '👑' : '🔒'}
+                </span>
+                <div>
+                  <h4 className="font-extrabold text-sm text-stone-900">
+                    {facadeAccessModal.tier === 'paid' ? 'Mẫu Mặt tiền cao cấp (PRO)' : 'Yêu cầu đăng nhập'}
+                  </h4>
+                  <p className="text-[11px] text-stone-500 truncate max-w-[220px]">{facadeAccessModal.label}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFacadeAccessModal(null)}
+                className="p-1 rounded-lg hover:bg-stone-100 text-stone-400 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-stone-600 leading-relaxed">
+              {facadeAccessModal.tier === 'paid'
+                ? 'Mẫu mặt tiền kiến trúc cao cấp này dành cho thành viên gói PRO. Anh/chị có thể nâng cấp tài khoản hoặc chọn các mẫu mặt tiền miễn phí có sẵn.'
+                : 'Mẫu mặt tiền này miễn phí cho thành viên. Vui lòng đăng nhập tài khoản để mở khóa và áp dụng ngay lên mô hình 3D!'}
+            </p>
+            <div className="flex flex-col gap-2 pt-1">
+              {!currentUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFacadeAccessModal(null);
+                    window.dispatchEvent(new CustomEvent('ngoinhaso:open-login'));
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer transition-colors"
+                >
+                  {facadeAccessModal.tier === 'paid' ? 'Đăng nhập tài khoản PRO' : 'Đăng nhập / Đăng ký miễn phí'}
+                </button>
+              )}
+              {facadeAccessModal.tier === 'paid' && (
+                <a
+                  href="/gioi-thieu"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold text-center transition-colors"
+                >
+                  👑 Liên hệ nâng cấp gói PRO ↗
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setFacadeAccessModal(null)}
+                className="w-full py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-semibold cursor-pointer"
+              >
+                Để sau
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ================= CHAT IMAGE ZOOM LIGHTBOX ================= */}

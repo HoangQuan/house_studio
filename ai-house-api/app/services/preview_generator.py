@@ -202,6 +202,62 @@ def _render_catalog_asset_svg(asset: Dict[str, Any]) -> str:
             body = '<rect x="28" y="20" width="84" height="86" rx="3" fill="#E0F2FE" opacity="0.55" stroke="#64748B" stroke-width="2"/><path d="M 52 34 Q 70 22 86 38" fill="none" stroke="#334155" stroke-width="3"/><line x1="76" y1="44" x2="70" y2="76" stroke="#38BDF8" stroke-width="1.8" stroke-dasharray="3 3"/><line x1="84" y1="44" x2="82" y2="78" stroke="#38BDF8" stroke-width="1.8" stroke-dasharray="3 3"/>'
         else:
             body = '<rect x="30" y="54" width="80" height="48" rx="3" fill="#B58A5E" stroke="#785A3A" stroke-width="1.5"/><ellipse cx="70" cy="48" rx="26" ry="10" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.8"/>'
+    elif asset_type == "facade":
+        accent = str((asset.get("metadata_json") or {}).get("accent_color") or "#475569")
+        base_style = str((asset.get("metadata_json") or {}).get("base_style") or kind)
+        if base_style in ("arch-classic", "neoclassical-columns"):
+            body = (
+                f'<rect x="24" y="18" width="92" height="86" rx="2" fill="{color}" stroke="#57534E" stroke-width="1.6"/>'
+                f'<path d="M 46 66 L 46 42 A 24 24 0 0 1 94 42 L 94 66 Z" fill="#93C5FD" opacity="0.65" stroke="{accent}" stroke-width="2"/>'
+                f'<rect x="28" y="22" width="10" height="82" fill="{accent}" opacity="0.8"/>'
+                f'<rect x="102" y="22" width="10" height="82" fill="{accent}" opacity="0.8"/>'
+                '<rect x="20" y="14" width="100" height="7" rx="1" fill="#D6D1C7"/>'
+                '<rect x="38" y="64" width="64" height="10" fill="#FAF8F5" stroke="#78716C" stroke-width="1"/>'
+                '<rect x="52" y="76" width="36" height="28" fill="#475569" opacity="0.85"/>'
+            )
+        elif base_style == "tropical-curved":
+            body = (
+                f'<rect x="24" y="18" width="92" height="86" rx="3" fill="{color}" stroke="#57534E" stroke-width="1.6"/>'
+                f'<path d="M 28 24 L 84 24 Q 92 24 92 34 L 92 72 L 28 72 Z" fill="#FAF8F5" stroke="{accent}" stroke-width="2"/>'
+                '<circle cx="48" cy="40" r="5" fill="#5A7D56"/><circle cx="62" cy="48" r="5" fill="#5A7D56"/><circle cx="48" cy="56" r="4.5" fill="#5A7D56"/>'
+                f'<rect x="94" y="22" width="18" height="80" fill="{accent}"/>'
+                '<rect x="44" y="76" width="44" height="28" fill="#38BDF8" opacity="0.45"/>'
+            )
+        elif base_style == "breeze-block":
+            body = (
+                f'<rect x="24" y="18" width="92" height="86" rx="3" fill="{color}" stroke="#57534E" stroke-width="1.6"/>'
+                '<rect x="30" y="26" width="42" height="44" fill="#FAF8F5" stroke="#78716C" stroke-width="1.2"/>'
+                '<line x1="44" y1="26" x2="44" y2="70" stroke="#A8A29E" stroke-width="1.4"/><line x1="58" y1="26" x2="58" y2="70" stroke="#A8A29E" stroke-width="1.4"/>'
+                '<line x1="30" y1="40" x2="72" y2="40" stroke="#A8A29E" stroke-width="1.4"/><line x1="30" y1="54" x2="72" y2="54" stroke="#A8A29E" stroke-width="1.4"/>'
+                '<rect x="78" y="26" width="32" height="44" fill="#93C5FD" opacity="0.65"/>'
+                '<rect x="42" y="76" width="56" height="28" fill="#475569" opacity="0.8"/>'
+            )
+        elif base_style == "full-glass-luxury":
+            body = (
+                f'<rect x="24" y="18" width="92" height="86" rx="3" fill="{accent}" stroke="#0F172A" stroke-width="1.8"/>'
+                '<rect x="30" y="24" width="80" height="36" fill="#7DD3FC" opacity="0.72" stroke="#0F172A" stroke-width="1.4"/>'
+                '<rect x="30" y="66" width="80" height="34" fill="#38BDF8" opacity="0.58" stroke="#0F172A" stroke-width="1.4"/>'
+                '<line x1="56" y1="24" x2="56" y2="100" stroke="#0F172A" stroke-width="1.4"/>'
+                '<line x1="84" y1="24" x2="84" y2="100" stroke="#0F172A" stroke-width="1.4"/>'
+                '<line x1="28" y1="62" x2="112" y2="62" stroke="#FBBF24" stroke-width="2"/>'
+            )
+        elif base_style == "green-terrace":
+            body = (
+                f'<rect x="24" y="18" width="92" height="86" rx="3" fill="{color}" stroke="#57534E" stroke-width="1.6"/>'
+                '<rect x="32" y="26" width="76" height="26" fill="#93C5FD" opacity="0.6"/>'
+                '<rect x="22" y="52" width="96" height="10" rx="2" fill="#D6D1C7" stroke="#57534E" stroke-width="1"/>'
+                '<circle cx="38" cy="50" r="6" fill="#4E7A51"/><circle cx="56" cy="49" r="7" fill="#5A8F5E"/><circle cx="78" cy="50" r="6" fill="#4E7A51"/><circle cx="98" cy="49" r="6.5" fill="#689F6B"/>'
+                '<rect x="36" y="68" width="68" height="34" fill="#475569" opacity="0.75"/>'
+            )
+        else:
+            body = (
+                f'<rect x="24" y="18" width="92" height="86" rx="3" fill="{color}" stroke="#57534E" stroke-width="1.6"/>'
+                f'<rect x="20" y="34" width="68" height="28" rx="2" fill="none" stroke="{accent}" stroke-width="3.2"/>'
+                '<rect x="30" y="38" width="48" height="20" fill="#93C5FD" opacity="0.68"/>'
+                f'<rect x="92" y="26" width="4" height="38" fill="{accent}"/><rect x="99" y="26" width="4" height="38" fill="{accent}"/><rect x="106" y="26" width="4" height="38" fill="{accent}"/>'
+                '<line x1="22" y1="64" x2="116" y2="64" stroke="#F59E0B" stroke-width="1.8"/>'
+                '<rect x="42" y="72" width="56" height="32" fill="#334155" opacity="0.82"/>'
+            )
     elif asset_type in ("wallpaper", "floor_tile", "ceiling"):
         body = (
             f'<rect x="20" y="20" width="100" height="80" rx="6" fill="{color}" stroke="#94A3B8" stroke-width="1.5"/>'

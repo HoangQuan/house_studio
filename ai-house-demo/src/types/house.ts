@@ -1,5 +1,16 @@
 export type HouseStyle = 'modern' | 'japanese' | 'neoclassical' | 'tropical';
-export type FacadeStyle = 'modern-box' | 'tropical-curved' | 'arch-classic' | 'breeze-block';
+export type BuiltinFacadeStyle =
+  | 'modern-box'
+  | 'tropical-curved'
+  | 'arch-classic'
+  | 'breeze-block'
+  | 'neoclassical-columns'
+  | 'indochine-louvers'
+  | 'cantilever-box'
+  | 'full-glass-luxury'
+  | 'japanese-timber'
+  | 'green-terrace';
+export type FacadeStyle = BuiltinFacadeStyle | (string & {});
 export type StudioBackdrop = 'studio' | 'garden';
 export type RoofType = 'flat' | 'japanese' | 'thai' | 'half-terrace' | 'tum-terrace';
 export type TumStyle = 'rear-open' | 'open-stairbox' | 'pergola-garden' | 'japanese-tum' | 'center-split' | 'corner-l' | (string & {});
