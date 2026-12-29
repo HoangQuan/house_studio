@@ -606,7 +606,10 @@ export function buildWideTownhouseOrVilla(
         doors.push(makeDoor(fi, dIdx++, corrName, 'Phòng thờ', rightX, rightFrontD * 0.55, 0.9, 'interior', 1));
         windows.push(makeWin(fi, wIdx++, 'Phòng thờ', 'front', rightW * 0.45, Math.min(1.4, rightW * 0.45)));
 
-        if (targetBeds >= 3 && hasThreeLeftZones) {
+        if (
+          (targetBeds >= 3 || (totalFloors === 2 && program.roofType === 'tum-terrace' && targetBeds >= 1)) &&
+          hasThreeLeftZones
+        ) {
           // 3 balanced zones on left wing: Living (front) + Kitchen & Dining (mid) + Bedroom 1 (rear)
           const l1 = r2(houseD * 0.36);
           const l2 = r2(houseD * 0.34);

@@ -990,6 +990,182 @@ export function sanitizeOrphanedTumWindows(config: HouseConfig): HouseConfig {
 }
 
 /**
+ * Topology-preserving in-place patcher for Parametric Engine v2 floors!
+ * When the user deletes, merges (e.g., Kho + WC1 -> WC lớn), renames, or resizes rooms on a floor
+ * WITHOUT adding brand-new rooms, we keep the EXACT original structural skeleton (Hành lang, Cầu thang,
+ * and every untouched room stay in place!), absorb each deleted room's exact footprint into its adjacent
+ * neighbor sharing a full edge, and re-run doors/windows + graph validation.
+ * Returns null only if the edit cannot be represented cleanly in-place (e.g. brand-new rooms added or
+ * non-mergeable geometry), in which case we fall back to the full floor packer.
+ */
+function tryPatchParametricFloorInPlace(
+  baseFloor: FloorLayout,
+  customSpecs: ExplicitRoomSpec[],
+  config: HouseConfig
+): FloorLayout | null {
+  if (!baseFloor.rooms || baseFloor.rooms.length === 0 || customSpecs.length === 0) return null;
+  // Only handle edits that keep <= base room count (delete / merge / rename / resize / swap)
+  if (customSpecs.length > baseFloor.rooms.length) return null;
+
+  // Step 1: Match each customSpec to a unique baseRoom (by exact id first, then by type, then by order)
+  const usedBaseIdx = new Set<number>();
+  const matchedPairs: Array<{ baseIdx: number; spec: ExplicitRoomSpec }> = [];
+
+  // Pass 1: exact ID match
+  const unmatchedSpecIdxs: number[] = [];
+  customSpecs.forEach((sp, si) => {
+    const bi = baseFloor.rooms.findIndex((br, idx) => !usedBaseIdx.has(idx) && br.id === sp.id);
+    if (bi >= 0) {
+      usedBaseIdx.add(bi);
+      matchedPairs.push({ baseIdx: bi, spec: sp });
+    } else {
+      unmatchedSpecIdxs.push(si);
+    }
+  });
+
+  // Pass 2: same room type match
+  const stillUnmatched: number[] = [];
+  for (const si of unmatchedSpecIdxs) {
+    const sp = customSpecs[si];
+    const bi = baseFloor.rooms.findIndex((br, idx) => !usedBaseIdx.has(idx) && br.type === sp.type);
+    if (bi >= 0) {
+      usedBaseIdx.add(bi);
+      matchedPairs.push({ baseIdx: bi, spec: sp });
+    } else {
+      stillUnmatched.push(si);
+    }
+  }
+
+  // Pass 3: renamed room with changed type (e.g. storage -> study or bedroom -> altar)
+  for (const si of stillUnmatched) {
+    const sp = customSpecs[si];
+    const bi = baseFloor.rooms.findIndex((_, idx) => !usedBaseIdx.has(idx));
+    if (bi < 0) return null;
+    usedBaseIdx.add(bi);
+    matchedPairs.push({ baseIdx: bi, spec: sp });
+  }
+
+  // Build mutable surviving rooms (exact original geometry, updated label/type/id from spec)
+  interface PatchRoom extends RoomRect {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    specWeight: number;
+  }
+
+  const toPatchRoom = (r: RoomRect, sp?: ExplicitRoomSpec): PatchRoom => ({
+    ...r,
+    id: sp ? sp.id : r.id,
+    type: sp ? sp.type : r.type,
+    label: sp ? sp.label : r.label,
+    minX: r.cx - r.width / 2,
+    maxX: r.cx + r.width / 2,
+    minZ: r.cz - r.depth / 2,
+    maxZ: r.cz + r.depth / 2,
+    specWeight: sp?.weight ?? 1.0,
+  });
+
+  const survivors: PatchRoom[] = matchedPairs.map(({ baseIdx, spec }) => toPatchRoom(baseFloor.rooms[baseIdx], spec));
+  const removedPool: PatchRoom[] = baseFloor.rooms
+    .map((br, idx) => ({ br, idx }))
+    .filter(({ idx }) => !usedBaseIdx.has(idx))
+    .map(({ br }) => toPatchRoom(br));
+
+  // Step 2: Absorb every deleted room into the best surviving adjacent neighbor sharing a full edge!
+  const tol = 0.28;
+  let progress = true;
+  while (removedPool.length > 0 && progress) {
+    progress = false;
+    for (let ri = 0; ri < removedPool.length; ri++) {
+      const rem = removedPool[ri];
+      let bestIdx = -1;
+      let bestScore = -Infinity;
+      let mergeAxis: 'x' | 'z' = 'x';
+
+      for (let si = 0; si < survivors.length; si++) {
+        const cand = survivors[si];
+        // Horizontal full-edge share (same minZ & maxZ, touching on left/right X)
+        const sameZ = Math.abs(cand.minZ - rem.minZ) <= tol && Math.abs(cand.maxZ - rem.maxZ) <= tol;
+        const touchX = Math.abs(cand.maxX - rem.minX) <= tol || Math.abs(cand.minX - rem.maxX) <= tol;
+        if (sameZ && touchX) {
+          // Prefer neighbor whose weight was explicitly boosted (e.g. merged into "WC lớn"), or WC/Bedroom/Kitchen!
+          const score =
+            100 +
+            cand.specWeight * 30 +
+            (rem.type === 'storage' && cand.type === 'bathroom' ? 40 : 0) +
+            (cand.type === 'bathroom' || cand.type === 'bedroom' || cand.type === 'kitchen' ? 10 : 0);
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = si;
+            mergeAxis = 'x';
+          }
+        }
+
+        // Vertical full-edge share (same minX & maxX, touching on front/back Z)
+        const sameX = Math.abs(cand.minX - rem.minX) <= tol && Math.abs(cand.maxX - rem.maxX) <= tol;
+        const touchZ = Math.abs(cand.maxZ - rem.minZ) <= tol || Math.abs(cand.minZ - rem.maxZ) <= tol;
+        if (sameX && touchZ) {
+          const score =
+            95 +
+            cand.specWeight * 30 +
+            (rem.type === 'storage' && cand.type === 'bathroom' ? 40 : 0) +
+            (cand.type === 'bathroom' || cand.type === 'bedroom' || cand.type === 'kitchen' ? 10 : 0);
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = si;
+            mergeAxis = 'z';
+          }
+        }
+      }
+
+      if (bestIdx >= 0) {
+        const target = survivors[bestIdx];
+        if (mergeAxis === 'x') {
+          target.minX = Math.min(target.minX, rem.minX);
+          target.maxX = Math.max(target.maxX, rem.maxX);
+        } else {
+          target.minZ = Math.min(target.minZ, rem.minZ);
+          target.maxZ = Math.max(target.maxZ, rem.maxZ);
+        }
+        target.width = round1(target.maxX - target.minX);
+        target.depth = round1(target.maxZ - target.minZ);
+        target.cx = (target.minX + target.maxX) / 2;
+        target.cz = (target.minZ + target.maxZ) / 2;
+        target.areaM2 = round1(target.width * target.depth);
+        removedPool.splice(ri, 1);
+        progress = true;
+        break;
+      }
+    }
+  }
+
+  // If any deleted room couldn't cleanly merge into an adjacent neighbor, fall back so validator/packer handles it!
+  if (removedPool.length > 0) return null;
+
+  const finalRooms: RoomRect[] = survivors.map(({ minX: _a, maxX: _b, minZ: _c, maxZ: _d, specWeight: _w, ...r }) => r);
+  const { doors, windows, graphValidation } = buildFloorDoorsWindowsAndValidate(
+    config,
+    baseFloor.floor,
+    baseFloor.bounds,
+    finalRooms,
+    baseFloor.corridor,
+    baseFloor.stairwell
+  );
+
+  // If the in-place merge preserved a valid floor layout (no broken doors, no empty voids), use it!
+  if (!graphValidation.valid) return null;
+
+  return {
+    ...baseFloor,
+    rooms: finalRooms,
+    doors,
+    windows,
+    graphValidation,
+  };
+}
+
+/**
  * Deterministic Single-Source-of-Truth architectural room layout generator.
  * Packs explicit rooms per floor with zero overlap, explicit door/window graph & 100% boundary compliance!
  */
@@ -1029,15 +1205,24 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
 
   for (let f = 0; f < floors; f++) {
     const floorNum = f + 1;
-    // PER-FLOOR ISOLATION: If this floor was NOT explicitly customized, keep the exact Parametric Engine v2 floor!
-    const hasCustomForThisFloor = Boolean(
-      config.customRoomsByFloor?.[floorNum] && config.customRoomsByFloor[floorNum].length > 0
-    );
-    if (!hasCustomForThisFloor && baseParametricLayouts) {
-      const untouchedFloor = baseParametricLayouts.find((fl) => fl.floor === floorNum);
-      if (untouchedFloor) {
-        layouts.push(untouchedFloor);
+    // PER-FLOOR ISOLATION + IN-PLACE MERGE/DELETE PRESERVATION:
+    // 1. If this floor was NOT explicitly customized, keep the exact Parametric Engine v2 floor.
+    // 2. If customized via delete/merge/rename/resize (e.g. gộp Kho + WC1 -> WC lớn), patch IN-PLACE on top of
+    //    the Parametric Engine v2 floor so Hành lang, Cầu thang & all untouched rooms NEVER jump or rotate 90°!
+    const customSpecsForFloor = config.customRoomsByFloor?.[floorNum];
+    const hasCustomForThisFloor = Boolean(customSpecsForFloor && customSpecsForFloor.length > 0);
+    if (baseParametricLayouts) {
+      const baseFloor = baseParametricLayouts.find((fl) => fl.floor === floorNum);
+      if (baseFloor && !hasCustomForThisFloor) {
+        layouts.push(baseFloor);
         continue;
+      }
+      if (baseFloor && hasCustomForThisFloor && customSpecsForFloor) {
+        const patchedInPlace = tryPatchParametricFloorInPlace(baseFloor, customSpecsForFloor, config);
+        if (patchedInPlace) {
+          layouts.push(patchedInPlace);
+          continue;
+        }
       }
     }
     const ov = getFloorOverride(config, floorNum);
@@ -1175,12 +1360,17 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
       // - Keep WC compact & well-proportioned (1.45–1.85m wide when 2+ back rooms share the wing, so Bedroom stays >= 2.5m wide!)
       // - Lock stairwell horizontal slot to match untouched Parametric Engine v2 floors (vertical shaft alignment across floors!)
       const denseBackWing = backRooms.length >= 2 && hasStairs && hasWc;
+      const maxWcWeight = bathrooms.reduce((m, b) => Math.max(m, b.weight ?? 1.0), 1.0);
       const minWcWForRatio = denseBackWing ? 1.45 : Math.max(1.5, backRowD / 2.35);
-      const singleWcW = denseBackWing
+      const baseSingleWcW = denseBackWing
         ? Math.min(1.65, Math.max(1.42, config.interior?.wcWidth ?? 1.5))
         : Math.min(2.25, Math.max(minWcWForRatio, innerW * 0.18));
+      const singleWcW =
+        maxWcWeight > 1.15
+          ? Math.min(innerW * 0.34, Math.max(baseSingleWcW, baseSingleWcW * maxWcWeight))
+          : baseSingleWcW;
       const wcTotalW = hasWc
-        ? Math.min(innerW * 0.34, bathrooms.length >= 2 ? Math.max(2.8, bathrooms.length * 1.45) : singleWcW)
+        ? Math.min(innerW * 0.36, bathrooms.length >= 2 ? Math.max(2.8, bathrooms.length * 1.45) : singleWcW)
         : 0;
       const stairCoreW = hasStairs
         ? denseBackWing
