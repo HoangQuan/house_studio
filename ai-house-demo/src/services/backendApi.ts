@@ -621,7 +621,7 @@ export async function fetchPublicCatalogAssets(forceRefresh = false): Promise<Pu
     return cachedCatalogAssets;
   }
   try {
-    const res = await fetch(`${API_BASE}/api/v1/catalog`, { method: 'GET' });
+    const res = await fetch(`${API_BASE}/api/v1/catalog`, { method: 'GET', cache: 'no-store' });
     if (!res.ok) return [];
     const rows = (await res.json()) as PublicCatalogAssetRow[];
     if (!Array.isArray(rows)) return [];

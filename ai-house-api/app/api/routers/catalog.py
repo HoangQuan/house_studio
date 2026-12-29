@@ -36,21 +36,17 @@ def list_public_pricing_materials(
 
 @router.get("", response_model=List[CatalogAssetOut])
 def list_catalog_assets(
-    asset_type: Optional[str] = Query(default=None, description="furniture | wall_art | staircase | wallpaper | floor_tile | ceiling | roof | facade"),
-    category: Optional[str] = Query(default=None, description="bathroom | bedroom | structure | living | finish | exterior"),
+    asset_type: Optional[str] = Query(default=None, description="furniture | wall_art | staircase | wallpaper | floor_tile | ceiling | roof | tum | facade"),
+    category: Optional[str] = Query(default=None, description="bathroom | bedroom | structure | living | finish | exterior | door | material"),
     company_id: Optional[str] = Query(default=None, description="Lọc thêm vật phẩm riêng của công ty (multi-tenant Company Admin)"),
     db: Session = Depends(get_db),
 ):
     q = db.query(CatalogAsset).filter(CatalogAsset.is_active.is_(True))
+    is_global = or_(CatalogAsset.owner_company_id.is_(None), CatalogAsset.owner_company_id == "")
     if company_id and company_id.strip():
-        q = q.filter(
-            or_(
-                CatalogAsset.owner_company_id.is_(None),
-                CatalogAsset.owner_company_id == company_id.strip(),
-            )
-        )
+        q = q.filter(or_(is_global, CatalogAsset.owner_company_id == company_id.strip()))
     else:
-        q = q.filter(CatalogAsset.owner_company_id.is_(None))
+        q = q.filter(is_global)
     if asset_type and asset_type != "all":
         q = q.filter(CatalogAsset.asset_type == asset_type)
     if category and category != "all":

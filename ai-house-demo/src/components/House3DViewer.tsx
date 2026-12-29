@@ -9180,11 +9180,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     }, [showRoomLabels]);
 
     // Add a catalog item via 1-click OR HTML5 drag-and-drop directly onto the 3D floor!
-    const addCatalogItem = (kind: CatalogItemKind, clientX?: number, clientY?: number) => {
+    const addCatalogItem = (
+      kind: CatalogItemKind,
+      clientX?: number,
+      clientY?: number,
+      explicitDbAsset?: PublicCatalogAssetRow
+    ) => {
       const staticMeta = CATALOG_ITEMS.find((c) => c.kind === kind);
-      const dbMeta = liveCatalogAssets.find(
-        (a) => a.asset_type === 'furniture' && (a.kind === kind || a.slug === kind || a.slug === `item-${kind}`)
-      );
+      const dbMeta =
+        explicitDbAsset ||
+        liveCatalogAssets.find(
+          (a) => a.asset_type === 'furniture' && (a.kind === kind || a.slug === kind || a.slug === `item-${kind}`)
+        );
       const meta = staticMeta || (dbMeta
         ? {
             kind: dbMeta.kind as CatalogItemKind,
@@ -9426,9 +9433,11 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         onDrop={(e) => {
           if (readOnly) return;
           const kind = e.dataTransfer.getData('text/catalog-kind') as CatalogItemKind;
+          const assetId = e.dataTransfer.getData('text/catalog-asset-id');
           if (kind && cameraViewMode !== 'exterior') {
             e.preventDefault();
-            addCatalogItem(kind, e.clientX, e.clientY);
+            const explicitAsset = assetId ? liveCatalogAssets.find((a) => a.id === assetId) : undefined;
+            addCatalogItem(kind, e.clientX, e.clientY, explicitAsset);
           }
         }}
       >
@@ -12614,7 +12623,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         {!readOnly && cameraViewMode !== 'exterior' && (
           <>
             <button
-              onClick={() => setShowCatalogDrawer((v) => !v)}
+              onClick={() => {
+                setShowCatalogDrawer((v) => {
+                  const next = !v;
+                  if (next) {
+                    Promise.all([fetchPublicCatalogAssets(true), fetchPublicCatalogThumbs(true)]).then(([assets, map]) => {
+                      if (assets.length > 0) setLiveCatalogAssets(assets);
+                      if (Object.keys(map).length > 0) setLiveCatalogThumbs(map);
+                    });
+                  }
+                  return next;
+                });
+              }}
               className={`absolute z-20 top-2 right-2 sm:top-3 sm:right-3 flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold shadow-lg border transition-all cursor-pointer whitespace-nowrap ${
                 showCatalogDrawer
                   ? 'bg-amber-500 text-white border-amber-300'
@@ -12651,7 +12671,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                         catalogTab === 'materials' ? 'bg-amber-500 text-white' : 'text-stone-300 hover:text-white'
                       }`}
                     >
-                      Giấy dán & Đá
+                      Vật liệu &amp; Kiến trúc
                     </button>
                   </div>
                   <button
@@ -12662,29 +12682,209 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   </button>
                 </div>
 
-                {catalogTab === 'furniture' ? (
+                {/* Unified Search Input across ALL active Admin assets (furniture, staircase, wallpaper, floor_tile, ceiling, wall_art, roof, tum) */}
+                <div className="px-2.5 pt-2 pb-1.5 border-b border-white/10 shrink-0">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      placeholder="Tìm tất cả (cầu thang, tủ thờ, đá, trần, mái...)"
+                      className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-white/10 border border-white/15 text-[11px] text-white placeholder:text-stone-400 focus:outline-none focus:border-amber-400"
+                    />
+                    {catalogSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setCatalogSearch('')}
+                        title="Xóa từ khóa"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-white/15 text-stone-300 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {catalogSearch.trim() ? (
                   <div className="p-2.5 overflow-y-auto space-y-2">
-                    {/* Quick Search Input (Vietnamese accent-insensitive!) */}
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={catalogSearch}
-                        onChange={(e) => setCatalogSearch(e.target.value)}
-                        placeholder="Tìm nhanh (VD: tủ thờ, giường, tivi, gương...)"
-                        className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-white/10 border border-white/15 text-[11px] text-white placeholder:text-stone-400 focus:outline-none focus:border-amber-400"
-                      />
-                      {catalogSearch && (
-                        <button
-                          type="button"
-                          onClick={() => setCatalogSearch('')}
-                          title="Xóa từ khóa"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded-full hover:bg-white/15 text-stone-300 cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
+                    {(() => {
+                      const q = normalizeVi(catalogSearch.trim());
+                      const typeLabelMap: Record<string, string> = {
+                        furniture: 'Đồ nội thất',
+                        staircase: 'Cầu thang',
+                        wallpaper: 'Giấy dán & Ốp',
+                        floor_tile: 'Đá & Sàn gỗ',
+                        ceiling: 'Trần nhà',
+                        wall_art: 'Tranh treo',
+                        roof: 'Mái nhà',
+                        tum: 'Tầng tum',
+                        facade: 'Mặt tiền',
+                      };
+                      type SearchHit = {
+                        key: string;
+                        assetType: string;
+                        kind: string;
+                        label: string;
+                        desc: string;
+                        emoji: string;
+                        thumb: string;
+                        tier: 'free' | 'login' | 'paid';
+                        dbAsset?: PublicCatalogAssetRow;
+                      };
+                      const allHits: SearchHit[] = [];
+                      const seenSlugs = new Set<string>();
+                      const seenFurnitureKinds = new Set<string>();
+
+                      // 1. Include 100% of active Admin DB assets first (never silently drop any visible item!)
+                      for (const a of liveCatalogAssets) {
+                        const uniq = a.id || a.slug || `${a.asset_type}-${a.kind}-${a.name}`;
+                        if (seenSlugs.has(uniq)) continue;
+                        seenSlugs.add(uniq);
+                        if (a.asset_type === 'furniture' && a.kind) seenFurnitureKinds.add(a.kind);
+                        allHits.push({
+                          key: uniq,
+                          assetType: a.asset_type,
+                          kind: a.kind,
+                          label: (a.name || a.kind).replace(/^\[.*?\]\s*/, ''),
+                          desc: a.description || '',
+                          emoji: a.icon || '📦',
+                          thumb:
+                            a.thumbnail_url ||
+                            resolveCatalogThumb([a.slug, a.kind, `item-${a.kind}`], `/static/previews/catalog/item-${a.kind}.svg`),
+                          tier: getAssetAccessTier(a),
+                          dbAsset: a,
+                        });
+                      }
+                      // 2. Append built-in fallback furniture items not yet in DB
+                      for (const it of CATALOG_ITEMS) {
+                        if (seenFurnitureKinds.has(it.kind)) continue;
+                        const defaultPreviewSrc =
+                          it.kind === 'stair-compact'
+                            ? '/static/previews/catalog/stair-concrete.svg'
+                            : `/static/previews/catalog/item-${it.kind}.svg`;
+                        allHits.push({
+                          key: `builtin-f-${it.kind}`,
+                          assetType: 'furniture',
+                          kind: it.kind,
+                          label: it.label,
+                          desc: it.desc || '',
+                          emoji: it.emoji,
+                          thumb: resolveCatalogThumb([it.kind, `item-${it.kind}`], defaultPreviewSrc),
+                          tier: 'free',
+                        });
+                      }
+
+                      const matched = allHits.filter((h) =>
+                        normalizeVi(`${h.label} ${h.desc} ${h.kind} ${typeLabelMap[h.assetType] || h.assetType}`).includes(q)
+                      );
+
+                      if (matched.length === 0) {
+                        return (
+                          <div className="py-6 text-center text-[11px] text-stone-400">
+                            Không tìm thấy vật phẩm nào khớp &ldquo;{catalogSearch}&rdquo;.
+                          </div>
+                        );
+                      }
+
+                      const applySearchHit = (hit: SearchHit) => {
+                        if (hit.assetType === 'furniture') {
+                          addCatalogItem(hit.kind as CatalogItemKind, undefined, undefined, hit.dbAsset);
+                          return;
+                        }
+                        if (!checkAssetAccess(hit.tier, hit.label)) return;
+                        if (hit.assetType === 'staircase') {
+                          onUpdateStairConfig?.({ stairMaterial: hit.kind as HouseConfig['stairMaterial'] });
+                        } else if (hit.assetType === 'wallpaper') {
+                          onUpdateInterior?.({ wallpaper: hit.kind as WallpaperPattern });
+                        } else if (hit.assetType === 'floor_tile') {
+                          onUpdateInterior?.({ floorTile: hit.kind as FloorTileType });
+                        } else if (hit.assetType === 'ceiling') {
+                          onUpdateInterior?.({ ceilingStyle: hit.kind as CeilingStyle });
+                        } else if (hit.assetType === 'wall_art') {
+                          addCatalogItem((hit.kind || 'wall-art-landscape') as CatalogItemKind, undefined, undefined, hit.dbAsset);
+                        } else if (hit.assetType === 'roof') {
+                          const rawStyle = String(hit.dbAsset?.metadata_json?.roof_style || hit.kind) as RoofType;
+                          const validRoofs: RoofType[] = ['flat', 'japanese', 'thai', 'half-terrace', 'tum-terrace'];
+                          onUpdateRoofConfig?.({ roofType: validRoofs.includes(rawStyle) ? rawStyle : 'flat' });
+                        } else if (hit.assetType === 'tum') {
+                          onUpdateRoofConfig?.({ roofType: 'tum-terrace', tumStyle: hit.kind as TumStyle });
+                        }
+                      };
+
+                      return (
+                        <div className="space-y-1.5">
+                          <div className="text-[10px] text-amber-300/90">
+                            Tìm thấy <strong>{matched.length}</strong> vật phẩm đang hiển thị:
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {matched.map((hit) => {
+                              const locked = isAssetLocked(hit.tier);
+                              return (
+                                <button
+                                  key={hit.key}
+                                  type="button"
+                                  draggable={hit.assetType === 'furniture'}
+                                  onDragStart={(e) => {
+                                    if (hit.assetType === 'furniture') {
+                                      e.dataTransfer.setData('text/catalog-kind', hit.kind);
+                                      if (hit.dbAsset?.id) e.dataTransfer.setData('text/catalog-asset-id', hit.dbAsset.id);
+                                      e.dataTransfer.effectAllowed = 'copy';
+                                    }
+                                  }}
+                                  onMouseEnter={() =>
+                                    setHoveredCatalogItem({
+                                      label: hit.label,
+                                      desc: `${typeLabelMap[hit.assetType] || hit.assetType}${hit.desc ? ` • ${hit.desc}` : ''}`,
+                                      emoji: hit.emoji,
+                                      tier: hit.tier,
+                                    })
+                                  }
+                                  onMouseLeave={() => setHoveredCatalogItem(null)}
+                                  onClick={() => applySearchHit(hit)}
+                                  className="relative flex flex-col items-start p-1.5 rounded-xl bg-white/8 hover:bg-amber-500/25 border border-white/10 hover:border-amber-400/60 text-left transition-all cursor-pointer"
+                                >
+                                  <span className="absolute top-1.5 left-1.5 z-10 px-1.5 py-0.2 rounded bg-stone-950/80 text-stone-200 text-[8px] font-bold">
+                                    {typeLabelMap[hit.assetType] || hit.assetType}
+                                  </span>
+                                  {hit.tier !== 'free' && (
+                                    <span
+                                      className={`absolute top-1.5 right-1.5 z-10 px-1.5 py-0.2 rounded-md text-[8px] font-extrabold shadow-xs ${
+                                        hit.tier === 'paid'
+                                          ? locked
+                                            ? 'bg-amber-500 text-stone-950'
+                                            : 'bg-amber-500/40 text-amber-200'
+                                          : locked
+                                          ? 'bg-sky-500 text-white'
+                                          : 'bg-sky-500/40 text-sky-200'
+                                      }`}
+                                    >
+                                      {hit.tier === 'paid' ? '👑 PRO' : '🔒 Login'}
+                                    </span>
+                                  )}
+                                  <div className="w-full h-14 rounded-lg overflow-hidden bg-stone-100/95 mb-1.5 flex items-center justify-center">
+                                    <img
+                                      src={hit.thumb}
+                                      alt={hit.label}
+                                      loading="lazy"
+                                      className={`w-full h-full ${isRasterPhotoUrl(hit.thumb) ? 'object-cover' : 'object-contain'}`}
+                                    />
+                                  </div>
+                                  <div className="flex items-start gap-1 w-full">
+                                    <span className="text-xs leading-tight shrink-0">{hit.emoji}</span>
+                                    <span className="text-[10px] font-bold text-white leading-tight line-clamp-2">{hit.label}</span>
+                                  </div>
+                                  <span className="text-[9px] text-stone-400 mt-0.5 line-clamp-1">{hit.desc}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                ) : catalogTab === 'furniture' ? (
+                  <div className="p-2.5 overflow-y-auto space-y-2">
                     {/* Quick Category Filter Pills */}
                     <div className="flex flex-wrap gap-1">
                       {(
@@ -12700,7 +12900,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                           key={cat}
                           onClick={() => setCatalogCategory(cat)}
                           className={`px-2 py-0.5 rounded-full text-[10px] font-semibold transition-colors cursor-pointer ${
-                            catalogCategory === cat && !catalogSearch.trim()
+                            catalogCategory === cat
                               ? 'bg-amber-500 text-white'
                               : 'bg-white/10 text-stone-300 hover:bg-white/20'
                           }`}
@@ -12714,54 +12914,71 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       {cameraViewMode === 'inside' ? activeRoomObj?.floor || 1 : cutawayFloor}:
                     </p>
                     {(() => {
-                      // Merge static CATALOG_ITEMS with ALL active DB furniture items (so DB edits & new Admin items appear!)
-                      const mergedCatalog = CATALOG_ITEMS.map((it) => {
-                        const dbMatch = liveCatalogAssets.find(
-                          (a) => a.asset_type === 'furniture' && (a.kind === it.kind || a.slug === `item-${it.kind}`)
-                        );
-                        return dbMatch
-                          ? {
-                              ...it,
-                              label: dbMatch.name || it.label,
-                              desc: dbMatch.description || it.desc,
-                              emoji: dbMatch.icon || it.emoji,
-                              thumb: dbMatch.thumbnail_url || undefined,
-                              accessTier: getAssetAccessTier(dbMatch),
-                            }
-                          : { ...it, thumb: undefined as string | undefined, accessTier: 'free' as 'free' | 'login' | 'paid' };
-                      });
-                      const existingKinds = new Set<string>(mergedCatalog.map((m) => m.kind));
-                      for (const a of liveCatalogAssets) {
-                        if (a.asset_type === 'furniture' && a.kind && !existingKinds.has(a.kind)) {
-                          existingKinds.add(a.kind);
+                      // Show 100% of active Admin DB furniture items (deduped by id/slug, NEVER silently dropping variants of same kind!),
+                      // plus built-in fallback items whose kind isn't yet present in DB.
+                      type MergedFurnitureItem = {
+                        key: string;
+                        kind: CatalogItemKind;
+                        category: 'living' | 'bedroom' | 'bathroom' | 'door';
+                        label: string;
+                        emoji: string;
+                        defaultColor: string;
+                        desc: string;
+                        thumb?: string;
+                        accessTier: 'free' | 'login' | 'paid';
+                        dbAsset?: PublicCatalogAssetRow;
+                      };
+                      const mergedCatalog: MergedFurnitureItem[] = [];
+                      const dbFurniture = liveCatalogAssets.filter((a) => a.asset_type === 'furniture' && a.kind);
+                      const coveredKinds = new Set<string>();
+
+                      for (const a of dbFurniture) {
+                        const staticDef = CATALOG_ITEMS.find((c) => c.kind === a.kind || `item-${c.kind}` === a.slug);
+                        coveredKinds.add(a.kind);
+                        if (staticDef) coveredKinds.add(staticDef.kind);
+                        const mappedCat = (
+                          a.category === 'structure' || a.category === 'door'
+                            ? 'door'
+                            : ['living', 'bedroom', 'bathroom'].includes(a.category)
+                            ? a.category
+                            : staticDef?.category || 'living'
+                        ) as 'living' | 'bedroom' | 'bathroom' | 'door';
+                        mergedCatalog.push({
+                          key: a.id || a.slug || `db-${a.kind}-${a.name}`,
+                          kind: (staticDef?.kind || a.kind) as CatalogItemKind,
+                          category: mappedCat,
+                          label: a.name || staticDef?.label || a.kind,
+                          emoji: a.icon || staticDef?.emoji || '📦',
+                          defaultColor: a.default_color || staticDef?.defaultColor || '#CBD5E1',
+                          desc: a.description || staticDef?.desc || '',
+                          thumb: a.thumbnail_url || undefined,
+                          accessTier: getAssetAccessTier(a),
+                          dbAsset: a,
+                        });
+                      }
+                      for (const it of CATALOG_ITEMS) {
+                        if (!coveredKinds.has(it.kind)) {
                           mergedCatalog.push({
-                            kind: a.kind as CatalogItemKind,
-                            category: (a.category === 'structure' || a.category === 'door'
-                              ? 'door'
-                              : ['living', 'bedroom', 'bathroom'].includes(a.category)
-                              ? a.category
-                              : 'living') as 'living' | 'bedroom' | 'bathroom' | 'door',
-                            label: a.name,
-                            emoji: a.icon || '📦',
-                            defaultColor: a.default_color || '#CBD5E1',
-                            desc: a.description || '',
-                            thumb: a.thumbnail_url || undefined,
-                            accessTier: getAssetAccessTier(a),
+                            key: `builtin-${it.kind}`,
+                            kind: it.kind,
+                            category: it.category,
+                            label: it.label,
+                            emoji: it.emoji,
+                            defaultColor: it.defaultColor,
+                            desc: it.desc || '',
+                            thumb: undefined,
+                            accessTier: 'free',
                           });
                         }
                       }
 
-                      const q = normalizeVi(catalogSearch.trim());
-                      const visibleItems = mergedCatalog.filter((it) => {
-                        if (q) {
-                          return normalizeVi(`${it.label} ${it.desc} ${it.kind}`).includes(q);
-                        }
-                        return catalogCategory === 'all' || it.category === catalogCategory;
-                      });
+                      const visibleItems = mergedCatalog.filter(
+                        (it) => catalogCategory === 'all' || it.category === catalogCategory
+                      );
                       if (visibleItems.length === 0) {
                         return (
                           <div className="py-6 text-center text-[11px] text-stone-400">
-                            Không tìm thấy vật dụng khớp &ldquo;{catalogSearch}&rdquo;.
+                            Chưa có vật dụng nào trong nhóm này.
                           </div>
                         );
                       }
@@ -12775,9 +12992,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                             const previewSrc =
                               item.thumb ||
                               resolveCatalogThumb([item.kind, `item-${item.kind}`], defaultPreviewSrc);
+                            const locked = isAssetLocked(item.accessTier);
                             return (
                               <button
-                                key={item.kind}
+                                key={item.key}
                                 draggable
                                 title={`${item.label}${item.desc ? ` — ${item.desc}` : ''}`}
                                 onMouseEnter={() =>
@@ -12791,17 +13009,24 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                                 onMouseLeave={() => setHoveredCatalogItem(null)}
                                 onDragStart={(e) => {
                                   e.dataTransfer.setData('text/catalog-kind', item.kind);
+                                  if (item.dbAsset?.id) {
+                                    e.dataTransfer.setData('text/catalog-asset-id', item.dbAsset.id);
+                                  }
                                   e.dataTransfer.effectAllowed = 'copy';
                                 }}
-                                onClick={() => addCatalogItem(item.kind)}
+                                onClick={() => addCatalogItem(item.kind, undefined, undefined, item.dbAsset)}
                                 className="relative flex flex-col items-start p-1.5 rounded-xl bg-white/8 hover:bg-amber-500/25 border border-white/10 hover:border-amber-400/60 text-left transition-all cursor-grab active:cursor-grabbing"
                               >
-                                {isAssetLocked(item.accessTier) && (
+                                {item.accessTier !== 'free' && (
                                   <span
                                     className={`absolute top-1.5 right-1.5 z-10 px-1.5 py-0.2 rounded-md text-[8px] font-extrabold shadow-xs ${
                                       item.accessTier === 'paid'
-                                        ? 'bg-amber-500 text-stone-950'
-                                        : 'bg-sky-500 text-white'
+                                        ? locked
+                                          ? 'bg-amber-500 text-stone-950'
+                                          : 'bg-amber-500/40 text-amber-200'
+                                        : locked
+                                        ? 'bg-sky-500 text-white'
+                                        : 'bg-sky-500/40 text-sky-200'
                                     }`}
                                   >
                                     {item.accessTier === 'paid' ? '👑 PRO' : '🔒 Login'}
@@ -12829,42 +13054,45 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   </div>
                 ) : (
                   <div className="p-2.5 overflow-y-auto space-y-3">
-                    {/* Cầu thang (đồng bộ từ DB asset_type = staircase) */}
+                    {/* Cầu thang (đồng bộ 100% từ DB asset_type = staircase) */}
                     <div>
                       <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide block mb-1.5">
                         Cầu thang (Bê tông / Gỗ / Đá / Kính / Sắt)
                       </span>
                       <div className="grid grid-cols-2 gap-1">
                         {(() => {
-                          const defaultStairs: Array<{ kind: HouseConfig['stairMaterial']; label: string; slug: string }> = [
-                            { kind: 'concrete', label: 'Bê tông đúc sẵn', slug: 'stair-concrete' },
-                            { kind: 'wood', label: 'Gỗ sồi hiện đại', slug: 'stair-wood' },
-                            { kind: 'stone', label: 'Đá Marble', slug: 'stair-stone' },
-                            { kind: 'glass', label: 'Kính cường lực', slug: 'stair-glass' },
-                            { kind: 'steel', label: 'Xương cá sắt', slug: 'stair-steel' },
+                          const defaultStairs: Array<{
+                            key: string;
+                            kind: HouseConfig['stairMaterial'];
+                            label: string;
+                            thumb: string;
+                            tier: 'free' | 'login' | 'paid';
+                          }> = [
+                            { key: 'def-concrete', kind: 'concrete', label: 'Bê tông đúc sẵn', thumb: resolveCatalogThumb(['stair-concrete', 'concrete'], '/static/previews/catalog/stair-concrete.svg'), tier: 'free' },
+                            { key: 'def-wood', kind: 'wood', label: 'Gỗ sồi hiện đại', thumb: resolveCatalogThumb(['stair-wood', 'wood'], '/static/previews/catalog/stair-wood.svg'), tier: 'free' },
+                            { key: 'def-stone', kind: 'stone', label: 'Đá Marble', thumb: resolveCatalogThumb(['stair-stone', 'stone'], '/static/previews/catalog/stair-stone.svg'), tier: 'free' },
+                            { key: 'def-glass', kind: 'glass', label: 'Kính cường lực', thumb: resolveCatalogThumb(['stair-glass', 'glass'], '/static/previews/catalog/stair-glass.svg'), tier: 'free' },
+                            { key: 'def-steel', kind: 'steel', label: 'Xương cá sắt', thumb: resolveCatalogThumb(['stair-steel', 'steel'], '/static/previews/catalog/stair-steel.svg'), tier: 'free' },
                           ];
                           const dbStairs = liveCatalogAssets.filter((a) => a.asset_type === 'staircase');
                           const list =
                             dbStairs.length > 0
                               ? dbStairs.map((a) => ({
+                                  key: a.id || a.slug || `${a.kind}-${a.name}`,
                                   kind: a.kind as HouseConfig['stairMaterial'],
                                   label: a.name,
                                   thumb: a.thumbnail_url || `/static/previews/catalog/${a.slug}.svg`,
+                                  tier: getAssetAccessTier(a),
                                 }))
-                              : defaultStairs.map((s) => ({
-                                  kind: s.kind,
-                                  label: s.label,
-                                  thumb: resolveCatalogThumb([s.slug, s.kind], `/static/previews/catalog/${s.slug}.svg`),
-                                }));
+                              : defaultStairs;
                           return list.map((st) => {
-                            const dbSt = findDbAsset('staircase', [st.kind || '', `stair-${st.kind}`]);
-                            const tier = getAssetAccessTier(dbSt);
+                            const locked = isAssetLocked(st.tier);
                             return (
                               <button
-                                key={`${st.kind}-${st.label}`}
+                                key={st.key}
                                 type="button"
                                 onClick={() => {
-                                  if (!checkAssetAccess(tier, st.label)) return;
+                                  if (!checkAssetAccess(st.tier, st.label)) return;
                                   onUpdateStairConfig?.({ stairMaterial: st.kind });
                                 }}
                                 className={`flex items-center justify-between gap-1.5 px-1.5 py-1.5 rounded-lg text-[10px] font-semibold text-left cursor-pointer ${
@@ -12881,9 +13109,19 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                                   />
                                   <span className="truncate">{st.label}</span>
                                 </span>
-                                {tier !== 'free' && (
-                                  <span className="text-[8px] font-extrabold shrink-0">
-                                    {tier === 'paid' ? '👑' : '🔒'}
+                                {st.tier !== 'free' && (
+                                  <span
+                                    className={`px-1 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
+                                      st.tier === 'paid'
+                                        ? locked
+                                          ? 'bg-amber-400 text-stone-950'
+                                          : 'bg-amber-400/30 text-amber-200'
+                                        : locked
+                                        ? 'bg-sky-500 text-white'
+                                        : 'bg-sky-500/30 text-sky-200'
+                                    }`}
+                                  >
+                                    {st.tier === 'paid' ? '👑 PRO' : '🔒'}
                                   </span>
                                 )}
                               </button>
@@ -12895,91 +13133,105 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
                     <div>
                       <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide block mb-1.5">
-                        Giấy dán tường & Ốp tường
+                        Giấy dán tường &amp; Ốp tường
                       </span>
                       <div className="grid grid-cols-1 gap-1">
                         {(() => {
-                          const baseWps = WALLPAPER_OPTIONS.map((wp) => {
-                            const matchingAssets = liveCatalogAssets.filter(
-                              (a) =>
-                                a.asset_type === 'wallpaper' &&
-                                (a.kind === wp.id ||
-                                  a.slug === `wp-${wp.id}` ||
-                                  getSurfaceSemanticKey('wallpaper', a.kind, a.name) === wp.id)
-                            );
-                            const bestDb =
-                              matchingAssets.find((a) => isRasterPhotoUrl(String(a.metadata_json?.texture_url || ''))) ||
-                              matchingAssets.find((a) => isRasterPhotoUrl(a.thumbnail_url)) ||
-                              matchingAssets[0];
-                            const anyFree = matchingAssets.some((a) => getAssetAccessTier(a) === 'free');
-                            return {
-                              id: wp.id as string,
-                              label: (bestDb?.name || wp.label).replace(/^\[.*?\]\s*/, ''),
-                              preview: wp.preview,
-                              thumb: bestDb?.thumbnail_url || resolveCatalogThumb([`wp-${wp.id}`, wp.id], `/static/previews/catalog/wp-${wp.id}.svg`),
-                              tier: anyFree ? ('free' as const) : getAssetAccessTier(bestDb),
-                            };
-                          });
-                          const existingWpIds = new Set(baseWps.map((w) => w.id));
-                          const existingWpKeys = new Set(baseWps.map((w) => getSurfaceSemanticKey('wallpaper', w.id, w.label)));
-                          for (const a of liveCatalogAssets) {
-                            const semKey = getSurfaceSemanticKey('wallpaper', a.kind || '', a.name || '');
-                            if (
-                              a.asset_type === 'wallpaper' &&
-                              a.kind &&
-                              !existingWpIds.has(a.kind) &&
-                              (!semKey || !existingWpKeys.has(semKey))
-                            ) {
-                              existingWpIds.add(a.kind);
-                              if (semKey) existingWpKeys.add(semKey);
-                              baseWps.push({
-                                id: a.kind,
-                                label: a.name.replace(/^\[.*?\]\s*/, ''),
-                                preview: a.default_color || '#E5DDD0',
-                                thumb: a.thumbnail_url,
-                                tier: getAssetAccessTier(a),
-                              });
-                            }
+                          const dbWps = liveCatalogAssets.filter((a) => a.asset_type === 'wallpaper' && a.kind);
+                          const rows: Array<{
+                            key: string;
+                            id: string;
+                            label: string;
+                            preview: string;
+                            thumb: string;
+                            tier: 'free' | 'login' | 'paid';
+                          }> = [];
+                          const noneOpt = WALLPAPER_OPTIONS.find((w) => w.id === 'none');
+                          if (noneOpt) {
+                            rows.push({
+                              key: 'wp-none',
+                              id: 'none',
+                              label: noneOpt.label,
+                              preview: noneOpt.preview,
+                              thumb: '',
+                              tier: 'free',
+                            });
                           }
-                          return baseWps.map((wp) => (
-                            <button
-                              key={wp.id}
-                              onClick={() => {
-                                if (!checkAssetAccess(wp.tier, wp.label)) return;
-                                onUpdateInterior?.({ wallpaper: wp.id as WallpaperPattern });
-                              }}
-                              className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] text-left cursor-pointer ${
-                                (config.interior?.wallpaper || 'none') === wp.id
-                                  ? 'bg-amber-500 text-white font-semibold'
-                                  : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                              }`}
-                            >
-                              <span className="flex items-center gap-2 min-w-0">
-                                {wp.id !== 'none' ? (
-                                  <img
-                                    src={wp.thumb}
-                                    alt={wp.label}
-                                    className="w-7 h-6 rounded-sm object-cover border border-white/30 shrink-0 bg-stone-100"
-                                  />
-                                ) : (
-                                  <span
-                                    className="w-7 h-6 rounded-sm border border-white/40 shrink-0"
-                                    style={{ backgroundColor: wp.preview }}
-                                  />
-                                )}
-                                <span className="truncate">{wp.label}</span>
-                              </span>
-                              {isAssetLocked(wp.tier) && (
-                                <span
-                                  className={`px-1.5 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
-                                    wp.tier === 'paid' ? 'bg-amber-400 text-stone-950' : 'bg-sky-500 text-white'
-                                  }`}
-                                >
-                                  {wp.tier === 'paid' ? '👑 PRO' : '🔒 Login'}
+                          const coveredWpKinds = new Set<string>(['none']);
+                          // Show 100% of active DB wallpaper items (never drop variants by semKey!)
+                          for (const a of dbWps) {
+                            coveredWpKinds.add(a.kind);
+                            rows.push({
+                              key: a.id || a.slug || `wp-${a.kind}-${a.name}`,
+                              id: a.kind,
+                              label: a.name.replace(/^\[.*?\]\s*/, ''),
+                              preview: a.default_color || '#E5DDD0',
+                              thumb:
+                                a.thumbnail_url ||
+                                resolveCatalogThumb([a.slug, `wp-${a.kind}`, a.kind], `/static/previews/catalog/wp-${a.kind}.svg`),
+                              tier: getAssetAccessTier(a),
+                            });
+                          }
+                          // Append built-in fallbacks only if DB has none for that kind
+                          for (const wp of WALLPAPER_OPTIONS) {
+                            if (coveredWpKinds.has(wp.id)) continue;
+                            rows.push({
+                              key: `builtin-wp-${wp.id}`,
+                              id: wp.id,
+                              label: wp.label,
+                              preview: wp.preview,
+                              thumb: resolveCatalogThumb([`wp-${wp.id}`, wp.id], `/static/previews/catalog/wp-${wp.id}.svg`),
+                              tier: 'free',
+                            });
+                          }
+                          return rows.map((wp) => {
+                            const locked = isAssetLocked(wp.tier);
+                            return (
+                              <button
+                                key={wp.key}
+                                onClick={() => {
+                                  if (!checkAssetAccess(wp.tier, wp.label)) return;
+                                  onUpdateInterior?.({ wallpaper: wp.id as WallpaperPattern });
+                                }}
+                                className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] text-left cursor-pointer ${
+                                  (config.interior?.wallpaper || 'none') === wp.id
+                                    ? 'bg-amber-500 text-white font-semibold'
+                                    : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  {wp.id !== 'none' ? (
+                                    <img
+                                      src={wp.thumb}
+                                      alt={wp.label}
+                                      className="w-7 h-6 rounded-sm object-cover border border-white/30 shrink-0 bg-stone-100"
+                                    />
+                                  ) : (
+                                    <span
+                                      className="w-7 h-6 rounded-sm border border-white/40 shrink-0"
+                                      style={{ backgroundColor: wp.preview }}
+                                    />
+                                  )}
+                                  <span className="truncate">{wp.label}</span>
                                 </span>
-                              )}
-                            </button>
-                          ));
+                                {wp.tier !== 'free' && (
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
+                                      wp.tier === 'paid'
+                                        ? locked
+                                          ? 'bg-amber-400 text-stone-950'
+                                          : 'bg-amber-400/30 text-amber-200'
+                                        : locked
+                                        ? 'bg-sky-500 text-white'
+                                        : 'bg-sky-500/30 text-sky-200'
+                                    }`}
+                                  >
+                                    {wp.tier === 'paid' ? '👑 PRO' : '🔒 Login'}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          });
                         })()}
                       </div>
                     </div>
@@ -12994,28 +13246,58 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                           const artList =
                             dbArt.length > 0
                               ? dbArt.map((a) => ({
-                                  slug: a.slug,
+                                  key: a.id || a.slug,
                                   lbl: a.name,
                                   thumb: a.thumbnail_url || `/static/previews/catalog/${a.slug}.svg`,
+                                  tier: getAssetAccessTier(a),
+                                  dbAsset: a,
                                 }))
                               : [
-                                  { slug: 'wall-art-landscape', lbl: 'Sơn thủy', thumb: resolveCatalogThumb(['wall-art-landscape'], '/static/previews/catalog/wall-art-landscape.svg') },
-                                  { slug: 'wall-art-botanical', lbl: 'Lá nhiệt đới', thumb: resolveCatalogThumb(['wall-art-botanical'], '/static/previews/catalog/wall-art-botanical.svg') },
-                                  { slug: 'wall-art-abstract', lbl: 'Trừu tượng', thumb: resolveCatalogThumb(['wall-art-abstract'], '/static/previews/catalog/wall-art-abstract.svg') },
+                                  { key: 'wall-art-landscape', lbl: 'Sơn thủy', thumb: resolveCatalogThumb(['wall-art-landscape'], '/static/previews/catalog/wall-art-landscape.svg'), tier: 'free' as const, dbAsset: undefined },
+                                  { key: 'wall-art-botanical', lbl: 'Lá nhiệt đới', thumb: resolveCatalogThumb(['wall-art-botanical'], '/static/previews/catalog/wall-art-botanical.svg'), tier: 'free' as const, dbAsset: undefined },
+                                  { key: 'wall-art-abstract', lbl: 'Trừu tượng', thumb: resolveCatalogThumb(['wall-art-abstract'], '/static/previews/catalog/wall-art-abstract.svg'), tier: 'free' as const, dbAsset: undefined },
                                 ];
-                          return artList.map((art) => (
-                            <div
-                              key={art.slug}
-                              className="flex flex-col items-center p-1 rounded-lg bg-white/10 border border-white/10"
-                            >
-                              <img
-                                src={art.thumb}
-                                alt={art.lbl}
-                                className="w-full h-11 rounded-md object-cover bg-stone-100"
-                              />
-                              <span className="text-[9px] text-stone-200 mt-0.5 truncate w-full text-center">{art.lbl}</span>
-                            </div>
-                          ));
+                          return artList.map((art) => {
+                            const locked = isAssetLocked(art.tier);
+                            return (
+                              <button
+                                key={art.key}
+                                type="button"
+                                onClick={() => {
+                                  if (!checkAssetAccess(art.tier, art.lbl)) return;
+                                  addCatalogItem(
+                                    ((art.dbAsset?.kind || art.key) as CatalogItemKind),
+                                    undefined,
+                                    undefined,
+                                    art.dbAsset
+                                  );
+                                }}
+                                className="relative flex flex-col items-center p-1 rounded-lg bg-white/10 hover:bg-amber-500/25 border border-white/10 hover:border-amber-400/60 transition-colors cursor-pointer"
+                              >
+                                {art.tier !== 'free' && (
+                                  <span
+                                    className={`absolute top-1 right-1 z-10 px-1 rounded text-[7px] font-extrabold ${
+                                      art.tier === 'paid'
+                                        ? locked
+                                          ? 'bg-amber-400 text-stone-950'
+                                          : 'bg-amber-400/35 text-amber-200'
+                                        : locked
+                                        ? 'bg-sky-500 text-white'
+                                        : 'bg-sky-500/35 text-sky-200'
+                                    }`}
+                                  >
+                                    {art.tier === 'paid' ? '👑' : '🔒'}
+                                  </span>
+                                )}
+                                <img
+                                  src={art.thumb}
+                                  alt={art.lbl}
+                                  className="w-full h-11 rounded-md object-cover bg-stone-100"
+                                />
+                                <span className="text-[9px] text-stone-200 mt-0.5 truncate w-full text-center">{art.lbl}</span>
+                              </button>
+                            );
+                          });
                         })()}
                       </div>
                     </div>
@@ -13025,123 +13307,269 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                         Trần nhà (Thạch cao / Lam gỗ)
                       </span>
                       <div className="grid grid-cols-2 gap-1">
-                        {(
-                          [
-                            ['tray-led', 'Giật cấp LED'],
-                            ['flat-gypsum', 'Thạch cao phẳng'],
-                            ['wood-slat', 'Trần lam gỗ'],
-                            ['coffered', 'Phào chỉ Cổ điển'],
-                          ] as Array<[CeilingStyle, string]>
-                        ).map(([st, lbl]) => (
-                          <button
-                            key={st}
-                            onClick={() => onUpdateInterior?.({ ceilingStyle: st })}
-                            className={`flex items-center gap-1.5 px-1.5 py-1.5 rounded-lg text-[10px] font-semibold text-left cursor-pointer ${
-                              (config.interior?.ceilingStyle || 'tray-led') === st
-                                ? 'bg-amber-500 text-white'
-                                : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                            }`}
-                          >
-                            <img
-                              src={resolveCatalogThumb([`ceil-${st}`, st], `/static/previews/catalog/ceil-${st}.svg`)}
-                              alt={lbl}
-                              className="w-6 h-5 rounded-xs object-cover shrink-0 bg-stone-100"
-                            />
-                            <span className="truncate">{lbl}</span>
-                          </button>
-                        ))}
+                        {(() => {
+                          const defaultCeilings: Array<{
+                            key: string;
+                            kind: CeilingStyle;
+                            lbl: string;
+                            thumb: string;
+                            tier: 'free' | 'login' | 'paid';
+                          }> = [
+                            { key: 'def-tray-led', kind: 'tray-led', lbl: 'Giật cấp LED', thumb: resolveCatalogThumb(['ceil-tray-led', 'tray-led'], '/static/previews/catalog/ceil-tray-led.svg'), tier: 'free' },
+                            { key: 'def-flat-gypsum', kind: 'flat-gypsum', lbl: 'Thạch cao phẳng', thumb: resolveCatalogThumb(['ceil-flat-gypsum', 'flat-gypsum'], '/static/previews/catalog/ceil-flat-gypsum.svg'), tier: 'free' },
+                            { key: 'def-wood-slat', kind: 'wood-slat', lbl: 'Trần lam gỗ', thumb: resolveCatalogThumb(['ceil-wood-slat', 'wood-slat'], '/static/previews/catalog/ceil-wood-slat.svg'), tier: 'free' },
+                            { key: 'def-coffered', kind: 'coffered', lbl: 'Phào chỉ Cổ điển', thumb: resolveCatalogThumb(['ceil-coffered', 'coffered'], '/static/previews/catalog/ceil-coffered.svg'), tier: 'free' },
+                          ];
+                          const dbCeilings = liveCatalogAssets.filter((a) => a.asset_type === 'ceiling' && a.kind);
+                          const list =
+                            dbCeilings.length > 0
+                              ? dbCeilings.map((a) => ({
+                                  key: a.id || a.slug || `ceil-${a.kind}-${a.name}`,
+                                  kind: a.kind as CeilingStyle,
+                                  lbl: a.name,
+                                  thumb: a.thumbnail_url || resolveCatalogThumb([a.slug, `ceil-${a.kind}`, a.kind], `/static/previews/catalog/ceil-${a.kind}.svg`),
+                                  tier: getAssetAccessTier(a),
+                                }))
+                              : defaultCeilings;
+                          return list.map((c) => {
+                            const locked = isAssetLocked(c.tier);
+                            return (
+                              <button
+                                key={c.key}
+                                type="button"
+                                onClick={() => {
+                                  if (!checkAssetAccess(c.tier, c.lbl)) return;
+                                  onUpdateInterior?.({ ceilingStyle: c.kind });
+                                }}
+                                className={`flex items-center justify-between gap-1.5 px-1.5 py-1.5 rounded-lg text-[10px] font-semibold text-left cursor-pointer ${
+                                  (config.interior?.ceilingStyle || 'tray-led') === c.kind
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                                }`}
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  <img
+                                    src={c.thumb}
+                                    alt={c.lbl}
+                                    className="w-6 h-5 rounded-xs object-cover shrink-0 bg-stone-100"
+                                  />
+                                  <span className="truncate">{c.lbl}</span>
+                                </span>
+                                {c.tier !== 'free' && (
+                                  <span
+                                    className={`px-1 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
+                                      c.tier === 'paid'
+                                        ? locked
+                                          ? 'bg-amber-400 text-stone-950'
+                                          : 'bg-amber-400/30 text-amber-200'
+                                        : locked
+                                        ? 'bg-sky-500 text-white'
+                                        : 'bg-sky-500/30 text-sky-200'
+                                    }`}
+                                  >
+                                    {c.tier === 'paid' ? '👑 PRO' : '🔒'}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          });
+                        })()}
                       </div>
                     </div>
 
                     <div>
                       <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide block mb-1.5">
-                        Đá hoa & Sàn gỗ
+                        Đá hoa &amp; Sàn gỗ
                       </span>
                       <div className="grid grid-cols-1 gap-1">
                         {(() => {
-                          const baseTiles = (
-                            [
-                              ['marble-white', 'Đá Marble trắng vân mây'],
-                              ['marble-grey', 'Đá Marble xám Ý hiện đại'],
-                              ['ceramic-cream', 'Gạch men kem sáng bóng'],
-                              ['terrazzo', 'Đá mài Terrazzo nghệ thuật'],
-                              ['wood-oak', 'Sàn gỗ sồi ấm áp'],
-                            ] as Array<[string, string]>
-                          ).map(([tile, label]) => {
-                            const matchingAssets = liveCatalogAssets.filter(
-                              (a) =>
-                                a.asset_type === 'floor_tile' &&
-                                (a.kind === tile ||
-                                  a.slug === `tile-${tile}` ||
-                                  getSurfaceSemanticKey('floor_tile', a.kind, a.name) === tile)
-                            );
-                            const bestDb =
-                              matchingAssets.find((a) => isRasterPhotoUrl(String(a.metadata_json?.texture_url || ''))) ||
-                              matchingAssets.find((a) => isRasterPhotoUrl(a.thumbnail_url)) ||
-                              matchingAssets[0];
-                            const anyFree = matchingAssets.some((a) => getAssetAccessTier(a) === 'free');
-                            return {
-                              id: tile,
-                              label: (bestDb?.name || label).replace(/^\[.*?\]\s*/, ''),
-                              thumb: bestDb?.thumbnail_url || resolveCatalogThumb([`tile-${tile}`, tile], `/static/previews/catalog/tile-${tile}.svg`),
-                              tier: anyFree ? ('free' as const) : getAssetAccessTier(bestDb),
-                            };
-                          });
-                          const existingTileIds = new Set(baseTiles.map((t) => t.id));
-                          const existingTileKeys = new Set(baseTiles.map((t) => getSurfaceSemanticKey('floor_tile', t.id, t.label)));
-                          for (const a of liveCatalogAssets) {
-                            const semKey = getSurfaceSemanticKey('floor_tile', a.kind || '', a.name || '');
-                            if (
-                              a.asset_type === 'floor_tile' &&
-                              a.kind &&
-                              !existingTileIds.has(a.kind) &&
-                              (!semKey || !existingTileKeys.has(semKey))
-                            ) {
-                              existingTileIds.add(a.kind);
-                              if (semKey) existingTileKeys.add(semKey);
-                              baseTiles.push({
-                                id: a.kind,
-                                label: a.name.replace(/^\[.*?\]\s*/, ''),
-                                thumb: a.thumbnail_url,
-                                tier: getAssetAccessTier(a),
-                              });
-                            }
+                          const defaultTiles: Array<[string, string]> = [
+                            ['marble-white', 'Đá Marble trắng vân mây'],
+                            ['marble-grey', 'Đá Marble xám Ý hiện đại'],
+                            ['ceramic-cream', 'Gạch men kem sáng bóng'],
+                            ['terrazzo', 'Đá mài Terrazzo nghệ thuật'],
+                            ['wood-oak', 'Sàn gỗ sồi ấm áp'],
+                          ];
+                          const dbTiles = liveCatalogAssets.filter((a) => a.asset_type === 'floor_tile' && a.kind);
+                          const rows: Array<{
+                            key: string;
+                            id: string;
+                            label: string;
+                            thumb: string;
+                            tier: 'free' | 'login' | 'paid';
+                          }> = [];
+                          const coveredTileKinds = new Set<string>();
+                          // Show 100% of active DB floor_tile items (never silently drop variants!)
+                          for (const a of dbTiles) {
+                            coveredTileKinds.add(a.kind);
+                            rows.push({
+                              key: a.id || a.slug || `tile-${a.kind}-${a.name}`,
+                              id: a.kind,
+                              label: a.name.replace(/^\[.*?\]\s*/, ''),
+                              thumb:
+                                a.thumbnail_url ||
+                                resolveCatalogThumb([a.slug, `tile-${a.kind}`, a.kind], `/static/previews/catalog/tile-${a.kind}.svg`),
+                              tier: getAssetAccessTier(a),
+                            });
                           }
-                          return baseTiles.map((tile) => (
-                            <button
-                              key={tile.id}
-                              onClick={() => {
-                                if (!checkAssetAccess(tile.tier, tile.label)) return;
-                                onUpdateInterior?.({ floorTile: tile.id as FloorTileType });
-                              }}
-                              className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] text-left cursor-pointer ${
-                                config.interior?.floorTile === tile.id
-                                  ? 'bg-amber-500 text-white font-semibold'
-                                  : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                              }`}
-                            >
-                              <span className="flex items-center gap-2 min-w-0">
-                                <img
-                                  src={tile.thumb}
-                                  alt={tile.label}
-                                  className="w-7 h-6 rounded-sm object-cover border border-white/30 shrink-0 bg-stone-100"
-                                />
-                                <span className="truncate">{tile.label}</span>
-                              </span>
-                              {isAssetLocked(tile.tier) && (
-                                <span
-                                  className={`px-1.5 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
-                                    tile.tier === 'paid' ? 'bg-amber-400 text-stone-950' : 'bg-sky-500 text-white'
-                                  }`}
-                                >
-                                  {tile.tier === 'paid' ? '👑 PRO' : '🔒 Login'}
+                          for (const [tile, label] of defaultTiles) {
+                            if (coveredTileKinds.has(tile)) continue;
+                            rows.push({
+                              key: `builtin-tile-${tile}`,
+                              id: tile,
+                              label,
+                              thumb: resolveCatalogThumb([`tile-${tile}`, tile], `/static/previews/catalog/tile-${tile}.svg`),
+                              tier: 'free',
+                            });
+                          }
+                          return rows.map((tile) => {
+                            const locked = isAssetLocked(tile.tier);
+                            return (
+                              <button
+                                key={tile.key}
+                                onClick={() => {
+                                  if (!checkAssetAccess(tile.tier, tile.label)) return;
+                                  onUpdateInterior?.({ floorTile: tile.id as FloorTileType });
+                                }}
+                                className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] text-left cursor-pointer ${
+                                  config.interior?.floorTile === tile.id
+                                    ? 'bg-amber-500 text-white font-semibold'
+                                    : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <img
+                                    src={tile.thumb}
+                                    alt={tile.label}
+                                    className="w-7 h-6 rounded-sm object-cover border border-white/30 shrink-0 bg-stone-100"
+                                  />
+                                  <span className="truncate">{tile.label}</span>
                                 </span>
-                              )}
-                            </button>
-                          ));
+                                {tile.tier !== 'free' && (
+                                  <span
+                                    className={`px-1.5 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
+                                      tile.tier === 'paid'
+                                        ? locked
+                                          ? 'bg-amber-400 text-stone-950'
+                                          : 'bg-amber-400/30 text-amber-200'
+                                        : locked
+                                        ? 'bg-sky-500 text-white'
+                                        : 'bg-sky-500/30 text-sky-200'
+                                    }`}
+                                  >
+                                    {tile.tier === 'paid' ? '👑 PRO' : '🔒 Login'}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          });
                         })()}
                       </div>
                     </div>
+
+                    {/* Mái nhà & Tầng Tum đang hiển thị từ Admin DB */}
+                    {(() => {
+                      const dbRoofs = liveCatalogAssets.filter((a) => a.asset_type === 'roof' && a.kind);
+                      const dbTums = liveCatalogAssets.filter((a) => a.asset_type === 'tum' && a.kind);
+                      if (dbRoofs.length === 0 && dbTums.length === 0) return null;
+                      const validRoofs: RoofType[] = ['flat', 'japanese', 'thai', 'half-terrace', 'tum-terrace'];
+                      return (
+                        <>
+                          {dbRoofs.length > 0 && (
+                            <div>
+                              <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide block mb-1.5">
+                                Kiểu Mái nhà
+                              </span>
+                              <div className="grid grid-cols-2 gap-1">
+                                {dbRoofs.map((r) => {
+                                  const tier = getAssetAccessTier(r);
+                                  const locked = isAssetLocked(tier);
+                                  const rawStyle = String(r.metadata_json?.roof_style || r.kind) as RoofType;
+                                  const roofStyle = validRoofs.includes(rawStyle) ? rawStyle : 'flat';
+                                  return (
+                                    <button
+                                      key={r.id || r.slug}
+                                      type="button"
+                                      onClick={() => {
+                                        if (!checkAssetAccess(tier, r.name)) return;
+                                        onUpdateRoofConfig?.({ roofType: roofStyle });
+                                      }}
+                                      className={`flex items-center justify-between gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-semibold text-left cursor-pointer ${
+                                        config.roofType === roofStyle
+                                          ? 'bg-amber-500 text-white'
+                                          : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                                      }`}
+                                    >
+                                      <span className="truncate">{r.icon ? `${r.icon} ` : ''}{r.name}</span>
+                                      {tier !== 'free' && (
+                                        <span
+                                          className={`px-1 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
+                                            tier === 'paid'
+                                              ? locked
+                                                ? 'bg-amber-400 text-stone-950'
+                                                : 'bg-amber-400/30 text-amber-200'
+                                              : locked
+                                              ? 'bg-sky-500 text-white'
+                                              : 'bg-sky-500/30 text-sky-200'
+                                          }`}
+                                        >
+                                          {tier === 'paid' ? '👑' : '🔒'}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                          {dbTums.length > 0 && (
+                            <div>
+                              <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide block mb-1.5">
+                                Kiểu Tầng Tum
+                              </span>
+                              <div className="grid grid-cols-2 gap-1">
+                                {dbTums.map((t) => {
+                                  const tier = getAssetAccessTier(t);
+                                  const locked = isAssetLocked(tier);
+                                  return (
+                                    <button
+                                      key={t.id || t.slug}
+                                      type="button"
+                                      onClick={() => {
+                                        if (!checkAssetAccess(tier, t.name)) return;
+                                        onUpdateRoofConfig?.({ roofType: 'tum-terrace', tumStyle: t.kind as TumStyle });
+                                      }}
+                                      className={`flex items-center justify-between gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-semibold text-left cursor-pointer ${
+                                        config.roofType === 'tum-terrace' && (config.tumStyle || 'rear-open') === t.kind
+                                          ? 'bg-amber-500 text-white'
+                                          : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                                      }`}
+                                    >
+                                      <span className="truncate">{t.icon ? `${t.icon} ` : ''}{t.name}</span>
+                                      {tier !== 'free' && (
+                                        <span
+                                          className={`px-1 py-0.2 rounded text-[8px] font-extrabold shrink-0 ${
+                                            tier === 'paid'
+                                              ? locked
+                                                ? 'bg-amber-400 text-stone-950'
+                                                : 'bg-amber-400/30 text-amber-200'
+                                              : locked
+                                              ? 'bg-sky-500 text-white'
+                                              : 'bg-sky-500/30 text-sky-200'
+                                          }`}
+                                        >
+                                          {tier === 'paid' ? '👑' : '🔒'}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -13223,12 +13651,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 )}
                 {accessGateModal.tier === 'paid' && (
                   <a
-                    href="https://zalo.me/84356087075"
+                    href="/gioi-thieu"
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold text-center transition-colors"
                   >
-                    👑 Liên hệ nâng cấp gói PRO (Zalo)
+                    👑 Liên hệ nâng cấp gói PRO ↗
                   </a>
                 )}
                 <button
