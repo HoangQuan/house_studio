@@ -181,6 +181,8 @@ export type InteriorObjectType =
   | 'ceiling'
   | 'plant'
   | 'gardenTree'
+  | 'storageShelf'
+  | 'storageCabinet'
   | 'catalogItem';
 
 export interface ObjectTransformOffset {

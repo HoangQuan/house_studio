@@ -412,6 +412,162 @@ export function applyRoomActionsWithValidation(
  * Generates exact architectural doors (Main entrance, interior doors onto Corridor/Living, open arches)
  * and exterior windows / ventilation louvers for a computed floor layout, then validates connectivity via BFS!
  */
+export interface TumEnclosureBounds {
+  isTumTopFloor: boolean;
+  isFullyOpen: boolean;
+  tumPos: 'rear' | 'center' | 'corner-l' | 'stair-only';
+  /** Closed Tum footprint rectangle(s) in world meters (strictly aligned with stairwell & closed rooms so NO wall ever slices the staircase!). */
+  closedRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  /** Overall closed Tum envelope */
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  /** True if any Tum front/back/side wall would cut across the interior of the stairwell */
+  wallCutsStairwell: boolean;
+}
+
+/**
+ * Single-Source-of-Truth Tum enclosure geometry shared by 2D windows, 3D Tum walls/roof, and Validator!
+ * Guarantees that the closed Tum front/back/side walls ALWAYS align cleanly around the real stairwell
+ * and closed Tum rooms (NEVER slicing halfway through the two flights of stairs or through an open side garden!).
+ */
+export function computeTumEnclosureBounds(
+  config: HouseConfig,
+  floorNum: number,
+  bounds: FloorLayout['bounds'],
+  rooms: RoomRect[],
+  corridor: FloorLayout['corridor'],
+  stairwell: FloorLayout['stairwell'],
+  options?: { tumPosOverride?: string; tumRoofKindOverride?: string; tumDepthRatioOverride?: number }
+): TumEnclosureBounds {
+  const isTumTopFloor = config.roofType === 'tum-terrace' && config.floors >= 2 && floorNum === config.floors;
+  const style = config.tumStyle || 'rear-open';
+  const rawPos =
+    options?.tumPosOverride ||
+    (style === 'open-stairbox'
+      ? 'stair-only'
+      : style === 'corner-l'
+      ? 'corner-l'
+      : style === 'center-split'
+      ? 'center'
+      : 'rear');
+  const tumPos: TumEnclosureBounds['tumPos'] =
+    rawPos === 'center' || rawPos === 'corner-l' || rawPos === 'stair-only' ? rawPos : 'rear';
+  const roofKind = options?.tumRoofKindOverride || (style === 'open-stairbox' ? 'none' : 'flat');
+  const isFullyOpen = isTumTopFloor && roofKind === 'none';
+
+  const fLeftX = bounds.minX;
+  const fRightX = bounds.maxX;
+  const fBackZ = bounds.minZ;
+  const fFrontZ = bounds.maxZ;
+  const fW = Math.max(2.0, fRightX - fLeftX);
+  const fD = Math.max(3.0, fFrontZ - fBackZ);
+  const fCz = (fBackZ + fFrontZ) / 2;
+
+  if (!isTumTopFloor || isFullyOpen) {
+    return {
+      isTumTopFloor,
+      isFullyOpen,
+      tumPos,
+      closedRects: [],
+      minX: fLeftX,
+      maxX: fRightX,
+      minZ: fBackZ,
+      maxZ: fBackZ,
+      wallCutsStairwell: false,
+    };
+  }
+
+  const isOpenRoom = (r: RoomRect) =>
+    r.type === 'balcony' ||
+    r.type === 'skylight' ||
+    /sân thượng|sân phơi|sân vườn|ban công|lô gia|logia|không gian mở|mặt thoáng/i.test(r.label);
+  const closedRooms = rooms.filter((r) => !isOpenRoom(r));
+  const openSideGardens = rooms.filter(
+    (r) =>
+      isOpenRoom(r) &&
+      /sân vườn bên|ban công bên/i.test(r.label) &&
+      r.cz + r.depth / 2 < fFrontZ - 0.8
+  );
+
+  const defaultRatio = options?.tumDepthRatioOverride ?? (tumPos === 'stair-only' ? 0.24 : 0.38);
+  const baseDepth = Math.max(2.2, Math.min(5.2, fD * defaultRatio));
+  const swMinX = stairwell ? stairwell.cx - stairwell.width / 2 : fLeftX;
+  const swMaxX = stairwell ? stairwell.cx + stairwell.width / 2 : fRightX;
+  const swMinZ = stairwell ? stairwell.cz - stairwell.depth / 2 : fBackZ;
+  const swMaxZ = stairwell ? stairwell.cz + stairwell.depth / 2 : fBackZ + baseDepth;
+
+  let minX = tumPos === 'corner-l' || tumPos === 'stair-only' ? fRightX - Math.max(2.6, fW * (tumPos === 'stair-only' ? 0.42 : 0.56)) : fLeftX;
+  let maxX = fRightX;
+  let minZ = tumPos === 'center' ? fCz - baseDepth / 2 : fBackZ;
+  let maxZ = minZ + baseDepth;
+
+  // CRITICAL ARCHITECTURAL RULE: Align closed Tum walls cleanly AROUND the stairwell so NO wall EVER cuts between two stair flights!
+  if (stairwell) {
+    if (tumPos === 'rear' || tumPos === 'corner-l') {
+      const closedRoomMaxZ = closedRooms.reduce((m, r) => Math.max(m, r.cz + r.depth / 2), fBackZ + 2.0);
+      const neededMaxZ = Math.max(closedRoomMaxZ, swMaxZ + 0.08);
+      maxZ = Math.min(fFrontZ - 1.4, Math.max(minZ + 2.0, neededMaxZ));
+      if (tumPos === 'corner-l' && minX > swMinX + 0.15 && minX < swMaxX - 0.15) {
+        minX = Math.max(fLeftX, swMinX - 0.15);
+      }
+    } else if (tumPos === 'center') {
+      if (minZ > swMinZ + 0.12 && minZ < swMaxZ - 0.12) minZ = Math.max(fBackZ + 1.0, swMinZ - 0.08);
+      if (maxZ > swMinZ + 0.12 && maxZ < swMaxZ - 0.12) maxZ = Math.min(fFrontZ - 1.2, swMaxZ + 0.08);
+    }
+  }
+
+  // Build exact closed rectangle(s): if an open side garden (`Sân vườn bên`) shares the stairwell band,
+  // keep the rear closed room full-width and step the stairwell+corridor Tum box cleanly around the open side garden!
+  const closedRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  if (tumPos === 'rear' && openSideGardens.length > 0 && stairwell) {
+    const sg = openSideGardens[0];
+    const sgMinZ = sg.cz - sg.depth / 2;
+    const sgMaxX = sg.cx + sg.width / 2;
+    const sgMinX = sg.cx - sg.width / 2;
+    if (sgMinZ - minZ >= 1.2) {
+      closedRects.push({ minX, maxX, minZ, maxZ: sgMinZ });
+    }
+    const corrMinX = corridor ? corridor.cx - corridor.width / 2 : swMinX;
+    const corrMaxX = corridor ? corridor.cx + corridor.width / 2 : swMaxX;
+    const boxMinX = sg.cx < stairwell.cx ? Math.max(minX, Math.min(corrMinX, swMinX, sgMaxX)) : minX;
+    const boxMaxX = sg.cx > stairwell.cx ? Math.min(maxX, Math.max(corrMaxX, swMaxX, sgMinX)) : maxX;
+    if (boxMaxX - boxMinX >= 1.5 && maxZ - sgMinZ >= 1.5) {
+      closedRects.push({ minX: boxMinX, maxX: boxMaxX, minZ: sgMinZ, maxZ });
+    }
+  }
+  if (closedRects.length === 0) {
+    closedRects.push({ minX, maxX, minZ, maxZ });
+  }
+
+  // Verify zero Tum wall cuts through stairwell interior!
+  const wallCutsStairwell = Boolean(
+    stairwell &&
+      closedRects.some((r) => {
+        const zOverlap = Math.min(r.maxZ, swMaxZ) - Math.max(r.minZ, swMinZ) > 0.25;
+        const xOverlap = Math.min(r.maxX, swMaxX) - Math.max(r.minX, swMinX) > 0.25;
+        const frontCuts = xOverlap && r.maxZ > swMinZ + 0.22 && r.maxZ < swMaxZ - 0.22;
+        const backCuts = xOverlap && r.minZ > swMinZ + 0.22 && r.minZ < swMaxZ - 0.22;
+        const leftCuts = zOverlap && r.minX > swMinX + 0.22 && r.minX < swMaxX - 0.22;
+        const rightCuts = zOverlap && r.maxX > swMinX + 0.22 && r.maxX < swMaxX - 0.22;
+        return frontCuts || backCuts || leftCuts || rightCuts;
+      })
+  );
+
+  return {
+    isTumTopFloor,
+    isFullyOpen,
+    tumPos,
+    closedRects,
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    wallCutsStairwell,
+  };
+}
+
 function buildFloorDoorsWindowsAndValidate(
   config: HouseConfig,
   floorNum: number,
@@ -708,22 +864,22 @@ function buildFloorDoorsWindowsAndValidate(
     }
   });
 
-  // 3. WINDOWS & VENTILATION LOUVERS (matching 3D exterior windows — strictly respecting sideWindowCount === 0 & Tum open terraces!)
+  // 3. WINDOWS & VENTILATION LOUVERS (matching 3D exterior windows — strictly respecting sideWindowCount === 0 & unified Tum closed bounds!)
   const allowSideWindows =
     config.sideWindowCount !== undefined ? config.sideWindowCount > 0 : bounds.width >= 7.5;
-  const isTumTopFloor2D =
-    config.roofType === 'tum-terrace' && config.floors >= 2 && floorNum === config.floors;
+  const tumBounds2D = computeTumEnclosureBounds(config, floorNum, bounds, rooms, corridor, stairwell);
+  const isTumTopFloor2D = tumBounds2D.isTumTopFloor;
   const tumStyle2D = config.tumStyle || 'rear-open';
-  const isOpenOnlyTum2D = isTumTopFloor2D && tumStyle2D === 'open-stairbox';
-  const tumDepth2D = Math.max(2.2, Math.min(5.2, bounds.depth * 0.38));
-  const tumMinZ2D =
-    tumStyle2D === 'center-split' ? (bounds.minZ + bounds.maxZ) / 2 - tumDepth2D / 2 : bounds.minZ;
-  const tumMaxZ2D = tumMinZ2D + tumDepth2D;
-  const tumLeftOpen2D = isTumTopFloor2D && (tumStyle2D === 'corner-l' || isOpenOnlyTum2D);
+  const isOpenOnlyTum2D = tumBounds2D.isFullyOpen;
+  const tumMinZ2D = tumBounds2D.minZ;
+  const tumMaxZ2D = tumBounds2D.maxZ;
+  const tumLeftOpen2D =
+    isTumTopFloor2D &&
+    (isOpenOnlyTum2D || !tumBounds2D.closedRects.some((r) => r.minX <= bounds.minX + 0.35));
   const isOpenRoom2D = (r: RoomRect) =>
     r.type === 'balcony' ||
     r.type === 'skylight' ||
-    /sân thượng|sân phơi|ban công|lô gia|logia|không gian mở|mặt thoáng/i.test(r.label);
+    /sân thượng|sân phơi|sân vườn|ban công|lô gia|logia|không gian mở|mặt thoáng/i.test(r.label);
 
   rooms.forEach((r) => {
     if (isOpenOnlyTum2D || isOpenRoom2D(r)) return;
@@ -881,6 +1037,9 @@ function buildFloorDoorsWindowsAndValidate(
     }
     if (!stairConnected && !isOpenOnlyTum2D) {
       errors.push(`Tầng ${floorNum}: Lõi cầu thang không có lối chiếu nghỉ kết nối ra hành lang hoặc phòng`);
+    }
+    if (tumBounds2D.isTumTopFloor && tumBounds2D.wallCutsStairwell) {
+      errors.push(`Tầng ${floorNum} (Tum): Tường bao khối Tum đang cắt xuyên qua lõi cầu thang`);
     }
   }
 

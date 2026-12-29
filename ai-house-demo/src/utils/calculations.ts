@@ -1,6 +1,6 @@
 import { CostLineItem, FloorLayout, FloorSummary, HouseConfig, PaintEstimate } from '../types/house';
 import { PublicCatalogAssetRow, PublicPricingMaterial } from '../services/backendApi';
-import { computeBuildingLayout } from './roomLayout';
+import { computeBuildingLayout, computeTumEnclosureBounds } from './roomLayout';
 import { computeAuxiliaryFloorLayouts } from './layoutEngine';
 import { computePolygonArea, getActualFrontageWidth, isIrregularLandPolygon } from './landPolygon';
 import { buildIrregularShellPlan, IrregularShellPlan, isPolygonInsidePolygon, isRectInsidePolygon } from './layoutEngine/polygonSolver';
@@ -184,6 +184,21 @@ export function validateDesignForSave(config: HouseConfig): {
       if (gapRatio > 0.22 && audit.unassignedCoreGapM2 > 6.0) {
         const msg = `Tầng ${fl.floor}: Còn trống ${audit.unassignedCoreGapM2}m² (${Math.round(gapRatio * 100)}% sàn) chưa gán công năng.`;
         if (!errors.some((e) => e.includes(`Tầng ${fl.floor}: Còn trống`))) errors.push(msg);
+      }
+    }
+    // Check Tum top floor enclosure alignment (must NEVER slice through stairwell!)
+    if (config.roofType === 'tum-terrace' && config.floors >= 2 && fl.floor === config.floors) {
+      const tb = computeTumEnclosureBounds(config, fl.floor, fl.bounds, fl.rooms, fl.corridor, fl.stairwell);
+      if (tb.wallCutsStairwell) {
+        const msg = `Tầng ${fl.floor} (Tum): Tường bao khối Tum đang cắt xuyên qua lõi cầu thang.`;
+        if (!errors.includes(msg)) errors.push(msg);
+      }
+      if (!tb.isFullyOpen && fl.stairwell && layouts.length >= 2) {
+        const prevSw = layouts[layouts.length - 2]?.stairwell;
+        if (prevSw && (Math.abs(prevSw.cx - fl.stairwell.cx) > 0.35 || Math.abs(prevSw.cz - fl.stairwell.cz) > 0.35)) {
+          const msg = `Tầng ${fl.floor} (Tum): Ô cầu thang lệch trục so với tầng dưới.`;
+          if (!errors.includes(msg)) errors.push(msg);
+        }
       }
     }
     // Check oversized storage room (> max(10m², 25% floor))

@@ -338,7 +338,7 @@ import {
   WindowMechanism,
 } from '../types/house';
 import { createFloorTileTexture, createTVScreenTexture, createWallpaperTexture } from '../utils/interiorTextures';
-import { computeBuildingLayout, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
+import { computeBuildingLayout, computeTumEnclosureBounds, getFloorOverride, getFloorRoomSpecs } from '../utils/roomLayout';
 import { computeAuxiliaryFloorLayouts } from '../utils/layoutEngine';
 import { isIrregularLandPolygon } from '../utils/landPolygon';
 import { buildIrregularShellPlan } from '../utils/layoutEngine/polygonSolver';
@@ -3379,34 +3379,28 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const hasCustomTumBlocks = isTumTopFloor && customTumBlocks.length > 0;
         const isFullyOpenRooftop = isTumTopFloor && (tumRoofKindPre === 'none' || isMetaOpenOnly || hasCustomTumBlocks);
 
-        // Compute EXACT closed Tum footprint rectangle(s) ONCE for walls, railings, AND windows (covers rear-open, center-split, corner-l, open-stairbox & Admin custom blocks!)
+        // Compute EXACT closed Tum footprint rectangle(s) ONCE via shared `computeTumEnclosureBounds`
+        // (strictly aligned around stairwell & closed Tum rooms so NO wall EVER slices between two stair flights or through an open side garden!)
         const tumMetaPre = (dbTumPre?.metadata_json || {}) as Record<string, unknown>;
-        const tumPosPre = String(
-          tumMetaPre.tum_position ||
-            (activeTumStylePre === 'open-stairbox'
-              ? 'stair-only'
-              : activeTumStylePre === 'corner-l'
-              ? 'corner-l'
-              : activeTumStylePre === 'center-split'
-              ? 'center'
-              : 'rear')
+        const tumBounds3D = computeTumEnclosureBounds(
+          config,
+          f + 1,
+          { minX: fLeftX, maxX: fRightX, minZ: fBackZ, maxZ: fFrontZ, width: fW, depth: fD },
+          curFloorRooms,
+          buildingLayouts[f]?.corridor,
+          curFloorSw,
+          {
+            tumPosOverride: typeof tumMetaPre.tum_position === 'string' ? tumMetaPre.tum_position : undefined,
+            tumRoofKindOverride: tumRoofKindPre,
+            tumDepthRatioOverride: typeof tumMetaPre.tum_depth_ratio === 'number' ? tumMetaPre.tum_depth_ratio : undefined,
+          }
         );
-        const tumRatioPre =
-          typeof tumMetaPre.tum_depth_ratio === 'number'
-            ? Math.max(0.2, Math.min(0.55, tumMetaPre.tum_depth_ratio))
-            : tumPosPre === 'stair-only'
-            ? 0.24
-            : 0.38;
-        const tumWPre =
-          tumPosPre === 'stair-only'
-            ? Math.max(2.1, Math.min(2.8, fW * 0.42))
-            : tumPosPre === 'corner-l'
-            ? Math.max(2.6, fW * 0.56)
-            : fW;
-        const tumLeftXPre = tumPosPre === 'corner-l' || tumPosPre === 'stair-only' ? fRightX - tumWPre : fLeftX;
-        const tumDepthActual = Math.max(2.2, Math.min(5.2, fD * tumRatioPre));
-        const tumBackZPre = tumPosPre === 'center' ? fCz - tumDepthActual / 2 : fBackZ;
-        const tumFrontZ = tumBackZPre + tumDepthActual;
+        const tumPosPre = tumBounds3D.tumPos;
+        const tumLeftXPre = tumBounds3D.minX;
+        const tumWPre = Math.max(1.5, tumBounds3D.maxX - tumBounds3D.minX);
+        const tumBackZPre = tumBounds3D.minZ;
+        const tumFrontZ = tumBounds3D.maxZ;
+        const tumDepthActual = Math.max(1.8, tumFrontZ - tumBackZPre);
 
         const tumClosedRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
         if (isTumTopFloor) {
@@ -3420,13 +3414,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 maxZ: fBackZ + blk.z2 * fD,
               });
             }
-          } else if (tumRoofKindPre !== 'none' && !isMetaOpenOnly) {
-            tumClosedRects.push({
-              minX: tumLeftXPre,
-              maxX: tumLeftXPre + tumWPre,
-              minZ: tumBackZPre,
-              maxZ: tumFrontZ,
-            });
+          } else {
+            tumClosedRects.push(...tumBounds3D.closedRects);
           }
         }
 
@@ -3673,8 +3662,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
         // Left, Right & Back exterior walls split cleanly per room (skipped for irregular polygon houses because the slanted shell walls ARE the single true exterior walls!)
         if (isTumTopFloor) {
-          zCuts.push(tumBackZPre, tumFrontZ);
-          xCuts.push(tumLeftXPre, tumLeftXPre + tumWPre);
+          tumClosedRects.forEach((r) => {
+            zCuts.push(r.minZ, r.maxZ);
+            xCuts.push(r.minX, r.maxX);
+          });
         }
         if (!hasPolygonShell) {
           buildSegmentedExteriorWall('left', 'z', fLeftX + wallT / 2, fBackZ, fFrontZ, zCuts);
@@ -3916,46 +3907,84 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const isStairOnly = tumPos === 'stair-only';
           const isCornerL = tumPos === 'corner-l';
           const isCenterSplit = tumPos === 'center';
-          const tumW = isStairOnly ? Math.max(2.1, Math.min(2.8, fW * 0.42)) : isCornerL ? Math.max(2.6, fW * 0.56) : fW;
-          const tumLeftX = isCornerL || isStairOnly ? fRightX - tumW : fLeftX;
+          // REUSE exact single-source-of-truth bounds from `tumBounds3D` (strictly aligned AROUND stairwell — NEVER slicing between stair flights!)
+          const tumW = tumWPre;
+          const tumLeftX = tumLeftXPre;
           const tumCenterX = tumLeftX + tumW / 2;
-          const tumD = Math.max(2.2, Math.min(5.2, fD * tumRatio));
-          const tumBackZ = isCenterSplit ? fCz - tumD / 2 : fBackZ;
-          const tumFrontActualZ = tumBackZ + tumD;
+          const tumD = tumDepthActual;
+          const tumBackZ = tumBackZPre;
+          const tumFrontActualZ = tumFrontZ;
           const tumCenterZ = tumBackZ + tumD / 2;
 
-          // Build Tum enclosure walls ONLY when tumRoofKind !== 'none' (when 'none', keep a low stair guardrail for 100% open rooftop!)
-          // Always align Tum front doorway cleanly over the stairwell if the stairwell straddles tumFrontActualZ (NEVER slice wall between stair flights!)
-          if (tumRoofKind !== 'none') {
+          // Build Tum enclosure walls ONLY along the true boundaries of `tumClosedRects` (so open Sân vườn bên & Stairwell NEVER get sliced by a stray wall!)
+          if (tumRoofKind !== 'none' && tumClosedRects.length > 0) {
+            const topCorrForTum = buildingLayouts[f]?.corridor;
             const topSwForTum = buildingLayouts[f]?.stairwell;
-            const swCrossesTumFront = Boolean(
-              topSwForTum &&
-                topSwForTum.cz - topSwForTum.depth / 2 < tumFrontActualZ + 0.35 &&
-                topSwForTum.cz + topSwForTum.depth / 2 > tumFrontActualZ - 0.35
-            );
-            const doorW = swCrossesTumFront && topSwForTum
-              ? Math.min(tumW - 0.64, Math.max(2.0, topSwForTum.width + 0.35))
-              : Math.min(2.0, tumW * 0.38);
-            const desiredDoorCx = swCrossesTumFront && topSwForTum
-              ? Math.max(tumLeftX + doorW / 2 + 0.32, Math.min(tumLeftX + tumW - doorW / 2 - 0.32, topSwForTum.cx))
-              : tumLeftX + (tumW - doorW) * 0.42 + doorW / 2;
-            const leftPierW = Math.max(0.32, desiredDoorCx - doorW / 2 - tumLeftX);
-            const rightPierW = Math.max(0.32, tumLeftX + tumW - (desiredDoorCx + doorW / 2));
-            addBox(houseGroup, leftPierW, tumH, wallT, tumLeftX + leftPierW / 2, yBase + tumH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
-            addBox(houseGroup, rightPierW, tumH, wallT, tumLeftX + tumW - rightPierW / 2, yBase + tumH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
-            const doorCx = tumLeftX + leftPierW + doorW / 2;
-            if (tumH > 2.2) {
-              const lintelH = tumH - 2.18;
-              addBox(houseGroup, doorW, lintelH, wallT, doorCx, yBase + 2.18 + lintelH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
+
+            if (tumClosedRects.length >= 2) {
+              // Stepped L-shaped Tum (e.g. Rear Phòng kho full-width + Mid Stairwell/Sảnh tum box beside open Sân vườn bên!):
+              // 1. Front wall of mid Stairwell/Sảnh tum box (with glass sliding door aligned to Sảnh tum opening onto Sân thượng mở!)
+              const rearRect = tumClosedRects[0];
+              const stairRect = tumClosedRects[1];
+              const srW = stairRect.maxX - stairRect.minX;
+              const srD = stairRect.maxZ - stairRect.minZ;
+              const doorW = Math.min(2.0, Math.max(1.1, srW * 0.36));
+              const desiredDoorCx = topCorrForTum
+                ? Math.max(stairRect.minX + doorW / 2 + 0.22, Math.min(stairRect.maxX - doorW / 2 - 0.22, topCorrForTum.cx))
+                : stairRect.minX + srW * 0.35;
+              const lpW = Math.max(0.2, desiredDoorCx - doorW / 2 - stairRect.minX);
+              const rpW = Math.max(0.2, stairRect.maxX - (desiredDoorCx + doorW / 2));
+              addBox(houseGroup, lpW, tumH, wallT, stairRect.minX + lpW / 2, yBase + tumH / 2, stairRect.maxZ, mainWallMat, 'mainWall', 'roof');
+              addBox(houseGroup, rpW, tumH, wallT, stairRect.maxX - rpW / 2, yBase + tumH / 2, stairRect.maxZ, mainWallMat, 'mainWall', 'roof');
+              if (tumH > 2.2) {
+                addBox(houseGroup, doorW, tumH - 2.18, wallT, desiredDoorCx, yBase + 2.18 + (tumH - 2.18) / 2, stairRect.maxZ, mainWallMat, 'mainWall', 'roof');
+              }
+              addBox(houseGroup, doorW - 0.08, Math.min(tumH - 0.1, 2.15), 0.06, desiredDoorCx, yBase + Math.min(tumH - 0.1, 2.15) / 2 + 0.05, stairRect.maxZ, glassMat, undefined, 'roof');
+              addBox(houseGroup, doorW, 0.06, 0.12, desiredDoorCx, yBase + Math.min(tumH - 0.05, 2.18), stairRect.maxZ, frameMat, undefined, 'roof');
+
+              // 2. Side wall separating Sảnh tum box from open Sân vườn bên (with wide glass sliding door straight out to Sân vườn bên!)
+              const innerSideX = stairRect.minX > rearRect.minX + 0.35 ? stairRect.minX : stairRect.maxX;
+              const sideDoorW = Math.min(1.8, Math.max(1.0, srD * 0.45));
+              const spD = Math.max(0.22, (srD - sideDoorW) / 2);
+              const srCz = (stairRect.minZ + stairRect.maxZ) / 2;
+              addBox(houseGroup, wallT, tumH, spD, innerSideX, yBase + tumH / 2, stairRect.minZ + spD / 2, mainWallMat, 'mainWall', 'roof');
+              addBox(houseGroup, wallT, tumH, spD, innerSideX, yBase + tumH / 2, stairRect.maxZ - spD / 2, mainWallMat, 'mainWall', 'roof');
+              addBox(houseGroup, 0.06, Math.min(tumH - 0.1, 2.15), sideDoorW - 0.08, innerSideX, yBase + Math.min(tumH - 0.1, 2.15) / 2 + 0.05, srCz, glassMat, undefined, 'roof');
+
+              // 3. Exposed front wall of rear Phòng kho facing Sân vườn bên
+              const exposedLeftW = stairRect.minX - rearRect.minX;
+              if (exposedLeftW > 0.35) {
+                addBox(houseGroup, exposedLeftW, tumH, wallT, rearRect.minX + exposedLeftW / 2, yBase + tumH / 2, rearRect.maxZ, mainWallMat, 'mainWall', 'roof');
+              }
+              const exposedRightW = rearRect.maxX - stairRect.maxX;
+              if (exposedRightW > 0.35) {
+                addBox(houseGroup, exposedRightW, tumH, wallT, stairRect.maxX + exposedRightW / 2, yBase + tumH / 2, rearRect.maxZ, mainWallMat, 'mainWall', 'roof');
+              }
+            } else {
+              const doorW = Math.min(2.0, tumW * 0.38);
+              const desiredDoorCx = topCorrForTum
+                ? Math.max(tumLeftX + doorW / 2 + 0.32, Math.min(tumLeftX + tumW - doorW / 2 - 0.32, topCorrForTum.cx))
+                : topSwForTum
+                ? Math.max(tumLeftX + doorW / 2 + 0.32, Math.min(tumLeftX + tumW - doorW / 2 - 0.32, topSwForTum.cx))
+                : tumLeftX + (tumW - doorW) * 0.42 + doorW / 2;
+              const leftPierW = Math.max(0.32, desiredDoorCx - doorW / 2 - tumLeftX);
+              const rightPierW = Math.max(0.32, tumLeftX + tumW - (desiredDoorCx + doorW / 2));
+              addBox(houseGroup, leftPierW, tumH, wallT, tumLeftX + leftPierW / 2, yBase + tumH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
+              addBox(houseGroup, rightPierW, tumH, wallT, tumLeftX + tumW - rightPierW / 2, yBase + tumH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
+              const doorCx = tumLeftX + leftPierW + doorW / 2;
+              if (tumH > 2.2) {
+                const lintelH = tumH - 2.18;
+                addBox(houseGroup, doorW, lintelH, wallT, doorCx, yBase + 2.18 + lintelH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
+              }
+              if (isCornerL || isStairOnly) {
+                addBox(houseGroup, wallT, tumH, tumD, tumLeftX + wallT / 2, yBase + tumH / 2, tumCenterZ, mainWallMat, 'mainWall', 'roof');
+              }
+              if (isCenterSplit) {
+                addBox(houseGroup, tumW, tumH, wallT, tumCenterX, yBase + tumH / 2, tumBackZ, mainWallMat, 'mainWall', 'roof');
+              }
+              addBox(houseGroup, doorW - 0.08, Math.min(tumH - 0.1, 2.15), 0.06, doorCx, yBase + Math.min(tumH - 0.1, 2.15) / 2 + 0.05, tumFrontActualZ, glassMat, undefined, 'roof');
+              addBox(houseGroup, doorW, 0.06, 0.12, doorCx, yBase + Math.min(tumH - 0.05, 2.18), tumFrontActualZ, frameMat, undefined, 'roof');
             }
-            if (isCornerL || isStairOnly) {
-              addBox(houseGroup, wallT, tumH, tumD, tumLeftX + wallT / 2, yBase + tumH / 2, tumCenterZ, mainWallMat, 'mainWall', 'roof');
-            }
-            if (isCenterSplit) {
-              addBox(houseGroup, tumW, tumH, wallT, tumCenterX, yBase + tumH / 2, tumBackZ, mainWallMat, 'mainWall', 'roof');
-            }
-            addBox(houseGroup, doorW - 0.08, Math.min(tumH - 0.1, 2.15), 0.06, doorCx, yBase + Math.min(tumH - 0.1, 2.15) / 2 + 0.05, tumFrontActualZ, glassMat, undefined, 'roof');
-            addBox(houseGroup, doorW, 0.06, 0.12, doorCx, yBase + Math.min(tumH - 0.05, 2.18), tumFrontActualZ, frameMat, undefined, 'roof');
           } else {
             // Open rooftop (no overhead roof!): compact 1.1m safety glass surround around stairwell hatch only
             const prefStyle0 = interiorCfg.balconyRailingStyle || 'glass';
@@ -3964,7 +3993,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             renderWallRailing(`ext-f${f + 1}-stairbox-l`, 'z', tumLeftX, tumCenterZ, tumD, yBase + 0.12, 1.05, mappedRail0);
           }
 
-          // Tum Roof Style: Japanese 4-slope pitched roof vs Modern Flat Overhang Canopy vs None (100% open!)
+          // Tum Roof Style: Japanese 4-slope pitched roof vs Modern Flat Overhang Canopy (covers exact `tumClosedRects` so open Sân vườn bên stays open to the sky!)
           if (!isCutawayTop && tumRoofKind !== 'none') {
             if (tumRoofKind === 'japanese') {
               const jRoofH = Math.min(1.65, Math.max(1.05, tumW * 0.22));
@@ -3984,7 +4013,11 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               houseGroup.add(jMesh);
               addBox(houseGroup, tumW + ov * 2, 0.14, tumD + ov * 2, tumCenterX, yBase + fH + 0.05, tumCenterZ, woodMat, 'trim', 'roof');
             } else {
-              addBox(houseGroup, tumW + 0.45, 0.22, tumD + 0.65, tumCenterX, yBase + fH + 0.11, tumCenterZ + 0.2, roofMat, 'roof', 'roof');
+              tumClosedRects.forEach((cr) => {
+                const rw = cr.maxX - cr.minX + 0.4;
+                const rd = cr.maxZ - cr.minZ + 0.45;
+                addBox(houseGroup, rw, 0.22, rd, (cr.minX + cr.maxX) / 2, yBase + fH + 0.11, (cr.minZ + cr.maxZ) / 2 + 0.08, roofMat, 'roof', 'roof');
+              });
               if (hasWaterTank) {
                 const inoxMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.22, metalness: 0.88 });
                 const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 1.35, 16), inoxMat);
@@ -6828,9 +6861,24 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               // Dumbbell rack
               addBox(houseGroup, 0.95, 0.58, 0.35, room.cx, yBase + 0.39, room.cz - rd / 2 + 0.32, frameMat);
             } else if (room.type === 'storage') {
-              // Organized Storage Room: Heavy-duty shelving units
-              addBox(houseGroup, Math.min(1.6, rw * 0.55), 1.95, 0.48, room.cx, yBase + 1.08, room.cz - rd / 2 + 0.34, lightWoodMat);
-              addBox(houseGroup, 0.48, 1.85, Math.min(1.4, rd * 0.48), room.cx - rw / 2 + 0.32, yBase + 1.02, room.cz + rd * 0.1, cabinetMat);
+              // Organized Storage Room: Independently selectable, draggable, rotatable & removable shelving unit + storage cabinet!
+              if (!hiddenSet.has('storageShelf')) {
+                const shelfW = Math.min(1.6, rw * 0.55);
+                const shelfGrp = makeDraggableGroup('storageShelf', room.cx, room.cz - rd / 2 + 0.34);
+                addBox(shelfGrp, shelfW, 1.95, 0.48, 0, 1.08, 0, lightWoodMat, undefined, 'storageShelf');
+                // Horizontal rack shelf ledges so it reads cleanly as a real multi-tier storage rack
+                [0.45, 0.95, 1.45, 1.95].forEach((sy) => {
+                  addBox(shelfGrp, shelfW + 0.03, 0.04, 0.5, 0, sy, 0.01, woodMat, undefined, 'storageShelf');
+                });
+              }
+              if (!hiddenSet.has('storageCabinet')) {
+                const cabD = Math.min(1.4, rd * 0.48);
+                const cabGrp = makeDraggableGroup('storageCabinet', room.cx - rw / 2 + 0.32, room.cz + rd * 0.1);
+                addBox(cabGrp, 0.48, 1.85, cabD, 0, 1.02, 0, cabinetMat, undefined, 'storageCabinet');
+                addBox(cabGrp, 0.02, 1.76, 0.02, 0.245, 1.02, 0, frameMat, undefined, 'storageCabinet');
+                addBox(cabGrp, 0.035, 0.26, 0.03, 0.255, 1.05, -0.07, doorHandleMat, undefined, 'storageCabinet');
+                addBox(cabGrp, 0.035, 0.26, 0.03, 0.255, 1.05, 0.07, doorHandleMat, undefined, 'storageCabinet');
+              }
             } else if (room.type === 'laundry') {
               // Laundry / Drying Room: Front-load washing machine + folding counter + stainless drying rack
               const wMachMat = new THREE.MeshStandardMaterial({ color: '#F8FAFC', roughness: 0.3, metalness: 0.15 });
@@ -9488,6 +9536,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   ? '🪴 Cây xanh trong nhà'
                   : selectedObject === 'gardenTree'
                   ? '🌳 Cây xanh sân vườn'
+                  : selectedObject === 'storageShelf'
+                  ? '📦 Kệ gỗ chứa đồ (Kho)'
+                  : selectedObject === 'storageCabinet'
+                  ? '🗄️ Tủ chứa đồ (Kho)'
                   : 'ℹ️ Thông tin chi tiết'}
               </span>
               <button
@@ -9572,6 +9624,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 } else if (selectedObject === 'wardrobe') {
                   dimText = '1.60m × 0.60m × 2.20m';
                   matText = 'Gỗ MDF chống ẩm';
+                } else if (selectedObject === 'storageShelf') {
+                  dimText = '1.60m × 0.48m × 1.95m';
+                  matText = 'Kệ gỗ nhiều tầng chịu lực';
+                } else if (selectedObject === 'storageCabinet') {
+                  dimText = '1.40m × 0.48m × 1.85m';
+                  matText = 'Tủ gỗ MDF 2 cánh phòng kho';
                 } else if (selectedObject === 'bathroom') {
                   dimText = '0.75m × 0.50m × 0.85m';
                   matText = 'Sứ tráng men + Inox 304';
@@ -9816,6 +9874,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   ? '🪴 Cây xanh trong nhà'
                   : selectedObject === 'gardenTree'
                   ? '🌳 Cây xanh sân vườn'
+                  : selectedObject === 'storageShelf'
+                  ? '📦 Kệ gỗ chứa đồ (Phòng kho)'
+                  : selectedObject === 'storageCabinet'
+                  ? '🗄️ Tủ chứa đồ (Phòng kho)'
                   : 'Màu sơn & Giấy dán tường'}
               </span>
               <button
@@ -12233,7 +12295,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 )}
 
                 {/* Shared Position Drag / Rotate 90° / Remove Bar for Movable Furniture */}
-                {(['tv', 'sofa', 'bed', 'wardrobe', 'kitchen', 'dining', 'altar', 'bathroom'] as InteriorObjectType[]).includes(selectedObject) && (
+                {(['tv', 'sofa', 'bed', 'wardrobe', 'kitchen', 'dining', 'altar', 'bathroom', 'storageShelf', 'storageCabinet'] as InteriorObjectType[]).includes(selectedObject) && (
                   <div className="pt-2.5 border-t border-white/10 space-y-2">
                     <div className="flex items-center gap-1.5">
                       <button
