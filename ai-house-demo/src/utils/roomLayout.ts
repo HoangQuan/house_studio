@@ -136,6 +136,15 @@ export function buildDefaultRoomSpecsByFloor(config: HouseConfig): Record<number
 export function getFloorRoomSpecs(config: HouseConfig, floorNum: number): ExplicitRoomSpec[] {
   const custom = config.customRoomsByFloor?.[floorNum];
   if (custom && custom.length > 0) return custom;
+  // Seed from actual Parametric Engine v2 floor when available so room IDs (`f1-storage`, `f1-wc`, `f1-bed-1`...)
+  // match 100% of the yellow 3D/2D resize handles!
+  const paramLayouts = tryBuildParametricFloorLayouts({ ...config, customRoomsByFloor: undefined });
+  const paramFloor = paramLayouts?.find((fl) => fl.floor === floorNum);
+  if (paramFloor && paramFloor.rooms.length > 0) {
+    return paramFloor.rooms
+      .filter((r) => r.type !== 'skylight')
+      .map((r) => ({ id: r.id, type: r.type, label: r.label, weight: 1.0 }));
+  }
   const defaults = buildDefaultRoomSpecsByFloor(config);
   return defaults[floorNum] || [];
 }
@@ -296,23 +305,30 @@ export function applyRoomActionsWithValidation(
         }
       }
     } else if (act.action === 'rename') {
-      const matchKey = (act.labelMatch || '').toLowerCase();
+      const matchKey = (act.labelMatch || '').trim().toLowerCase();
       const floorsToSearch = act.floor
         ? [act.floor]
         : [1, ...(config.hasMezzanine ? [1.5] : []), 2, 3, 4, 5].filter((f) => f <= nextFloors || f === 1.5);
       for (const fl of floorsToSearch) {
-        const idx = (byFloor[fl] || []).findIndex(
-          (r) => r.label.toLowerCase().includes(matchKey) || r.type.toLowerCase() === matchKey
-        );
+        const list = byFloor[fl] || [];
+        let idx = list.findIndex((r) => r.label.trim().toLowerCase() === matchKey || r.id.toLowerCase() === matchKey);
+        if (idx < 0) {
+          idx = list.findIndex(
+            (r) => r.label.toLowerCase().includes(matchKey) || r.type.toLowerCase() === matchKey
+          );
+        }
         if (idx >= 0) {
-          const prevLabel = byFloor[fl][idx].label;
-          byFloor[fl][idx] = {
-            ...byFloor[fl][idx],
-            label: act.newLabel,
-            type: act.newType || byFloor[fl][idx].type,
+          const prevLabel = list[idx].label;
+          list[idx] = {
+            ...list[idx],
+            label: act.newLabel.trim() || prevLabel,
+            type: act.newType || list[idx].type,
           };
+          byFloor[fl] = [...list];
           modifiedFloors.add(fl);
-          appliedNotes.push(`Đổi "${prevLabel}" -> "${act.newLabel}" (Tầng ${fl})`);
+          appliedNotes.push(
+            `Đổi "${prevLabel}" → "${list[idx].label}" (${fl === 1.5 ? 'Tầng lửng' : `Tầng ${fl}`})`
+          );
           break;
         }
       }
@@ -1233,6 +1249,7 @@ function tryPatchParametricFloorInPlace(
 
   // Step 2: Absorb every deleted room into the best surviving adjacent neighbor sharing a full edge!
   const tol = 0.28;
+  const mergedSurvivorIds = new Set<string>();
   let progress = true;
   while (removedPool.length > 0 && progress) {
     progress = false;
@@ -1292,6 +1309,7 @@ function tryPatchParametricFloorInPlace(
         target.cx = (target.minX + target.maxX) / 2;
         target.cz = (target.minZ + target.maxZ) / 2;
         target.areaM2 = round1(target.width * target.depth);
+        mergedSurvivorIds.add(target.id);
         removedPool.splice(ri, 1);
         progress = true;
         break;
@@ -1302,21 +1320,177 @@ function tryPatchParametricFloorInPlace(
   // If any deleted room couldn't cleanly merge into an adjacent neighbor, fall back so validator/packer handles it!
   if (removedPool.length > 0) return null;
 
+  // Step 2.5: Live In-Place Proportional Resizing from `specWeight` (dragging ANY inner yellow handle!)
+  // Handles: (a) vertical column stacks (same X), (b) horizontal row strips (same Z), AND (c) wing width against vertical central corridor!
+  const hasWeightEdit = survivors.some((r) => !mergedSurvivorIds.has(r.id) && Math.abs(r.specWeight - 1.0) > 0.02);
+  let patchedCorridor = baseFloor.corridor ? { ...baseFloor.corridor } : undefined;
+  let patchedStairwell = baseFloor.stairwell ? { ...baseFloor.stairwell } : undefined;
+
+  if (hasWeightEdit) {
+    const syncDims = (r: PatchRoom) => {
+      r.width = round1(r.maxX - r.minX);
+      r.depth = round1(r.maxZ - r.minZ);
+      r.cx = (r.minX + r.maxX) / 2;
+      r.cz = (r.minZ + r.maxZ) / 2;
+      r.areaM2 = round1(r.width * r.depth);
+    };
+
+    const resizedInAxis = new Set<number>();
+
+    // (a) Contiguous vertical column stacks (same minX & maxX, touching along Z without a stairwell in between)
+    const visitedV = new Set<number>();
+    for (let i = 0; i < survivors.length; i++) {
+      if (visitedV.has(i)) continue;
+      const col = survivors
+        .map((r, idx) => ({ r, idx }))
+        .filter(({ r }) => Math.abs(r.minX - survivors[i].minX) <= tol && Math.abs(r.maxX - survivors[i].maxX) <= tol)
+        .sort((a, b) => a.r.minZ - b.r.minZ);
+      if (col.length < 2) continue;
+
+      const runs: Array<typeof col> = [[col[0]]];
+      for (let k = 1; k < col.length; k++) {
+        const prev = col[k - 1].r;
+        const cur = col[k].r;
+        if (Math.abs(cur.minZ - prev.maxZ) <= tol) {
+          runs[runs.length - 1].push(col[k]);
+        } else {
+          runs.push([col[k]]);
+        }
+      }
+
+      for (const run of runs) {
+        run.forEach(({ idx }) => visitedV.add(idx));
+        if (run.length < 2 || !run.some(({ r }) => !mergedSurvivorIds.has(r.id) && Math.abs(r.specWeight - 1.0) > 0.02)) continue;
+        const startZ = run[0].r.minZ;
+        const endZ = run[run.length - 1].r.maxZ;
+        const totalD = endZ - startZ;
+        const minEach = 1.5;
+        const rawTargets = run.map(({ r }) => Math.max(minEach, (r.maxZ - r.minZ) * (mergedSurvivorIds.has(r.id) ? 1.0 : r.specWeight)));
+        const rawSum = rawTargets.reduce((s, v) => s + v, 0) || 1;
+        let curZ = startZ;
+        run.forEach(({ r, idx }, pos) => {
+          const nextD = pos === run.length - 1 ? Math.max(minEach, endZ - curZ) : Math.max(minEach, (totalD * rawTargets[pos]) / rawSum);
+          r.minZ = curZ;
+          r.maxZ = pos === run.length - 1 ? endZ : Math.min(endZ - minEach * (run.length - 1 - pos), curZ + nextD);
+          syncDims(r);
+          resizedInAxis.add(idx);
+          curZ = r.maxZ;
+        });
+      }
+    }
+
+    // (b) Contiguous horizontal row strips (same minZ & maxZ, touching along X — e.g. WC1 <-> Kho or PN1 <-> PN2)
+    const visitedH = new Set<number>();
+    for (let i = 0; i < survivors.length; i++) {
+      if (visitedH.has(i)) continue;
+      const row = survivors
+        .map((r, idx) => ({ r, idx }))
+        .filter(({ r }) => Math.abs(r.minZ - survivors[i].minZ) <= tol && Math.abs(r.maxZ - survivors[i].maxZ) <= tol)
+        .sort((a, b) => a.r.minX - b.r.minX);
+      if (row.length < 2) continue;
+
+      const runs: Array<typeof row> = [[row[0]]];
+      for (let k = 1; k < row.length; k++) {
+        const prev = row[k - 1].r;
+        const cur = row[k].r;
+        if (Math.abs(cur.minX - prev.maxX) <= tol) {
+          runs[runs.length - 1].push(row[k]);
+        } else {
+          runs.push([row[k]]);
+        }
+      }
+
+      for (const run of runs) {
+        run.forEach(({ idx }) => visitedH.add(idx));
+        if (run.length < 2 || !run.some(({ r }) => !mergedSurvivorIds.has(r.id) && Math.abs(r.specWeight - 1.0) > 0.02)) continue;
+        const startX = run[0].r.minX;
+        const endX = run[run.length - 1].r.maxX;
+        const totalW = endX - startX;
+        const minEach = 1.35;
+        const rawTargets = run.map(({ r }) => Math.max(minEach, (r.maxX - r.minX) * (mergedSurvivorIds.has(r.id) ? 1.0 : r.specWeight)));
+        const rawSum = rawTargets.reduce((s, v) => s + v, 0) || 1;
+        let curX = startX;
+        run.forEach(({ r, idx }, pos) => {
+          const nextW = pos === run.length - 1 ? Math.max(minEach, endX - curX) : Math.max(minEach, (totalW * rawTargets[pos]) / rawSum);
+          r.minX = curX;
+          r.maxX = pos === run.length - 1 ? endX : Math.min(endX - minEach * (run.length - 1 - pos), curX + nextW);
+          syncDims(r);
+          resizedInAxis.add(idx);
+          curX = r.maxX;
+        });
+      }
+    }
+
+    // (c) Wing-width shift against vertical central corridor ONLY for standalone rooms not already resized in (a) or (b) (e.g. solo Kho / Phòng thờ!)
+    if (patchedCorridor && patchedCorridor.depth > patchedCorridor.width * 1.6) {
+      const cMinX = patchedCorridor.cx - patchedCorridor.width / 2;
+      const cMaxX = patchedCorridor.cx + patchedCorridor.width / 2;
+      const leftWing = survivors.filter((r) => Math.abs(r.maxX - cMinX) <= tol);
+      const rightWing = survivors.filter((r) => Math.abs(r.minX - cMaxX) <= tol);
+      const leftEdit = leftWing.find(
+        (r) => !mergedSurvivorIds.has(r.id) && Math.abs(r.specWeight - 1.0) > 0.02 && !resizedInAxis.has(survivors.indexOf(r))
+      );
+      const rightEdit = rightWing.find(
+        (r) => !mergedSurvivorIds.has(r.id) && Math.abs(r.specWeight - 1.0) > 0.02 && !resizedInAxis.has(survivors.indexOf(r))
+      );
+
+      if ((leftEdit || rightEdit) && leftWing.length > 0 && rightWing.length > 0) {
+        const innerLeft = baseFloor.bounds.minX + 0.18;
+        const innerRight = baseFloor.bounds.maxX - 0.18;
+        const rawShift = leftEdit
+          ? (leftEdit.maxX - leftEdit.minX) * (leftEdit.specWeight - 1.0) * 0.45
+          : rightEdit
+          ? -(rightEdit.maxX - rightEdit.minX) * (rightEdit.specWeight - 1.0) * 0.45
+          : 0;
+        const minWingW = 2.4;
+        const maxRightShift = Math.max(0, innerRight - cMaxX - minWingW);
+        const maxLeftShift = Math.max(0, cMinX - innerLeft - minWingW);
+        const shiftX = Math.max(-maxLeftShift, Math.min(maxRightShift, rawShift));
+        if (Math.abs(shiftX) > 0.04) {
+          const newCMinX = cMinX + shiftX;
+          const newCMaxX = cMaxX + shiftX;
+          patchedCorridor.cx = (newCMinX + newCMaxX) / 2;
+          leftWing.forEach((r) => {
+            r.maxX = newCMinX;
+            syncDims(r);
+          });
+          rightWing.forEach((r) => {
+            r.minX = newCMaxX;
+            syncDims(r);
+          });
+          if (patchedStairwell) {
+            const sMinX = patchedStairwell.cx - patchedStairwell.width / 2;
+            const sMaxX = patchedStairwell.cx + patchedStairwell.width / 2;
+            if (Math.abs(sMinX - cMaxX) <= tol) {
+              const nw = Math.max(1.5, sMaxX - newCMaxX);
+              patchedStairwell = { ...patchedStairwell, cx: newCMaxX + nw / 2, width: round1(nw) };
+            } else if (Math.abs(sMaxX - cMinX) <= tol) {
+              const nw = Math.max(1.5, newCMinX - sMinX);
+              patchedStairwell = { ...patchedStairwell, cx: sMinX + nw / 2, width: round1(nw) };
+            }
+          }
+        }
+      }
+    }
+  }
+
   const finalRooms: RoomRect[] = survivors.map(({ minX: _a, maxX: _b, minZ: _c, maxZ: _d, specWeight: _w, ...r }) => r);
   const { doors, windows, graphValidation } = buildFloorDoorsWindowsAndValidate(
     config,
     baseFloor.floor,
     baseFloor.bounds,
     finalRooms,
-    baseFloor.corridor,
-    baseFloor.stairwell
+    patchedCorridor,
+    patchedStairwell
   );
 
-  // If the in-place merge preserved a valid floor layout (no broken doors, no empty voids), use it!
+  // If the in-place merge/resize preserved a valid floor layout (no broken doors, no empty voids), use it!
   if (!graphValidation.valid) return null;
 
   return {
     ...baseFloor,
+    corridor: patchedCorridor,
+    stairwell: patchedStairwell,
     rooms: finalRooms,
     doors,
     windows,

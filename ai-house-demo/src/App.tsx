@@ -24,6 +24,7 @@ import {
   Minimize2,
   Moon,
   Paintbrush,
+  Pencil,
   Redo2,
   RotateCcw,
   Save,
@@ -96,6 +97,7 @@ import {
   PaintSwatch,
   PaintZone,
   RoofType,
+  RoomType,
 } from './types/house';
 import { calculatePaintEstimate, formatVND, formatVNDExact, generateFloorSummaries, validateDesignForSave } from './utils/calculations';
 import { createRectPolygon, getActualFrontageWidth, getPolygonBounds, isIrregularLandPolygon } from './utils/landPolygon';
@@ -633,6 +635,14 @@ export default function App() {
   const [studioTitleDraft, setStudioTitleDraft] = useState('');
   const [renamingLocalId, setRenamingLocalId] = useState<string | null>(null);
   const [renamingLocalDraft, setRenamingLocalDraft] = useState('');
+  const [renamingRoomTarget, setRenamingRoomTarget] = useState<{
+    id: string;
+    floor: number;
+    label: string;
+    type: HouseConfig['customRoomsByFloor'] extends Record<number, Array<{ type: infer T }>> | undefined ? T : never;
+  } | null>(null);
+  const [renamingRoomDraft, setRenamingRoomDraft] = useState('');
+  const [renamingRoomType, setRenamingRoomType] = useState<RoomType>('living');
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [landPhoto, setLandPhoto] = useState<string>(() => createSampleLandPhotoDataUrl('townhouse'));
@@ -3615,24 +3625,135 @@ export default function App() {
                     </button>
                   </div>
 
-                  {cameraViewMode === 'inside' && (
-                    <div className="w-full flex flex-wrap items-center gap-1.5 pt-1 pb-0.5 border-t border-stone-100">
-                      {allRooms.map((rm) => (
-                        <button
-                          key={rm.id}
-                          onClick={() => setSelectedRoomId(rm.id)}
-                          title={`${rm.label} (${rm.width}m × ${rm.depth}m = ${rm.areaM2} m²)`}
-                          className={`whitespace-nowrap px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
-                            selectedRoomId === rm.id
-                              ? 'bg-amber-500 text-white shadow-xs'
-                              : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
-                          }`}
-                        >
-                          {rm.floor === 1.5 ? 'TL' : `T${rm.floor}`} • {rm.label} ({rm.areaM2}m²)
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  {(cameraViewMode === 'inside' || cameraViewMode === 'cutaway') && (() => {
+                    const visibleChips =
+                      cameraViewMode === 'inside'
+                        ? allRooms
+                        : allRooms.filter((rm) => rm.floor === cutawayFloor && rm.type !== 'skylight');
+                    if (visibleChips.length === 0) return null;
+                    return (
+                      <div className="w-full space-y-1.5 pt-1 pb-0.5 border-t border-stone-100">
+                        <div className="w-full flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wide mr-0.5">
+                            Phòng (bấm ✏️ đổi tên):
+                          </span>
+                          {visibleChips.map((rm) => (
+                            <div
+                              key={rm.id}
+                              className={`inline-flex items-center rounded-lg overflow-hidden border transition-colors ${
+                                selectedRoomId === rm.id && cameraViewMode === 'inside'
+                                  ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                                  : 'bg-stone-100 text-stone-700 border-stone-200 hover:bg-stone-200/80'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedRoomId(rm.id);
+                                  if (cameraViewMode !== 'inside') setCameraViewMode('inside');
+                                }}
+                                title={`Vào xem "${rm.label}" (${rm.width}m × ${rm.depth}m = ${rm.areaM2} m²)`}
+                                className="whitespace-nowrap pl-2.5 pr-1.5 py-1 text-[11px] font-semibold cursor-pointer"
+                              >
+                                {rm.floor === 1.5 ? 'TL' : `T${rm.floor}`} • {rm.label} ({rm.areaM2}m²)
+                              </button>
+                              <button
+                                type="button"
+                                title={`Đổi tên / công năng "${rm.label}"`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRenamingRoomTarget({ id: rm.id, floor: rm.floor, label: rm.label, type: rm.type });
+                                  setRenamingRoomDraft(rm.label);
+                                  setRenamingRoomType(rm.type);
+                                }}
+                                className={`px-1.5 py-1 border-l cursor-pointer transition-colors ${
+                                  selectedRoomId === rm.id && cameraViewMode === 'inside'
+                                    ? 'border-amber-400/60 hover:bg-amber-600 text-white'
+                                    : 'border-stone-200/80 hover:bg-amber-100 text-stone-500 hover:text-amber-800'
+                                }`}
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                        {renamingRoomTarget && (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const trimmed = renamingRoomDraft.trim();
+                              if (!trimmed) return;
+                              setConfig((prev) => {
+                                const { nextConfig } = applyRoomActionsWithValidation(prev, [
+                                  {
+                                    action: 'rename',
+                                    floor: renamingRoomTarget.floor,
+                                    labelMatch: renamingRoomTarget.label,
+                                    newLabel: trimmed,
+                                    newType: renamingRoomType,
+                                  },
+                                ]);
+                                return nextConfig;
+                              });
+                              showToast(`✏️ Đã đổi "${renamingRoomTarget.label}" → "${trimmed}"`);
+                              setRenamingRoomTarget(null);
+                            }}
+                            className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-xs"
+                          >
+                            <span className="font-bold text-amber-900 shrink-0">
+                              Đổi tên ({renamingRoomTarget.floor === 1.5 ? 'Tầng lửng' : `T${renamingRoomTarget.floor}`}):
+                            </span>
+                            <input
+                              type="text"
+                              autoFocus
+                              value={renamingRoomDraft}
+                              onChange={(e) => setRenamingRoomDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') setRenamingRoomTarget(null);
+                              }}
+                              placeholder="Nhập tên phòng mới..."
+                              className="flex-1 min-w-[140px] max-w-[230px] px-2.5 py-1 rounded-lg bg-white border border-amber-400 text-stone-900 text-xs focus:outline-none focus:ring-1 focus:ring-amber-500"
+                            />
+                            <select
+                              value={renamingRoomType}
+                              onChange={(e) => setRenamingRoomType(e.target.value as RoomType)}
+                              title="Đổi công năng & nội thất mặc định"
+                              className="px-2 py-1 rounded-lg bg-white border border-stone-300 text-stone-800 text-[11px] cursor-pointer"
+                            >
+                              <option value="living">Phòng khách</option>
+                              <option value="kitchen">Bếp & Phòng ăn</option>
+                              <option value="bedroom">Phòng ngủ</option>
+                              <option value="bathroom">Nhà vệ sinh / Phòng tắm</option>
+                              <option value="altar">Phòng thờ</option>
+                              <option value="study">Phòng làm việc / Đọc sách</option>
+                              <option value="storage">Phòng kho</option>
+                              <option value="laundry">Giặt phơi</option>
+                              <option value="balcony">Ban công / Sân thượng</option>
+                              <option value="dressing">Phòng thay đồ</option>
+                              <option value="gym">Phòng Gym</option>
+                              <option value="entertainment">Giải trí / Karaoke</option>
+                              <option value="kids">Phòng trẻ em</option>
+                              <option value="tea-room">Phòng trà / SHC</option>
+                              <option value="hallway">Hành lang / Sảnh</option>
+                            </select>
+                            <button
+                              type="submit"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" /> Lưu
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenamingRoomTarget(null)}
+                              className="px-2 py-1 rounded-lg bg-white border border-stone-300 text-stone-600 hover:bg-stone-100 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Hủy
+                            </button>
+                          </form>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 

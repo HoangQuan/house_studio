@@ -58,14 +58,30 @@ function convertSingleEngineFloor(
   const outerW = Math.max(3.2, maxX - minX);
   const outerD = Math.max(4.5, maxZ - minZ);
   const innerLeft = minX + WALL_T;
+  const innerRight = maxX - WALL_T;
   const innerFrontZ = maxZ - WALL_T;
+  const innerBackZ = minZ + WALL_T;
   const innerW = Math.max(2.8, outerW - WALL_T * 2);
   const innerD = Math.max(4.1, outerD - WALL_T * 2);
 
   const sx = innerW / design.houseW;
   const sy = innerD / design.houseD;
 
-  const toWorldX = (ex: number) => innerLeft + ex * sx;
+  // Respect user's `stairPosition` ('left' | 'center' | 'right') & `stairWidthScale` (0.75..1.35) cleanly on ALL floors!
+  // Determine consistent mirrorX from Floor 1's stairwell so ALL floors stay 100% vertically aligned!
+  const refStairEng =
+    design.floors[0]?.rooms.find((r) => r.kind === 'stair') ||
+    engFloor.rooms.find((r) => r.kind === 'stair');
+  const desiredStairPos = config.stairPosition;
+  let mirrorX = false;
+  if (refStairEng && desiredStairPos && desiredStairPos !== 'center') {
+    const stairCenterNorm = (refStairEng.x + refStairEng.w / 2) / Math.max(1, design.houseW);
+    if (desiredStairPos === 'left' && stairCenterNorm > 0.52) mirrorX = true;
+    if (desiredStairPos === 'right' && stairCenterNorm < 0.48) mirrorX = true;
+  }
+
+  const toWorldXRaw = (ex: number) => innerLeft + ex * sx;
+  const toWorldX = (ex: number) => (mirrorX ? innerRight - ex * sx : toWorldXRaw(ex));
   const toWorldZ = (ey: number) => innerFrontZ - ey * sy;
 
   let stairwell: StairwellRect | undefined;
@@ -76,19 +92,21 @@ function convertSingleEngineFloor(
   for (const er of engFloor.rooms) {
     const w = er.w * sx;
     const d = er.d * sy;
-    const cx = toWorldX(er.x) + w / 2;
+    const worldMinX = mirrorX ? innerRight - (er.x + er.w) * sx : innerLeft + er.x * sx;
+    const cx = worldMinX + w / 2;
     const cz = toWorldZ(er.y) - d / 2;
 
     if (er.kind === 'stair') {
+      const mirroredEx = mirrorX ? design.houseW - (er.x + er.w) : er.x;
       stairwell = {
         cx,
         cz,
         width: round1(w),
         depth: round1(d),
         orientation:
-          er.x < 0.2
+          mirroredEx < 0.2
             ? 'left-strip'
-            : er.x + er.w > design.houseW - 0.2
+            : mirroredEx + er.w > design.houseW - 0.2
             ? 'right-strip'
             : 'center-band',
       };
@@ -153,6 +171,211 @@ function convertSingleEngineFloor(
     });
   }
 
+  // Apply interactive Staircase Position ('center'), Staircase Width Scale (`stairWidthScale`),
+  // AND Cutaway Inner Yellow Wall Handles (`splitShift`, `bathDepthDelta`) cleanly in-place!
+  const tol = 0.28;
+
+  // 1) Staircase Center alignment on wide villas (`stairPosition === 'center'`):
+  // Swap stairwell & central corridor horizontally in the mid-band so stairwell moves visibly to the center!
+  if (desiredStairPos === 'center' && stairwell && corridor && innerW >= 6.5) {
+    const sw = stairwell;
+    const stairOnRight = sw.cx > corridor.cx;
+    const newSwW = Math.min(sw.width, Math.max(1.8, corridor.width + 0.9));
+    const newSwCx = (innerLeft + innerRight) / 2;
+    const oldSwMinX = sw.cx - sw.width / 2;
+    const oldSwMaxX = sw.cx + sw.width / 2;
+    const swMinZ = sw.cz - sw.depth / 2;
+    const swMaxZ = sw.cz + sw.depth / 2;
+    // Only move if stairwell sits in a side wing (not already centered)
+    if (Math.abs(sw.cx - newSwCx) > 0.6) {
+      const oldCorrMinX = corridor.cx - corridor.width / 2;
+      const oldCorrMaxX = corridor.cx + corridor.width / 2;
+      // Place compact stairwell centered at newSwCx, and shift corridor slightly beside it inside the band
+      const shiftX = newSwCx - sw.cx;
+      stairwell = {
+        ...sw,
+        cx: newSwCx,
+        width: round1(newSwW),
+        orientation: 'center-band',
+      };
+      // Shift side-band corridor & adjacent mid-band room cleanly to avoid overlap
+      const newCorrCx = stairOnRight ? newSwCx + newSwW / 2 + corridor.width / 2 : newSwCx - newSwW / 2 - corridor.width / 2;
+      if (newCorrCx - corridor.width / 2 >= innerLeft + 1.5 && newCorrCx + corridor.width / 2 <= innerRight - 1.5) {
+        const corrDelta = newCorrCx - corridor.cx;
+        corridor = { ...corridor, cx: newCorrCx };
+        for (const r of rooms) {
+          const rMinX = r.cx - r.width / 2;
+          const rMaxX = r.cx + r.width / 2;
+          const rMinZ = r.cz - r.depth / 2;
+          const rMaxZ = r.cz + r.depth / 2;
+          const overlapsStairZ = Math.min(rMaxZ, swMaxZ) - Math.max(rMinZ, swMinZ) > 0.3;
+          if (Math.abs(rMaxX - oldCorrMinX) <= tol) {
+            const nextMaxX = overlapsStairZ ? newSwCx - newSwW / 2 : newCorrCx - corridor.width / 2;
+            const nextW = Math.max(1.4, nextMaxX - rMinX);
+            r.width = round1(nextW);
+            r.cx = rMinX + nextW / 2;
+            r.areaM2 = round1(r.width * r.depth);
+          } else if (Math.abs(rMinX - oldCorrMaxX) <= tol) {
+            const nextMinX = overlapsStairZ ? newCorrCx + corridor.width / 2 : newCorrCx + corridor.width / 2;
+            const nextW = Math.max(1.4, rMaxX - nextMinX);
+            r.width = round1(nextW);
+            r.cx = nextMinX + nextW / 2;
+            r.areaM2 = round1(r.width * r.depth);
+          } else if (overlapsStairZ && Math.abs(rMinX - oldSwMaxX) <= tol) {
+            const nextMinX = newCorrCx + corridor.width / 2;
+            const nextW = Math.max(1.4, rMaxX - nextMinX);
+            r.width = round1(nextW);
+            r.cx = nextMinX + nextW / 2;
+            r.areaM2 = round1(r.width * r.depth);
+          }
+          void shiftX;
+          void corrDelta;
+          void oldSwMinX;
+        }
+      }
+    }
+  }
+
+  // 2) Staircase Width Scale (`stairWidthScale`: 0.75..1.35): smoothly scales stairwell & adjusts touching neighbors!
+  const stairScale = Math.max(0.75, Math.min(1.35, config.interior?.stairWidthScale ?? 1.0));
+  if (stairwell && Math.abs(stairScale - 1.0) > 0.02) {
+    const sw = stairwell;
+    const oldMinZ = sw.cz - sw.depth / 2;
+    const oldMaxZ = sw.cz + sw.depth / 2;
+    const oldMinX = sw.cx - sw.width / 2;
+    const oldMaxX = sw.cx + sw.width / 2;
+    const desiredD = Math.max(1.6, Math.min(innerD * 0.42, sw.depth * stairScale));
+    const halfDelta = (desiredD - sw.depth) / 2;
+
+    const frontNeighbors = rooms.filter(
+      (r) =>
+        Math.abs((r.cz - r.depth / 2) - oldMaxZ) <= tol &&
+        Math.min(r.cx + r.width / 2, oldMaxX) - Math.max(r.cx - r.width / 2, oldMinX) > 0.5
+    );
+    const backNeighbors = rooms.filter(
+      (r) =>
+        Math.abs((r.cz + r.depth / 2) - oldMinZ) <= tol &&
+        Math.min(r.cx + r.width / 2, oldMaxX) - Math.max(r.cx - r.width / 2, oldMinX) > 0.5
+    );
+    const maxGrowFront =
+      frontNeighbors.length > 0
+        ? Math.min(...frontNeighbors.map((r) => Math.max(0, r.depth - 1.6)))
+        : Math.max(0, innerFrontZ - oldMaxZ);
+    const maxGrowBack =
+      backNeighbors.length > 0
+        ? Math.min(...backNeighbors.map((r) => Math.max(0, r.depth - 1.6)))
+        : Math.max(0, oldMinZ - innerBackZ);
+    const dFront = halfDelta > 0 ? Math.min(halfDelta, maxGrowFront) : halfDelta;
+    const dBack = halfDelta > 0 ? Math.min(halfDelta, maxGrowBack) : halfDelta;
+    const newMaxZ = Math.min(innerFrontZ, oldMaxZ + dFront);
+    const newMinZ = Math.max(innerBackZ, oldMinZ - dBack);
+    if (newMaxZ - newMinZ >= 1.5) {
+      stairwell = {
+        ...sw,
+        cz: (newMinZ + newMaxZ) / 2,
+        depth: round1(newMaxZ - newMinZ),
+      };
+      frontNeighbors.forEach((r) => {
+        const rMaxZ = r.cz + r.depth / 2;
+        const nextD = Math.max(1.4, rMaxZ - newMaxZ);
+        r.depth = round1(nextD);
+        r.cz = newMaxZ + nextD / 2;
+        r.areaM2 = round1(r.width * r.depth);
+      });
+      backNeighbors.forEach((r) => {
+        const rMinZ = r.cz - r.depth / 2;
+        const nextD = Math.max(1.4, newMinZ - rMinZ);
+        r.depth = round1(nextD);
+        r.cz = rMinZ + nextD / 2;
+        r.areaM2 = round1(r.width * r.depth);
+      });
+    }
+  }
+
+  // 3) Inner Horizontal Split Drag (`ov.splitShift`): shifts primary front/back interior partition walls smoothly!
+  const splitShift = Math.max(-2.2, Math.min(2.2, ov?.splitShift ?? 0));
+  if (Math.abs(splitShift) > 0.03 && rooms.length >= 2) {
+    // Collect interior horizontal partition Z lines shared by rooms (avoiding stairwell overlap!)
+    const zLines = new Set<number>();
+    for (let i = 0; i < rooms.length; i++) {
+      const aMaxZ = rooms[i].cz + rooms[i].depth / 2;
+      if (aMaxZ > innerBackZ + 1.2 && aMaxZ < innerFrontZ - 1.2) {
+        const hasPartner = rooms.some((b, j) => j !== i && Math.abs((b.cz - b.depth / 2) - aMaxZ) <= tol);
+        if (hasPartner) zLines.add(Math.round(aMaxZ * 10) / 10);
+      }
+    }
+    const midZ = (innerBackZ + innerFrontZ) / 2;
+    const sortedLines = Array.from(zLines).sort((u, v) => Math.abs(u - midZ) - Math.abs(v - midZ));
+    if (sortedLines.length > 0) {
+      const targetZ = sortedLines[0];
+      const below = rooms.filter((r) => Math.abs((r.cz + r.depth / 2) - targetZ) <= tol);
+      const above = rooms.filter((r) => Math.abs((r.cz - r.depth / 2) - targetZ) <= tol);
+      const maxUp = above.length > 0 ? Math.min(...above.map((r) => Math.max(0, r.depth - 1.6))) : 0;
+      const maxDown = below.length > 0 ? Math.min(...below.map((r) => Math.max(0, r.depth - 1.6))) : 0;
+      const clampedShift = Math.max(-maxDown, Math.min(maxUp, -splitShift));
+      if (Math.abs(clampedShift) > 0.03) {
+        const nextZ = targetZ + clampedShift;
+        below.forEach((r) => {
+          const rMinZ = r.cz - r.depth / 2;
+          const nextD = Math.max(1.4, nextZ - rMinZ);
+          r.depth = round1(nextD);
+          r.cz = rMinZ + nextD / 2;
+          r.areaM2 = round1(r.width * r.depth);
+        });
+        above.forEach((r) => {
+          const rMaxZ = r.cz + r.depth / 2;
+          const nextD = Math.max(1.4, rMaxZ - nextZ);
+          r.depth = round1(nextD);
+          r.cz = nextZ + nextD / 2;
+          r.areaM2 = round1(r.width * r.depth);
+        });
+      }
+    }
+  }
+
+  // 4) Inner Bathroom Depth Drag (`ov.bathDepthDelta`): stretches/shrinks WC depth & adjusts touching room!
+  const bathDelta = Math.max(-1.2, Math.min(2.5, ov?.bathDepthDelta ?? 0));
+  if (Math.abs(bathDelta) > 0.03) {
+    const wcRoom = rooms.find((r) => r.type === 'bathroom');
+    if (wcRoom) {
+      const oldMaxZ = wcRoom.cz + wcRoom.depth / 2;
+      const oldMinZ = wcRoom.cz - wcRoom.depth / 2;
+      const oldMinX = wcRoom.cx - wcRoom.width / 2;
+      const oldMaxX = wcRoom.cx + wcRoom.width / 2;
+      const frontPartners = rooms.filter(
+        (r) =>
+          r.id !== wcRoom.id &&
+          Math.abs((r.cz - r.depth / 2) - oldMaxZ) <= tol &&
+          Math.min(r.cx + r.width / 2, oldMaxX) - Math.max(r.cx - r.width / 2, oldMinX) > 0.4
+      );
+      const stairBlocksFront = Boolean(
+        stairwell &&
+          Math.abs((stairwell.cz - stairwell.depth / 2) - oldMaxZ) <= tol &&
+          Math.min(stairwell.cx + stairwell.width / 2, oldMaxX) - Math.max(stairwell.cx - stairwell.width / 2, oldMinX) > 0.4
+      );
+      if (!stairBlocksFront) {
+        const maxGrow =
+          frontPartners.length > 0
+            ? Math.min(...frontPartners.map((r) => Math.max(0, r.depth - 1.6)))
+            : Math.max(0, innerFrontZ - oldMaxZ - 0.5);
+        const effDelta = Math.max(-(wcRoom.depth - 1.3), Math.min(maxGrow, bathDelta));
+        if (Math.abs(effDelta) > 0.03) {
+          const nextMaxZ = oldMaxZ + effDelta;
+          wcRoom.depth = round1(nextMaxZ - oldMinZ);
+          wcRoom.cz = (oldMinZ + nextMaxZ) / 2;
+          wcRoom.areaM2 = round1(wcRoom.width * wcRoom.depth);
+          frontPartners.forEach((r) => {
+            const rMaxZ = r.cz + r.depth / 2;
+            const nextD = Math.max(1.4, rMaxZ - nextMaxZ);
+            r.depth = round1(nextD);
+            r.cz = nextMaxZ + nextD / 2;
+            r.areaM2 = round1(r.width * r.depth);
+          });
+        }
+      }
+    }
+  }
+
   const resolveEndpoint = (name: string) => {
     if (name === 'OUTSIDE') return 'front-yard';
     if (name === 'REAR') return 'rear-yard';
@@ -210,15 +433,22 @@ function convertSingleEngineFloor(
           : toWorldZ(er.y + Math.min(er.d * 0.8, Math.max(0.3, ew.offset)))
         : innerFrontZ - innerD / 2;
 
+      const mappedWall =
+        ew.side === 'rear'
+          ? 'back'
+          : ew.side === 'mechanical'
+          ? 'mechanical'
+          : mirrorX && ew.side === 'left'
+          ? 'right'
+          : mirrorX && ew.side === 'right'
+          ? 'left'
+          : ew.side;
+
       return {
         id: ew.id,
         roomId: resolveEndpoint(ew.room),
         kind: (ew.vent ? 'exhaust' : er?.kind === 'wc' ? 'louver' : 'window') as FloorWindow['kind'],
-        wall: (ew.side === 'rear'
-          ? 'back'
-          : ew.side === 'mechanical'
-          ? 'mechanical'
-          : ew.side) as FloorWindow['wall'],
+        wall: mappedWall as FloorWindow['wall'],
         x: wx,
         z: wz,
         width: round1(ew.width),

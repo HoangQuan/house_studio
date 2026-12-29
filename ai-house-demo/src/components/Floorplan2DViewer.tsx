@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Check, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { FloorWallOverride, HouseConfig, RoomAction, RoomRect, RoomType } from '../types/house';
 import { computePolygonArea, edgeLength, getActualFrontageWidth, getPolygonBounds, isIrregularLandPolygon, validatePolygonFeasibility } from '../utils/landPolygon';
 import { buildIrregularShellPlan, IrregularWedgeRole, isPointInPolygon, isPolygonInsidePolygon, isRectInsidePolygon } from '../utils/layoutEngine/polygonSolver';
@@ -57,6 +57,9 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoveredRoomId, setHoveredRoomId] = useState<string | null>(null);
   const [selectedRoomId2D, setSelectedRoomId2D] = useState<string | null>(null);
+  const [isRenamingRoom2D, setIsRenamingRoom2D] = useState(false);
+  const [renameRoomDraft2D, setRenameRoomDraft2D] = useState('');
+  const [renameRoomType2D, setRenameRoomType2D] = useState<RoomType>('living');
   const [selectedWedgeId, setSelectedWedgeId] = useState<string | null>(null);
   const [showAllWarnings, setShowAllWarnings] = useState(false);
   const [showAddMenu, setShowAddMenu] = useState(false);
@@ -2439,60 +2442,149 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
       {/* Selected Room 2D Info Bar (clicking a room selects it WITHOUT jumping straight to 3D!) */}
       {selectedRoomObj2D && (
         <div className="px-4 py-2 bg-stone-900 text-white text-xs flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-bold text-amber-300">{selectedRoomObj2D.label}</span>
-            <span className="text-stone-300 font-mono text-[11px]">
-              {selectedRoomObj2D.width}m × {selectedRoomObj2D.depth}m • {selectedRoomObj2D.areaM2} m²
-            </span>
-            {liveTrafficCheck.flaggedRoomIds.has(selectedRoomObj2D.id) ? (
-              <span className="px-2 py-0.5 rounded-full bg-red-500/25 border border-red-400/50 text-red-200 text-[10px] font-semibold">
-                ⚠️ Cần kiểm tra giao thông
-              </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-semibold">
-                ✓ Đạt chuẩn
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            {onEnterRoom && (
-              <button
-                type="button"
-                onClick={() => onEnterRoom(selectedRoomObj2D.id)}
-                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[11px] cursor-pointer"
-              >
-                🚶 Tham quan 3D phòng này
-              </button>
-            )}
-            {onApplyRoomAction &&
-              auxFloorMode !== 'basement' &&
-              !(auxFloorMode === 'mezzanine' && (selectedRoomObj2D.type === 'skylight' || /thông tầng/i.test(selectedRoomObj2D.label))) &&
-              floorLayout.rooms.filter(
-                (r) => !(auxFloorMode === 'mezzanine' && (r.type === 'skylight' || /thông tầng/i.test(r.label)))
-              ).length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const lbl = selectedRoomObj2D.label;
-                  const effFl = auxFloorMode === 'mezzanine' ? 1.5 : activeFloorNum;
-                  onApplyRoomAction({ action: 'remove', floor: effFl, labelMatch: lbl });
-                  setSelectedRoomId2D(null);
-                  setRecentRoomActionNote(`Đã xóa "${lbl}" khỏi ${effFl === 1.5 ? 'Tầng lửng' : `Tầng ${activeFloorNum}`}`);
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/90 hover:bg-red-500 text-white font-bold text-[11px] cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-                Xóa phòng này
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setSelectedRoomId2D(null)}
-              className="px-1.5 py-1 rounded-lg hover:bg-white/15 text-stone-300 font-bold cursor-pointer"
+          {isRenamingRoom2D && onApplyRoomAction ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmed = renameRoomDraft2D.trim();
+                if (!trimmed) return;
+                const effFl = auxFloorMode === 'mezzanine' ? 1.5 : activeFloorNum;
+                onApplyRoomAction({
+                  action: 'rename',
+                  floor: effFl,
+                  labelMatch: selectedRoomObj2D.label,
+                  newLabel: trimmed,
+                  newType: renameRoomType2D,
+                });
+                setIsRenamingRoom2D(false);
+                setRecentRoomActionNote(`Đã đổi tên "${selectedRoomObj2D.label}" → "${trimmed}"`);
+              }}
+              className="flex flex-wrap items-center gap-2 w-full"
             >
-              ✕
-            </button>
-          </div>
+              <span className="text-[11px] font-bold text-amber-300 shrink-0">✏️ Đổi tên phòng:</span>
+              <input
+                type="text"
+                autoFocus
+                value={renameRoomDraft2D}
+                onChange={(e) => setRenameRoomDraft2D(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setIsRenamingRoom2D(false);
+                }}
+                placeholder="Nhập tên phòng mới..."
+                className="flex-1 min-w-[140px] max-w-[240px] px-2.5 py-1 rounded-lg bg-stone-800 border border-amber-400/60 text-white text-xs focus:outline-none focus:ring-1 focus:ring-amber-400"
+              />
+              <select
+                value={renameRoomType2D}
+                onChange={(e) => setRenameRoomType2D(e.target.value as RoomType)}
+                className="px-2 py-1 rounded-lg bg-stone-800 border border-stone-600 text-stone-100 text-[11px] cursor-pointer"
+                title="Đổi công năng & đồ nội thất mặc định của phòng"
+              >
+                <option value="living">Phòng khách</option>
+                <option value="kitchen">Bếp & Phòng ăn</option>
+                <option value="bedroom">Phòng ngủ</option>
+                <option value="bathroom">Nhà vệ sinh / Phòng tắm</option>
+                <option value="altar">Phòng thờ</option>
+                <option value="study">Phòng làm việc / Đọc sách</option>
+                <option value="storage">Phòng kho</option>
+                <option value="laundry">Giặt phơi</option>
+                <option value="balcony">Ban công / Sân thượng</option>
+                <option value="dressing">Phòng thay đồ</option>
+                <option value="gym">Phòng Gym</option>
+                <option value="entertainment">Giải trí / Karaoke</option>
+                <option value="kids">Phòng trẻ em</option>
+                <option value="tea-room">Phòng trà / SHC</option>
+                <option value="hallway">Hành lang / Sảnh</option>
+              </select>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-bold text-[11px] cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" /> Lưu tên
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsRenamingRoom2D(false)}
+                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-stone-200 text-[11px] font-semibold cursor-pointer"
+              >
+                Hủy
+              </button>
+            </form>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-bold text-amber-300">{selectedRoomObj2D.label}</span>
+                <span className="text-stone-300 font-mono text-[11px]">
+                  {selectedRoomObj2D.width}m × {selectedRoomObj2D.depth}m • {selectedRoomObj2D.areaM2} m²
+                </span>
+                {liveTrafficCheck.flaggedRoomIds.has(selectedRoomObj2D.id) ? (
+                  <span className="px-2 py-0.5 rounded-full bg-red-500/25 border border-red-400/50 text-red-200 text-[10px] font-semibold">
+                    ⚠️ Cần kiểm tra giao thông
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-semibold">
+                    ✓ Đạt chuẩn
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                {onApplyRoomAction && auxFloorMode !== 'basement' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenameRoomDraft2D(selectedRoomObj2D.label);
+                      setRenameRoomType2D(selectedRoomObj2D.type);
+                      setIsRenamingRoom2D(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/90 hover:bg-sky-400 text-stone-950 font-bold text-[11px] cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Đổi tên
+                  </button>
+                )}
+                {onEnterRoom && (
+                  <button
+                    type="button"
+                    onClick={() => onEnterRoom(selectedRoomObj2D.id)}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-[11px] cursor-pointer"
+                  >
+                    🚶 Tham quan 3D phòng này
+                  </button>
+                )}
+                {onApplyRoomAction &&
+                  auxFloorMode !== 'basement' &&
+                  !(auxFloorMode === 'mezzanine' && (selectedRoomObj2D.type === 'skylight' || /thông tầng/i.test(selectedRoomObj2D.label))) &&
+                  floorLayout.rooms.filter(
+                    (r) => !(auxFloorMode === 'mezzanine' && (r.type === 'skylight' || /thông tầng/i.test(r.label)))
+                  ).length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const lbl = selectedRoomObj2D.label;
+                      const effFl = auxFloorMode === 'mezzanine' ? 1.5 : activeFloorNum;
+                      onApplyRoomAction({ action: 'remove', floor: effFl, labelMatch: lbl });
+                      setSelectedRoomId2D(null);
+                      setIsRenamingRoom2D(false);
+                      setRecentRoomActionNote(`Đã xóa "${lbl}" khỏi ${effFl === 1.5 ? 'Tầng lửng' : `Tầng ${activeFloorNum}`}`);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/90 hover:bg-red-500 text-white font-bold text-[11px] cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Xóa phòng này
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedRoomId2D(null);
+                    setIsRenamingRoom2D(false);
+                  }}
+                  className="px-1.5 py-1 rounded-lg hover:bg-white/15 text-stone-300 font-bold cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 
