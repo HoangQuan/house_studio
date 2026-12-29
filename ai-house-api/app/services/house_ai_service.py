@@ -354,6 +354,7 @@ async def run_composite_ai_task(
     prompt: str,
     land_photo_url: str,
     house_snapshot_url: Optional[str] = None,
+    pre_composite_url: Optional[str] = None,
     design_id: Optional[UUID] = None,
     user_id: Optional[str] = None,
     guest_session_id: Optional[str] = None,
@@ -373,12 +374,16 @@ async def run_composite_ai_task(
     if use_muse_first:
         started = time.time()
         try:
+            pre_comp_b64 = _extract_raw_base64(pre_composite_url)
             land_b64 = _extract_raw_base64(land_photo_url)
             house_b64 = _extract_raw_base64(house_snapshot_url)
-            imgs_list = [b for b in (land_b64, house_b64) if b]
+            # Ưu tiên gửi ảnh pre-composite (3D mới nhất đã đặt đúng vị trí trên nền đất thật, không watermark) làm image_base64 chính
+            # để ngay cả khi node Muse chỉ đọc 1 ảnh (image_base64) vẫn nhận đúng 100% hình khối, số tầng, cửa & mái của nhà 3D mới nhất!
+            primary_b64 = pre_comp_b64 or land_b64
+            imgs_list = [b for b in (pre_comp_b64, land_b64, house_b64) if b]
             muse_res = await ask_muse(
                 prompt=prompt,
-                image_base64=land_b64,
+                image_base64=primary_b64,
                 images_base64=imgs_list if len(imgs_list) > 1 else None,
                 action="image",
                 timeout=90.0,
@@ -450,6 +455,7 @@ async def run_composite_ai_task(
             prompt=prompt,
             land_photo_url=land_photo_url,
             house_snapshot_url=house_snapshot_url,
+            pre_composite_url=pre_composite_url,
         )
         elapsed_ms = (time.time() - started) * 1000
         raw_image_url = res.get("image_url")

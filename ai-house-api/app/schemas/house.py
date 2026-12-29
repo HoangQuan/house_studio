@@ -147,6 +147,7 @@ class AICompositeRequest(BaseModel):
     prompt: str
     land_photo_url: str
     house_snapshot_url: Optional[str] = None
+    pre_composite_url: Optional[str] = None
     design_id: Optional[UUID] = None
     user_id: Optional[str] = None
     guest_session_id: Optional[str] = None

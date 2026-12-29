@@ -552,7 +552,7 @@ function createDoorHotspotSprite(label: string, scaleFactor = 1): THREE.Sprite {
 }
 
 export interface House3DViewerHandle {
-  captureSnapshot: (transparentBackground?: boolean) => string | null;
+  captureSnapshot: (transparentBackground?: boolean, cleanFrontElevation?: boolean) => string | null;
   resetCamera: () => void;
 }
 
@@ -1143,15 +1143,60 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     };
 
     useImperativeHandle(ref, () => ({
-      captureSnapshot: (transparentBackground = false) => {
+      captureSnapshot: (transparentBackground = false, cleanFrontElevation = false) => {
         const renderer = rendererRef.current;
         const scene = sceneRef.current;
         const camera = cameraRef.current;
+        const controls = controlsRef.current;
         const envGroup = envGroupRef.current;
+        const houseGroup = houseGroupRef.current;
         if (!renderer || !scene || !camera) return null;
 
         const prevBg = scene.background;
         const prevEnvVisible = envGroup ? envGroup.visible : true;
+        const prevCamPos = camera.position.clone();
+        const prevCamFov = camera.fov;
+        const prevTarget = controls ? controls.target.clone() : null;
+
+        // Temporarily hide interactive UI helpers (floating "Vào nhà ->" sprites, orange floor rings, yellow drag bars)
+        const hiddenHelpers: Array<{ obj: THREE.Object3D; prevVisible: boolean }> = [];
+        if (houseGroup && (transparentBackground || cleanFrontElevation)) {
+          houseGroup.traverse((obj) => {
+            const isSprite = obj instanceof THREE.Sprite;
+            const isRing =
+              obj instanceof THREE.Mesh && obj.geometry instanceof THREE.RingGeometry;
+            const isDragHandle = Boolean(obj.userData?.wallDragHandle || obj.userData?.isUiHelper);
+            if ((isSprite || isRing || isDragHandle) && obj.visible) {
+              hiddenHelpers.push({ obj, prevVisible: obj.visible });
+              obj.visible = false;
+            }
+          });
+        }
+
+        if (cleanFrontElevation) {
+          const cfg = configRef.current;
+          const W = Math.max(3.5, Math.min(18, cfg.landWidth));
+          const D = Math.max(8, Math.min(30, cfg.landDepth));
+          const fH = cfg.floorHeight || 3.4;
+          const roofExtraH =
+            cfg.roofType === 'thai' || cfg.roofType === 'japanese' ? 2.2 : 0.7;
+          const totalH = cfg.floors * fH + roofExtraH;
+          const aspect =
+            renderer.domElement.width / Math.max(1, renderer.domElement.height);
+          const snapFov = 36;
+          const vFovRad = (snapFov * Math.PI) / 180;
+          const distForH = (totalH * 1.32) / (2 * Math.tan(vFovRad / 2));
+          const distForW = (W * 1.32) / (2 * Math.tan(vFovRad / 2) * aspect);
+          const dist = Math.max(distForH, distForW, 11);
+          const targetY = Math.max(1.8, totalH * 0.44);
+          const eyeY = Math.max(2.3, totalH * 0.34);
+
+          camera.fov = snapFov;
+          camera.up.set(0, 1, 0);
+          camera.position.set(0, eyeY, D / 2 + dist * 0.78);
+          camera.lookAt(0, targetY, 0);
+          camera.updateProjectionMatrix();
+        }
 
         if (transparentBackground) {
           scene.background = null;
@@ -1162,12 +1207,25 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         renderer.render(scene, camera);
         const dataUrl = renderer.domElement.toDataURL('image/png');
 
+        // Restore everything cleanly so user's viewport does not flicker or jump
+        hiddenHelpers.forEach(({ obj, prevVisible }) => {
+          obj.visible = prevVisible;
+        });
+        if (cleanFrontElevation) {
+          camera.position.copy(prevCamPos);
+          camera.fov = prevCamFov;
+          camera.updateProjectionMatrix();
+          if (controls && prevTarget) {
+            controls.target.copy(prevTarget);
+            controls.update();
+          }
+        }
         if (transparentBackground) {
           scene.background = prevBg;
           if (envGroup) envGroup.visible = prevEnvVisible;
           renderer.setClearAlpha(1);
-          renderer.render(scene, camera);
         }
+        renderer.render(scene, camera);
         return dataUrl;
       },
       resetCamera: () => {

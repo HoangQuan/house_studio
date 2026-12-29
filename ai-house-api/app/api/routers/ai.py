@@ -149,6 +149,7 @@ async def ai_generate_composite(
         prompt=payload.prompt,
         land_photo_url=payload.land_photo_url,
         house_snapshot_url=payload.house_snapshot_url,
+        pre_composite_url=payload.pre_composite_url,
         design_id=payload.design_id,
         user_id=eff_uid,
         guest_session_id=payload.guest_session_id,

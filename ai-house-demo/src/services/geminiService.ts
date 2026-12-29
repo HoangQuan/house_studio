@@ -1530,7 +1530,8 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
 async function composite3DOntoLandLocally(
   landPhotoUrl: string,
   houseSnapshotUrl: string,
-  config: HouseConfig
+  config: HouseConfig,
+  includeWatermark = true
 ): Promise<string> {
   const loadImage = (src: string) =>
     new Promise<HTMLImageElement>((resolve, reject) => {
@@ -1566,38 +1567,142 @@ async function composite3DOntoLandLocally(
 
   // Ground contact shadow ellipse
   ctx.save();
-  const shadowGrad = ctx.createRadialGradient(512, 485, 40, 512, 485, 290);
-  shadowGrad.addColorStop(0, 'rgba(15, 15, 15, 0.45)');
+  const shadowGrad = ctx.createRadialGradient(512, 495, 40, 512, 495, 290);
+  shadowGrad.addColorStop(0, 'rgba(15, 15, 15, 0.42)');
   shadowGrad.addColorStop(1, 'rgba(15, 15, 15, 0)');
   ctx.fillStyle = shadowGrad;
   ctx.beginPath();
-  ctx.ellipse(512, 485, 290, 52, 0, 0, Math.PI * 2);
+  ctx.ellipse(512, 495, 290, 48, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
-  // Draw transparent 3D house snapshot positioned on the land plot
-  const houseScale = Math.min(760 / houseImg.width, 500 / houseImg.height);
+  // Draw transparent 3D house snapshot positioned cleanly on the land plot
+  const maxBoxW = includeWatermark ? 760 : 720;
+  const maxBoxH = includeWatermark ? 500 : 475;
+  const houseScale = Math.min(maxBoxW / houseImg.width, maxBoxH / houseImg.height);
   const hw = houseImg.width * houseScale;
   const hh = houseImg.height * houseScale;
-  ctx.drawImage(houseImg, (canvas.width - hw) / 2, 525 - hh, hw, hh);
+  ctx.drawImage(houseImg, (canvas.width - hw) / 2, 520 - hh, hw, hh);
 
-  // Clean architectural info watermark
-  ctx.fillStyle = 'rgba(28, 25, 23, 0.72)';
-  ctx.fillRect(20, 20, 395, 38);
-  ctx.fillStyle = '#FAFAF9';
-  ctx.font = '600 13px Inter, sans-serif';
-  ctx.fillText(
-    `Phối cảnh 3D ghép trên đất • ${config.landWidth}x${config.landDepth}m • ${config.floors} tầng • ${ROOF_LABELS[config.roofType]}`,
-    34,
-    44
-  );
+  if (includeWatermark) {
+    // Clean architectural info watermark (for local demo preview only — omitted when sent as AI conditioning input!)
+    ctx.fillStyle = 'rgba(28, 25, 23, 0.72)';
+    ctx.fillRect(20, 20, 420, 38);
+    ctx.fillStyle = '#FAFAF9';
+    ctx.font = '600 13px Inter, sans-serif';
+    const floorSummary =
+      config.roofType === 'tum-terrace' && config.floors >= 2
+        ? `${config.floors - 1} tầng + 1 tum`
+        : `${config.floors} tầng`;
+    ctx.fillText(
+      `Phối cảnh 3D ghép trên đất • ${config.landWidth}x${config.landDepth}m • ${floorSummary} • ${ROOF_LABELS[config.roofType]}`,
+      34,
+      44
+    );
+  }
 
   return canvas.toDataURL('image/jpeg', 0.92);
 }
 
 /**
+ * Builds a strict, contradiction-free architectural compositing prompt synchronized with the exact 3D model.
+ */
+export function buildCompositePrompt(
+  config: HouseConfig,
+  has3DRef: boolean,
+  hasPreComposite: boolean,
+  customPromptNote?: string
+): string {
+  const carSideDesc = config.landWidth >= 6 ? 'strictly on the LEFT side of the front yard' : 'centered in the front yard';
+  const poolSideDesc = config.hasCar || config.hasGarage ? 'on the RIGHT side of the front yard' : 'centered in the front yard';
+
+  const negativeConstraints = [
+    !config.hasCar ? 'STRICTLY NO CAR, SUV, or parked vehicle anywhere on the property.' : '',
+    !config.hasPool ? 'STRICTLY NO SWIMMING POOL, pond, or water basin.' : '',
+    !config.hasGarage ? 'STRICTLY NO CARPORT or covered garage canopy.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const isEnclosedTownhouse = (config.sideWindowCount ?? 1) === 0;
+  const isTumTop = config.roofType === 'tum-terrace' && config.floors >= 2;
+  const fullFloors = isTumTop ? config.floors - 1 : config.floors;
+
+  const tumLayoutDesc = (() => {
+    const ts = config.tumStyle || 'rear-open';
+    if (ts === 'open-stairbox') {
+      return '100% open flat rooftop terrace enclosed by low railings with only a compact staircase hatch (NO full upper rooms)';
+    }
+    if (ts === 'center-split') {
+      return 'recessed center Tum block with open terraces at both front and rear';
+    }
+    if (ts === 'corner-l') {
+      return 'L-shaped corner Tum block with open wrap-around terrace';
+    }
+    return 'recessed REAR Tum block with a LARGE OPEN FRONT TERRACE spanning the entire front width enclosed only by a low railing (NO enclosed rooms or walls at the front edge of the top level!)';
+  })();
+
+  const floorStructureDesc = isTumTop
+    ? `EXACTLY ${fullFloors} FULL FLOOR(S) BELOW + 1 TOP RECESSED TUM & OPEN TERRACE LEVEL (${config.floors} LEVELS TOTAL — STRICTLY NOT ${config.floors + 1} STORIES! DO NOT add an extra full floor!). Top level layout: ${tumLayoutDesc}.`
+    : `EXACTLY ${config.floors} FULL FLOOR(S) TOTAL (${ROOF_LABELS[config.roofType]} — STRICTLY DO NOT add or remove any floor!).`;
+
+  const railingMap: Record<string, string> = {
+    glass: 'modern tempered glass railing with slim black metal frame',
+    iron: 'slim vertical black iron bar railing',
+    wood: 'vertical timber slat railing',
+  };
+  const railingDesc =
+    railingMap[config.interior?.balconyRailingStyle || 'glass'] ||
+    'modern tempered glass railing with slim black metal frame';
+
+  const imageRolesBlock = hasPreComposite
+    ? `- IMAGE 1 is the EXACT TARGET COMPOSITION showing the homeowner's LATEST 3D house model already placed in position on the real Vietnamese land photograph!
+- Your job is STRICT IMAGE-TO-IMAGE PHOTOREALISTIC ENHANCEMENT: keep 100% of the 3D house's EXACT silhouette, exact floor count, exact recessed Tum & open terrace, exact flat/sloped roof, exact columns, exact door & window positions/shapes, exact railing, exact front gate/fence, and exact surrounding street/trees/neighboring houses from IMAGE 1 — ONLY upgrade the 3D surfaces into a real DSLR photograph (realistic plaster, glass reflections, natural daylight/shadows, lush foliage, grounded pavement).`
+    : has3DRef
+    ? `- IMAGE 1 is the real uploaded photograph of an empty plot of land in Vietnam.
+- IMAGE 2 is the EXACT LATEST 3D architectural model designed by the homeowner. You MUST use IMAGE 2 as the strict structural, geometric, color, and layout blueprint!`
+    : `- IMAGE 1 is the real uploaded photograph of an empty plot of land in Vietnam.`;
+
+  return `STRICT ARCHITECTURAL COMPOSITING TASK:
+${imageRolesBlock}
+
+CRITICAL GEOMETRY-LOCK RULES (HIGHEST PRIORITY):
+1. STRICTLY PRESERVE the exact real-world background: sky, street, sidewalk, trees, power poles, and BOTH neighboring houses on the left and right. DO NOT encroach onto, overlap, or alter the neighboring houses.
+2. ${
+    hasPreComposite || has3DRef
+      ? 'STRICT 3D MODEL FIDELITY (DO NOT HALLUCINATE): Match the 3D house model PIXEL-FOR-PIXEL in architectural massing: EXACT number of floors, EXACT roof/Tum terrace silhouette, EXACT front columns, EXACT main door & window count/positions/sizes/black-or-matching frames, EXACT balcony/terrace railing, EXACT front gate/fence layout, and EXACT paint colors. DO NOT invent extra floors, DO NOT replace the clean 3D facade with ornate curved balconies/arches/classical stone balustrades, and DO NOT add windows/doors that are not in the 3D model!'
+      : 'Fit the house cleanly inside the empty plot matching exact camera perspective and natural lighting.'
+  }
+3. ${
+    isEnclosedTownhouse
+      ? 'FULL-WIDTH WALL-TO-WALL TOWNHOUSE RULE: The new house MUST fill 100% of the horizontal width of the empty plot — flush wall-to-wall with left and right neighbors, ZERO side gaps and ZERO side windows.'
+      : 'Fit the house naturally inside the plot with clean side setbacks matching the 3D model.'
+  }
+4. FORBIDDEN EXTRAS: ${negativeConstraints || 'Do not invent extra structures, extra floors, or ornaments not present in the 3D model.'}
+
+Exact Synchronized House Specifications (matching the latest 3D model):
+- Plot: ${config.landWidth}m wide × ${config.landDepth}m deep, front yard setback ${config.frontSetback}m
+- Floors & Roof (STRICT): ${floorStructureDesc}${config.hasMezzanine ? ' Includes interior mezzanine.' : ''}${config.hasBasement ? ' Includes semi-basement with entry ramp.' : ''}
+- Footprint & Silhouette: ${config.houseShape === 'l-shape' ? 'L-shaped footprint' : 'rectangular footprint'} following the exact 3D geometry shown (do NOT override 3D geometry with generic "${STYLE_LABELS[config.style]}" templates or ornate arches).
+- Railing & Openings: ${railingDesc}; frame color ${config.interior?.windowFrameColor || '#26292E'}; ${
+    isEnclosedTownhouse ? 'ZERO side windows' : `${config.sideWindowCount} side window(s) per enclosed floor`
+  }${config.frontExtraWindows ? `; ${config.frontExtraWindows} front side window(s)` : ''}.
+- Exterior paint colors: main wall ${config.paint?.mainWall?.hex || '#F4F1EA'}, accent wall ${config.paint?.accentWall?.hex || '#C8C2B8'}, trim ${config.paint?.trim?.hex || '#FFFFFF'}, roof ${config.paint?.roof?.hex || '#4B5563'}.
+- Yard & Gate elements: ${[
+    config.hasGarage ? `covered glass carport ${carSideDesc}` : '',
+    config.hasCar ? `white SUV parked ${carSideDesc}` : '',
+    config.hasPool ? `small courtyard pool ${poolSideDesc}` : '',
+    config.hasGate ? 'front gate & fence matching the exact 3D gate layout' : 'open frontage without gate',
+    config.hasGarden ? 'modest greenery matching the 3D yard' : '',
+  ]
+    .filter(Boolean)
+    .join(', ')}.
+- Lighting: ${config.lighting === 'night' ? 'evening twilight matching the photo with warm house facade lights turned on' : config.lighting === 'sunset' ? 'warm late afternoon golden sunlight' : 'natural daylight matching the land photo'}${customPromptNote?.trim() ? `\n- Additional homeowner request: "${customPromptNote.trim()}"` : ''}
+Output ONLY a single seamless photorealistic architectural photograph (never a split/collage image, never any text/watermark/UI badges).`;
+}
+
+/**
  * Generates an AI photorealistic house composited onto the uploaded land photo.
- * Uses Gemini Image Generation when API key is provided, or composites the live 3D model in Demo mode.
+ * Uses Muse AI / Gemini Image Generation via backend, conditioning directly on the clean pre-composited 3D-on-land blueprint.
  */
 export async function generateLandComposite(
   landPhotoUrl: string,
@@ -1615,71 +1720,30 @@ export async function generateLandComposite(
       const mimeType = match[1];
       const base64Data = match[2];
 
-      // Also extract 3D house reference snapshot if available so Gemini STRICTLY matches the 3D geometry & exact layout!
+      // Also extract 3D house reference snapshot if available
       const ref3DMatch = houseSnapshotUrl?.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
       const has3DRef = Boolean(ref3DMatch);
-      const carSideDesc = config.landWidth >= 6 ? 'strictly on the LEFT side of the front yard' : 'centered in the front yard';
-      const poolSideDesc = config.hasCar || config.hasGarage ? 'on the RIGHT side of the front yard' : 'centered in the front yard';
 
-      const negativeConstraints = [
-        !config.hasCar ? 'STRICTLY NO CAR, SUV, or parked vehicle anywhere on the property.' : '',
-        !config.hasPool ? 'STRICTLY NO SWIMMING POOL, pond, or water basin.' : '',
-        !config.hasGarage ? 'STRICTLY NO CARPORT or covered garage canopy.' : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-      const isEnclosedTownhouse = (config.sideWindowCount ?? 1) === 0;
-
-      const prompt = `STRICT ARCHITECTURAL COMPOSITING TASK:
-- IMAGE 1 is the real uploaded photograph of an empty plot of land in Vietnam.
-${
-  has3DRef
-    ? '- IMAGE 2 is the EXACT 3D architectural model designed by the homeowner. You MUST use IMAGE 2 as the strict structural, geometric, color, and layout blueprint!'
-    : `LƯU Ý QUAN TRỌNG: Chủ nhà CHƯA tải ảnh khu đất thật lên — hãy thiết kế hoàn toàn theo kích thước mảnh đất (${config.landWidth}m × ${config.landDepth}m) và mô tả tiếng Việt của chủ nhà.
-- KHÔNG tự suy diễn là "nhà ống kẹp giữa 2 nhà phố" nếu mặt tiền ≥ 7m hoặc chủ nhà mô tả biệt thự / nhà vườn / lô góc.
-- Nếu mặt tiền ≤ 6m hoặc chủ nhà ghi rõ nhà phố/nhà ống: đặt sideWindowCount = 0. Nếu mặt tiền ≥ 7m hoặc biệt thự/nhà vườn: đặt sideWindowCount = 2 hoặc 3 để đón sáng tự nhiên.
-`
-}
-
-CRITICAL CONSISTENCY RULES:
-1. STRICTLY PRESERVE IMAGE 1's exact real-world background: sky, street, sidewalk, power poles, power lines, and BOTH neighboring houses on the left and right. DO NOT encroach onto, overlap, or alter the neighboring houses.
-2. ${
-        isEnclosedTownhouse
-          ? 'FULL-WIDTH WALL-TO-WALL TOWNHOUSE RULE (CRITICAL): The empty dirt lot in IMAGE 1 is sandwiched between two neighboring buildings. The new house MUST fill 100% of the horizontal width of the empty plot — touching and sealing flush wall-to-wall from the LEFT neighbor wall to the RIGHT neighbor wall with ZERO empty dirt strips, ZERO side gaps, ZERO side alleys, and ZERO side windows!'
-          : 'Fit the house cleanly inside the empty plot matching exact camera perspective and natural lighting.'
+      // Build a clean, watermark-free pre-composited 3D-on-land conditioning image!
+      // This guarantees even single-image backends (Muse image_base64) see BOTH the real land photo AND the exact latest 3D house geometry!
+      let preCompositeUrl: string | null = null;
+      if (has3DRef && houseSnapshotUrl) {
+        try {
+          preCompositeUrl = await composite3DOntoLandLocally(resolvedLandPhoto, houseSnapshotUrl, config, false);
+        } catch {
+          preCompositeUrl = null;
+        }
       }
-3. ${
-        has3DRef
-          ? 'STRICTLY MATCH IMAGE 2 in every architectural detail: exact number of floors, exact roof shape, exact balcony/window style, exact paint colors, and exact front gate. Convert IMAGE 2 from a 3D model into a realistic real-world photograph sitting naturally on IMAGE 1.'
-          : 'Build the house realistically on the empty plot matching exact camera perspective and lighting.'
-      }
-4. FORBIDDEN EXTRAS: ${negativeConstraints || 'Do not invent extra structures not specified below.'}
+      const preCompMatch = preCompositeUrl?.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      const hasPreComposite = Boolean(preCompMatch);
 
-Exact House Specifications (synchronized with the 3D model):
-- Plot: ${config.landWidth}m wide × ${config.landDepth}m deep, front yard setback ${config.frontSetback}m
-- Structure: EXACTLY ${config.floors} floors, ${config.houseShape === 'l-shape' ? 'L-shaped house with protruding front-left wing and sheltered front-right courtyard' : 'full-width rectangular townhouse/villa footprint'}, ${STYLE_LABELS[config.style]}, ${ROOF_LABELS[config.roofType]}
-- Exterior paint: main wall ${config.paint.mainWall.hex}, accent wall ${config.paint.accentWall.hex}, trim ${config.paint.trim.hex}, roof ${config.paint.roof.hex}
-- Side walls & windows: ${
-        isEnclosedTownhouse
-          ? 'ENCLOSED URBAN TOWNHOUSE: 100% full-width wall-to-wall flush with left & right neighbors, ZERO side windows, ZERO side dirt gaps'
-          : `${config.sideWindowCount} side windows per floor, frame color ${config.interior?.windowFrameColor || '#26292E'}`
-      }
-- Exact yard elements: ${[
-        config.hasGarage ? `covered glass carport ${carSideDesc}` : '',
-        config.hasCar ? `white SUV parked ${carSideDesc}` : '',
-        config.hasPool ? `small courtyard pool ${poolSideDesc}` : '',
-        config.hasGate ? 'front gate & fence spanning 100% plot width' : 'open frontage',
-        config.hasGarden ? 'modest potted greenery' : '',
-      ]
-        .filter(Boolean)
-        .join(', ')}
-- Lighting: ${config.lighting === 'night' ? 'evening twilight matching the photo with warm house facade lights turned on' : config.lighting === 'sunset' ? 'warm late afternoon golden sunlight' : 'natural daylight matching IMAGE 1'}${customPromptNote?.trim() ? `\n- Additional homeowner styling request: "${customPromptNote.trim()}"` : ''}
-Output ONLY the final photorealistic composited photograph.`;
+      const prompt = buildCompositePrompt(config, has3DRef, hasPreComposite, customPromptNote);
 
-      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
-        { text: prompt },
-        { inlineData: { mimeType, data: base64Data } },
-      ];
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [{ text: prompt }];
+      if (preCompMatch) {
+        parts.push({ inlineData: { mimeType: preCompMatch[1], data: preCompMatch[2] } });
+      }
+      parts.push({ inlineData: { mimeType, data: base64Data } });
       if (ref3DMatch) {
         parts.push({ inlineData: { mimeType: ref3DMatch[1], data: ref3DMatch[2] } });
       }
@@ -1689,6 +1753,7 @@ Output ONLY the final photorealistic composited photograph.`;
         prompt,
         land_photo_url: resolvedLandPhoto,
         house_snapshot_url: houseSnapshotUrl,
+        pre_composite_url: preCompositeUrl,
         design_id: getSavedServerDesignId(),
       });
       if (backendComp) {

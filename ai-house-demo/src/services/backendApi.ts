@@ -264,6 +264,7 @@ export async function callBackendAIComposite(payload: {
   prompt: string;
   land_photo_url: string;
   house_snapshot_url?: string | null;
+  pre_composite_url?: string | null;
   design_id?: string | null;
 }): Promise<BackendAICompositeResponse | null> {
   try {
@@ -289,7 +290,11 @@ export async function callBackendAIComposite(payload: {
       };
     }
     if (!res.ok) return null;
-    return (await res.json()) as BackendAICompositeResponse;
+    const data = (await res.json()) as BackendAICompositeResponse;
+    if (data?.image_url && data.image_url.startsWith('/static/') && API_BASE) {
+      data.image_url = `${API_BASE}${data.image_url}`;
+    }
+    return data;
   } catch {
     return null;
   }

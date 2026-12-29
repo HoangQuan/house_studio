@@ -71,6 +71,7 @@ import {
 } from './data/paintPalettes';
 import { FACADE_STYLE_LABELS, HOUSE_TEMPLATES, HouseTemplate } from './data/houseTemplates';
 import { analyzeInitialDesignPrompt, chatAndPatchHouse, generateLandComposite } from './services/geminiService';
+import { isChatCompositeImageIntent } from './utils/chatIntent';
 import {
   fetchDesignFromBackend,
   fetchPublicCatalogAssets,
@@ -823,6 +824,7 @@ export default function App() {
   ]);
   const [chatInput, setChatInput] = useState('');
   const [isChatLoading, setIsChatLoading] = useState(false);
+  const [isChatGeneratingImage, setIsChatGeneratingImage] = useState(false);
   const [isMobileChatOpen, setIsMobileChatOpen] = useState(false);
   const [unreadMobileChatCount, setUnreadMobileChatCount] = useState(0);
   const [highlightMobileChatFab, setHighlightMobileChatFab] = useState(false);
@@ -1424,19 +1426,34 @@ export default function App() {
     loadLandPhotoFile(file);
   };
 
+  const captureFreshExterior3DSnapshot = async (): Promise<string | null> => {
+    const prevCameraMode = cameraViewMode;
+    if (prevCameraMode !== 'exterior') {
+      setCameraViewMode('exterior');
+      // Wait for React commit + Three.js full exterior rebuild (roof, Tum, upper floors, doors) + 2 painted frames
+      await new Promise((r) => setTimeout(r, 280));
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    } else {
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    }
+    const snapshot =
+      viewerRef.current?.captureSnapshot(true, true) ||
+      viewerRef.current?.captureSnapshot(true, false) ||
+      viewerRef.current?.captureSnapshot(false, true) ||
+      null;
+    if (prevCameraMode !== 'exterior') {
+      setCameraViewMode(prevCameraMode);
+    }
+    return snapshot;
+  };
+
   const handleGenerateComposite = async (switchToCompositeTab = true, forceLocal3DOverlay = false) => {
-    if (!landPhoto) return;
+    const effectiveLandPhoto = landPhoto || createSampleLandPhotoDataUrl(getRecommendedLandPreset(config));
+    if (!effectiveLandPhoto) return;
     setIsGeneratingComposite(true);
     try {
-      // Ensure clean exterior camera angle before capturing 3D house snapshot
-      if (cameraViewMode !== 'exterior') {
-        setCameraViewMode('exterior');
-        await new Promise((r) => setTimeout(r, 140));
-      } else {
-        await new Promise((r) => setTimeout(r, 80));
-      }
-      const snapshot = viewerRef.current?.captureSnapshot(true) || null;
-      const result = await generateLandComposite(landPhoto, snapshot, config, apiKey, forceLocal3DOverlay);
+      const snapshot = await captureFreshExterior3DSnapshot();
+      const result = await generateLandComposite(effectiveLandPhoto, snapshot, config, apiKey, forceLocal3DOverlay);
       if (result.errorNotice) {
         setAiErrorBanner(result.errorNotice);
       } else if (result.usedRealAI) {
@@ -1609,25 +1626,14 @@ export default function App() {
 
     try {
       // Detect architectural render / land-composite image request directly inside AI Chat -> send house structure + 3D snapshot + land photo to Muse AI!
-      const wantsCompositeImage =
-        /(tạo|vẽ|sinh|render|ghép|cho xem|xuất)\s*(?:giúp\s*(?:anh|em|mình|tôi)\s*)?(?:1\s*)?(?:tấm\s*|bức\s*)?(?:ảnh|hình|phối cảnh)|ảnh phối cảnh|phối cảnh thật|ghép.*(?:ảnh đất|mảnh đất|khu đất)/i.test(
-          text
-        );
+      const wantsCompositeImage = isChatCompositeImageIntent(text);
       if (wantsCompositeImage) {
-        // Always capture clean EXTERIOR 3D facade (never cutaway or interior view!)
-        const prevCameraMode = cameraViewMode;
-        if (prevCameraMode !== 'exterior') {
-          setCameraViewMode('exterior');
-          await new Promise((r) => setTimeout(r, 180));
-        } else {
-          await new Promise((r) => setTimeout(r, 60));
-        }
-        const snapshot = viewerRef.current?.captureSnapshot(true) || viewerRef.current?.captureSnapshot(false) || null;
-        if (prevCameraMode !== 'exterior') {
-          setCameraViewMode(prevCameraMode);
-        }
+        setIsChatGeneratingImage(true);
+        // Always capture clean straight-on EXTERIOR 3D facade (never cutaway/interior, zero UI badges!)
+        const snapshot = await captureFreshExterior3DSnapshot();
 
-        const comp = await generateLandComposite(landPhoto, snapshot, config, apiKey, false, text);
+        const effectiveLandPhoto = landPhoto || createSampleLandPhotoDataUrl(getRecommendedLandPreset(config));
+        const comp = await generateLandComposite(effectiveLandPhoto, snapshot, config, apiKey, false, text);
         if (comp.errorNotice) {
           setAiErrorBanner(comp.errorNotice);
         } else if (comp.usedRealAI) {
@@ -1727,6 +1733,7 @@ export default function App() {
       }
     } finally {
       setIsChatLoading(false);
+      setIsChatGeneratingImage(false);
     }
   };
 
@@ -4235,7 +4242,10 @@ export default function App() {
                     ))}
                     {isChatLoading && (
                       <div className="flex items-center gap-2 text-xs text-stone-400">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> AI đang phân tích & cập nhật 3D...
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />{' '}
+                        {isChatGeneratingImage
+                          ? 'AI đang dựng ảnh phối cảnh thực tế trên khu đất...'
+                          : 'AI đang phân tích & cập nhật 3D...'}
                       </div>
                     )}
                   </div>
@@ -4961,7 +4971,10 @@ export default function App() {
                 ))}
                 {isChatLoading && (
                   <div className="flex items-center gap-2 text-xs text-stone-500">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" /> AI đang phân tích &amp; cập nhật 3D...
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />{' '}
+                    {isChatGeneratingImage
+                      ? 'AI đang dựng ảnh phối cảnh thực tế trên khu đất...'
+                      : 'AI đang phân tích & cập nhật 3D...'}
                   </div>
                 )}
               </div>
