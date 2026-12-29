@@ -5363,6 +5363,56 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const floorLayout = buildingLayouts[f];
         const sw = floorLayout?.stairwell;
         const floorCorr = floorLayout?.corridor;
+        // Helper: detects if a local stair edge is flush against an exterior wall OR an enclosed room partition wall.
+        // In real construction, wall-flushed sides of a staircase do NOT get a balustrade/glass railing!
+        const isStairEdgeFlushWithWall = (
+          groupX: number,
+          groupZ: number,
+          rotY: number,
+          lx: number,
+          lz: number,
+          nx: number,
+          nz: number,
+          spanLen: number
+        ): boolean => {
+          const cosR = Math.cos(rotY);
+          const sinR = Math.sin(rotY);
+          const wx = groupX + lx * cosR + lz * sinR;
+          const wz = groupZ - lx * sinR + lz * cosR;
+          const wnx = nx * cosR + nz * sinR;
+          const wnz = -nx * sinR + nz * cosR;
+          const wallTol = 0.48;
+          // 1. Exterior shell walls
+          if (wnx < -0.5 && wx - fLeftX <= wallTol) return true;
+          if (wnx > 0.5 && fRightX - wx <= wallTol) return true;
+          if (wnz < -0.5 && wz - fBackZ <= wallTol) return true;
+          if (wnz > 0.5 && fFrontZ - wz <= wallTol) return true;
+          // 2. Enclosed room partition walls on the same floor
+          const openTypes = new Set(['living', 'kitchen', 'hallway', 'balcony', 'skylight']);
+          const roomsOnFloor = floorLayout?.rooms || [];
+          const halfSpan = Math.max(0.25, spanLen / 2);
+          for (const rm of roomsOnFloor) {
+            if (openTypes.has(rm.type)) continue;
+            const rMinX = rm.cx - rm.width / 2;
+            const rMaxX = rm.cx + rm.width / 2;
+            const rMinZ = rm.cz - rm.depth / 2;
+            const rMaxZ = rm.cz + rm.depth / 2;
+            if (wnx < -0.5 && wx >= rMaxX - 0.15 && wx - rMaxX <= wallTol) {
+              const ov = Math.min(wz + halfSpan, rMaxZ) - Math.max(wz - halfSpan, rMinZ);
+              if (ov >= Math.min(0.65, spanLen * 0.48)) return true;
+            } else if (wnx > 0.5 && wx <= rMinX + 0.15 && rMinX - wx <= wallTol) {
+              const ov = Math.min(wz + halfSpan, rMaxZ) - Math.max(wz - halfSpan, rMinZ);
+              if (ov >= Math.min(0.65, spanLen * 0.48)) return true;
+            } else if (wnz < -0.5 && wz >= rMaxZ - 0.15 && wz - rMaxZ <= wallTol) {
+              const ov = Math.min(wx + halfSpan, rMaxX) - Math.max(wx - halfSpan, rMinX);
+              if (ov >= Math.min(0.65, spanLen * 0.48)) return true;
+            } else if (wnz > 0.5 && wz <= rMinZ + 0.15 && rMinZ - wz <= wallTol) {
+              const ov = Math.min(wx + halfSpan, rMaxX) - Math.max(wx - halfSpan, rMinX);
+              if (ov >= Math.min(0.65, spanLen * 0.48)) return true;
+            }
+          }
+          return false;
+        };
         if (floors > 1 && sw && f < floors - 1) {
           const stairGroup = new THREE.Group();
           // Determine entry direction so Flight 1 ALWAYS opens directly onto the corridor/hallway (never into a solid wall!)
@@ -5440,18 +5490,26 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               : new THREE.MeshStandardMaterial({ color: treadColor, roughness: 0.68, metalness: 0.05 });
 
           const railingType = config.stairRailing || 'glass';
-          const railColorHex = interiorCfg.stairRailingColor || (railingType === 'wood' ? '#9C663B' : '#26292E');
+          const railColorHex =
+            interiorCfg.stairRailingColor ||
+            (railingType === 'wood' ? '#9C663B' : railingType === 'glass' ? '#A96E3C' : '#26292E');
           const handrailMat = new THREE.MeshStandardMaterial({
             color: railColorHex,
-            roughness: railingType === 'wood' ? 0.68 : 0.38,
-            metalness: railingType === 'wood' ? 0.05 : 0.6,
+            roughness: railingType === 'metal' ? 0.34 : 0.56,
+            metalness: railingType === 'metal' ? 0.65 : 0.08,
           });
+          const inoxPostMat = new THREE.MeshStandardMaterial({
+            color: '#CBD5E1',
+            roughness: 0.22,
+            metalness: 0.85,
+          });
+          const railPostMat = railingType === 'glass' ? inoxPostMat : handrailMat;
           const stairGlassMat = new THREE.MeshStandardMaterial({
             color: '#88C8E8',
             transparent: true,
-            opacity: 0.46,
+            opacity: 0.44,
             roughness: 0.08,
-            metalness: 0.3,
+            metalness: 0.28,
             side: THREE.DoubleSide,
           });
 
@@ -5542,44 +5600,193 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             }
           }
 
-          // --- REAL SLOPED RAILINGS ALONG BOTH FLIGHTS + MID-LANDING GUARD ---
+          // --- REAL ARCHITECTURAL RAILINGS + HANDRAILS + NEWEL POSTS + BALUSTERS ON BOTH SIDES OF BOTH FLIGHTS + LANDING ---
           if (railingType !== 'none') {
-            const railH = 0.88;
-            const r1X = f1X + flightW / 2 - 0.02;
-            const r1Y = 0.12 + halfRise / 2 + railH / 2;
-            const r1Z = frontStartZ - flightRun / 2;
-            const hr1 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, slopeLen), handrailMat);
-            hr1.position.set(r1X, r1Y + railH / 2, r1Z);
-            hr1.rotation.x = slopeAngle;
-            tagStairSelect(hr1);
-            stairGroup.add(hr1);
-            if (railingType === 'glass') {
-              const gp1 = new THREE.Mesh(new THREE.BoxGeometry(0.025, railH - 0.08, slopeLen), stairGlassMat);
-              gp1.position.set(r1X, r1Y, r1Z);
-              gp1.rotation.x = slopeAngle;
-              tagStairSelect(gp1);
-              stairGroup.add(gp1);
+            const railH = 0.9;
+            const hrW = 0.075;
+            const hrH = 0.065;
+            const newelSize = railingType === 'wood' ? 0.1 : 0.068;
+
+            const addNewelPost = (px: number, baseY: number, pz: number) => {
+              addBox(stairGroup, newelSize, railH + 0.05, newelSize, px, baseY + (railH + 0.05) / 2, pz, railPostMat, undefined, 'staircase');
+              // Decorative cap on top of newel post
+              addBox(
+                stairGroup,
+                newelSize + 0.025,
+                0.035,
+                newelSize + 0.025,
+                px,
+                baseY + railH + 0.065,
+                pz,
+                handrailMat,
+                undefined,
+                'staircase'
+              );
+            };
+
+            const addSlopedFlightRailing = (
+              xPos: number,
+              yStart: number,
+              yEnd: number,
+              zStart: number,
+              zEnd: number
+            ) => {
+              const dz = zEnd - zStart;
+              const dy = yEnd - yStart;
+              const len = Math.hypot(dz, dy);
+              // Rotation around X: positive slopeAngle tilts -Z upward when dz < 0, negative when dz > 0
+              const pitch = Math.atan2(dy, Math.abs(dz)) * (dz < 0 ? 1 : -1);
+              const midY = (yStart + yEnd) / 2;
+              const midZ = (zStart + zEnd) / 2;
+
+              // Substantial continuous sloped handrail bar ("tay vịn cầu thang")
+              const hr = new THREE.Mesh(new THREE.BoxGeometry(hrW, hrH, len + 0.06), handrailMat);
+              hr.position.set(xPos, midY + railH, midZ);
+              hr.rotation.x = pitch;
+              tagStairSelect(hr);
+              stairGroup.add(hr);
+
+              // Start, mid, and end newel / stanchion posts
+              addNewelPost(xPos, yStart, zStart);
+              addNewelPost(xPos, yEnd, zEnd);
+
+              if (railingType === 'glass') {
+                // Tempered glass balustrade panel + intermediate inox stanchion post
+                const gp = new THREE.Mesh(new THREE.BoxGeometry(0.028, railH - 0.12, len - 0.04), stairGlassMat);
+                gp.position.set(xPos, midY + railH / 2 + 0.02, midZ);
+                gp.rotation.x = pitch;
+                tagStairSelect(gp);
+                stairGroup.add(gp);
+                addBox(stairGroup, 0.045, railH, 0.045, xPos, midY + railH / 2, midZ, inoxPostMat, undefined, 'staircase');
+              } else {
+                // Vertical balusters ("con tiện gỗ / sắt") anchored cleanly on every step + bottom rail
+                const balSize = railingType === 'wood' ? 0.042 : 0.026;
+                const balCount = stepsPerFlight;
+                for (let bi = 1; bi < balCount; bi++) {
+                  const t = bi / balCount;
+                  const by = yStart + dy * t;
+                  const bz = zStart + dz * t;
+                  addBox(stairGroup, balSize, railH, balSize, xPos, by + railH / 2, bz, railPostMat, undefined, 'staircase');
+                }
+                const bottomBar = new THREE.Mesh(new THREE.BoxGeometry(balSize + 0.015, 0.035, len), railPostMat);
+                bottomBar.position.set(xPos, midY + 0.14, midZ);
+                bottomBar.rotation.x = pitch;
+                tagStairSelect(bottomBar);
+                stairGroup.add(bottomBar);
+                if (railingType === 'metal') {
+                  const midBar = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.026, len), railPostMat);
+                  midBar.position.set(xPos, midY + railH * 0.55, midZ);
+                  midBar.rotation.x = pitch;
+                  tagStairSelect(midBar);
+                  stairGroup.add(midBar);
+                }
+              }
+            };
+
+            const f1ZStart = frontStartZ;
+            const f1ZEnd = frontStartZ - flightRun;
+            const f2ZStart = -boxD / 2 + landingD;
+            const f2ZEnd = f2ZStart + flightRun;
+            const stairRotY = stairGroup.rotation.y;
+
+            // Detect which outer edges of the staircase sit flush against an exterior or room partition wall
+            const f1OuterTouchesWall = isStairEdgeFlushWithWall(
+              posX,
+              sw.cz,
+              stairRotY,
+              f1X - flightW / 2,
+              (f1ZStart + f1ZEnd) / 2,
+              -1,
+              0,
+              flightRun
+            );
+            const f2OuterTouchesWall = isStairEdgeFlushWithWall(
+              posX,
+              sw.cz,
+              stairRotY,
+              f2X + flightW / 2,
+              (f2ZStart + f2ZEnd) / 2,
+              1,
+              0,
+              flightRun
+            );
+            const landBackTouchesWall = isStairEdgeFlushWithWall(
+              posX,
+              sw.cz,
+              stairRotY,
+              0,
+              -boxD / 2,
+              0,
+              -1,
+              boxW
+            );
+            const landLeftTouchesWall =
+              f1OuterTouchesWall ||
+              isStairEdgeFlushWithWall(posX, sw.cz, stairRotY, -boxW / 2, landingCenterZ, -1, 0, landingD);
+            const landRightTouchesWall =
+              f2OuterTouchesWall ||
+              isStairEdgeFlushWithWall(posX, sw.cz, stairRotY, boxW / 2, landingCenterZ, 1, 0, landingD);
+
+            // Flight 1: inner void edge ALWAYS has railing; outer edge ONLY when NOT flush against a wall
+            addSlopedFlightRailing(f1X + flightW / 2 - 0.03, 0.12, 0.12 + halfRise, f1ZStart, f1ZEnd);
+            if (!f1OuterTouchesWall) {
+              addSlopedFlightRailing(f1X - flightW / 2 + 0.03, 0.12, 0.12 + halfRise, f1ZStart, f1ZEnd);
             }
 
-            const r2X = f2X - flightW / 2 + 0.02;
-            const r2Y = 0.12 + halfRise + halfRise / 2 + railH / 2;
-            const r2Z = frontStartZ - flightRun / 2;
-            const hr2 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, slopeLen), handrailMat);
-            hr2.position.set(r2X, r2Y + railH / 2, r2Z);
-            hr2.rotation.x = -slopeAngle;
-            tagStairSelect(hr2);
-            stairGroup.add(hr2);
-            if (railingType === 'glass') {
-              const gp2 = new THREE.Mesh(new THREE.BoxGeometry(0.025, railH - 0.08, slopeLen), stairGlassMat);
-              gp2.position.set(r2X, r2Y, r2Z);
-              gp2.rotation.x = -slopeAngle;
-              tagStairSelect(gp2);
-              stairGroup.add(gp2);
+            // Flight 2: inner void edge ALWAYS has railing; outer edge ONLY when NOT flush against a wall
+            addSlopedFlightRailing(f2X - flightW / 2 + 0.03, 0.12 + halfRise, 0.12 + halfRise * 2, f2ZStart, f2ZEnd);
+            if (!f2OuterTouchesWall) {
+              addSlopedFlightRailing(f2X + flightW / 2 - 0.03, 0.12 + halfRise, 0.12 + halfRise * 2, f2ZStart, f2ZEnd);
             }
 
-            addBox(stairGroup, boxW, 0.05, 0.05, 0, 0.12 + halfRise + railH, -boxD / 2 + 0.04, handrailMat, undefined, 'staircase');
-            if (railingType === 'glass') {
-              addBox(stairGroup, boxW - 0.08, railH - 0.08, 0.025, 0, 0.12 + halfRise + railH / 2, -boxD / 2 + 0.04, stairGlassMat, undefined, 'staircase');
+            // Mid-Landing handrail + posts + infill ONLY on edges NOT flush against a wall
+            const landY = 0.12 + halfRise;
+            const landBackZ = -boxD / 2 + 0.05;
+            const landLeftX = -boxW / 2 + 0.05;
+            const landRightX = boxW / 2 - 0.05;
+            const balSize = railingType === 'wood' ? 0.042 : 0.026;
+
+            if (!landBackTouchesWall) {
+              addBox(stairGroup, boxW - 0.04, hrH, hrW, 0, landY + railH, landBackZ, handrailMat, undefined, 'staircase');
+              if (railingType === 'glass') {
+                addBox(stairGroup, boxW - 0.12, railH - 0.12, 0.028, 0, landY + railH / 2 + 0.02, landBackZ, stairGlassMat, undefined, 'staircase');
+              } else {
+                const backBals = Math.max(4, Math.round(boxW / 0.24));
+                for (let bi = 1; bi < backBals; bi++) {
+                  const bx = landLeftX + ((landRightX - landLeftX) * bi) / backBals;
+                  addBox(stairGroup, balSize, railH, balSize, bx, landY + railH / 2, landBackZ, railPostMat, undefined, 'staircase');
+                }
+              }
+            }
+            if (!landLeftTouchesWall) {
+              addBox(stairGroup, hrW, hrH, landingD, landLeftX, landY + railH, landingCenterZ, handrailMat, undefined, 'staircase');
+              if (railingType === 'glass') {
+                addBox(stairGroup, 0.028, railH - 0.12, landingD - 0.08, landLeftX, landY + railH / 2 + 0.02, landingCenterZ, stairGlassMat, undefined, 'staircase');
+              } else {
+                const sideBals = Math.max(2, Math.round(landingD / 0.24));
+                for (let si = 1; si < sideBals; si++) {
+                  const sz = landBackZ + ((landingD - 0.08) * si) / sideBals;
+                  addBox(stairGroup, balSize, railH, balSize, landLeftX, landY + railH / 2, sz, railPostMat, undefined, 'staircase');
+                }
+              }
+            }
+            if (!landRightTouchesWall) {
+              addBox(stairGroup, hrW, hrH, landingD, landRightX, landY + railH, landingCenterZ, handrailMat, undefined, 'staircase');
+              if (railingType === 'glass') {
+                addBox(stairGroup, 0.028, railH - 0.12, landingD - 0.08, landRightX, landY + railH / 2 + 0.02, landingCenterZ, stairGlassMat, undefined, 'staircase');
+              } else {
+                const sideBals = Math.max(2, Math.round(landingD / 0.24));
+                for (let si = 1; si < sideBals; si++) {
+                  const sz = landBackZ + ((landingD - 0.08) * si) / sideBals;
+                  addBox(stairGroup, balSize, railH, balSize, landRightX, landY + railH / 2, sz, railPostMat, undefined, 'staircase');
+                }
+              }
+            }
+            if (!landBackTouchesWall || !landLeftTouchesWall) {
+              addNewelPost(landLeftX, landY, landBackZ);
+            }
+            if (!landBackTouchesWall || !landRightTouchesWall) {
+              addNewelPost(landRightX, landY, landBackZ);
             }
           }
 
@@ -5677,12 +5884,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               : '#C99B6B');
           const treadMat = new THREE.MeshStandardMaterial({ color: treadColor, roughness: 0.55, metalness: 0.12 });
           const railingType = config.stairRailing || 'glass';
-          const railColorHex = interiorCfg.stairRailingColor || (railingType === 'wood' ? '#9C663B' : '#26292E');
-          const handrailMat = new THREE.MeshStandardMaterial({ color: railColorHex, roughness: 0.4, metalness: 0.5 });
+          const railColorHex =
+            interiorCfg.stairRailingColor ||
+            (railingType === 'wood' ? '#9C663B' : railingType === 'glass' ? '#A96E3C' : '#26292E');
+          const handrailMat = new THREE.MeshStandardMaterial({
+            color: railColorHex,
+            roughness: railingType === 'metal' ? 0.34 : 0.56,
+            metalness: railingType === 'metal' ? 0.65 : 0.08,
+          });
+          const arrInoxMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.22, metalness: 0.85 });
+          const arrPostMat = railingType === 'glass' ? arrInoxMat : handrailMat;
           const stairGlassMat = new THREE.MeshStandardMaterial({
             color: '#88C8E8',
             transparent: true,
-            opacity: 0.45,
+            opacity: 0.44,
             roughness: 0.08,
             side: THREE.DoubleSide,
           });
@@ -5702,20 +5917,74 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           // Arrival threshold strip at the open front landing side (+Z)
           addBox(arrivalGroup, boxW + 0.1, 0.03, 0.28, 0, 0.14, boxD / 2 + 0.14, treadMat, undefined, 'staircase');
 
-          // 3-sided safety railing around the stairwell drop (Left, Right, Back — Front arrival stays OPEN!)
+          // Safety railing ONLY on open drop sides around stairwell (skip edges flush against exterior or enclosed room walls; Front arrival stays OPEN!)
           if (railingType !== 'none') {
-            const railH = 0.9;
-            // Back rail
-            addBox(arrivalGroup, boxW, 0.05, 0.05, 0, 0.14 + railH, -boxD / 2, handrailMat, undefined, 'staircase');
-            // Left rail
-            addBox(arrivalGroup, 0.05, 0.05, boxD, -boxW / 2, 0.14 + railH, 0, handrailMat, undefined, 'staircase');
-            // Right rail
-            addBox(arrivalGroup, 0.05, 0.05, boxD, boxW / 2, 0.14 + railH, 0, handrailMat, undefined, 'staircase');
-            if (railingType === 'glass') {
-              addBox(arrivalGroup, boxW - 0.06, railH - 0.08, 0.025, 0, 0.14 + railH / 2, -boxD / 2, stairGlassMat, undefined, 'staircase');
-              addBox(arrivalGroup, 0.025, railH - 0.08, boxD - 0.06, -boxW / 2, 0.14 + railH / 2, 0, stairGlassMat, undefined, 'staircase');
-              addBox(arrivalGroup, 0.025, railH - 0.08, boxD - 0.06, boxW / 2, 0.14 + railH / 2, 0, stairGlassMat, undefined, 'staircase');
+            const railH = 0.92;
+            const hrW = 0.075;
+            const hrH = 0.065;
+            const postSz = railingType === 'wood' ? 0.1 : 0.068;
+            const arrBackWall = isStairEdgeFlushWithWall(posX, sw.cz, exitRotY, 0, -boxD / 2, 0, -1, boxW);
+            const arrLeftWall = isStairEdgeFlushWithWall(posX, sw.cz, exitRotY, -boxW / 2, 0, -1, 0, boxD);
+            const arrRightWall = isStairEdgeFlushWithWall(posX, sw.cz, exitRotY, boxW / 2, 0, 1, 0, boxD);
+            const balSz = railingType === 'wood' ? 0.042 : 0.026;
+
+            if (!arrBackWall) {
+              addBox(arrivalGroup, boxW + 0.04, hrH, hrW, 0, 0.14 + railH, -boxD / 2, handrailMat, undefined, 'staircase');
+              if (railingType === 'glass') {
+                addBox(arrivalGroup, boxW - 0.1, railH - 0.12, 0.028, 0, 0.14 + railH / 2 + 0.02, -boxD / 2, stairGlassMat, undefined, 'staircase');
+              } else {
+                const backCnt = Math.max(4, Math.round(boxW / 0.24));
+                for (let bi = 1; bi < backCnt; bi++) {
+                  const bx = -boxW / 2 + (boxW * bi) / backCnt;
+                  addBox(arrivalGroup, balSz, railH, balSz, bx, 0.14 + railH / 2, -boxD / 2, arrPostMat, undefined, 'staircase');
+                }
+                if (railingType === 'metal') {
+                  addBox(arrivalGroup, boxW, 0.026, 0.026, 0, 0.14 + railH * 0.55, -boxD / 2, arrPostMat, undefined, 'staircase');
+                }
+              }
             }
+            if (!arrLeftWall) {
+              addBox(arrivalGroup, hrW, hrH, boxD + 0.04, -boxW / 2, 0.14 + railH, 0, handrailMat, undefined, 'staircase');
+              if (railingType === 'glass') {
+                addBox(arrivalGroup, 0.028, railH - 0.12, boxD - 0.1, -boxW / 2, 0.14 + railH / 2 + 0.02, 0, stairGlassMat, undefined, 'staircase');
+              } else {
+                const sideCnt = Math.max(4, Math.round(boxD / 0.24));
+                for (let si = 1; si < sideCnt; si++) {
+                  const sz = -boxD / 2 + (boxD * si) / sideCnt;
+                  addBox(arrivalGroup, balSz, railH, balSz, -boxW / 2, 0.14 + railH / 2, sz, arrPostMat, undefined, 'staircase');
+                }
+                if (railingType === 'metal') {
+                  addBox(arrivalGroup, 0.026, 0.026, boxD, -boxW / 2, 0.14 + railH * 0.55, 0, arrPostMat, undefined, 'staircase');
+                }
+              }
+            }
+            if (!arrRightWall) {
+              addBox(arrivalGroup, hrW, hrH, boxD + 0.04, boxW / 2, 0.14 + railH, 0, handrailMat, undefined, 'staircase');
+              if (railingType === 'glass') {
+                addBox(arrivalGroup, 0.028, railH - 0.12, boxD - 0.1, boxW / 2, 0.14 + railH / 2 + 0.02, 0, stairGlassMat, undefined, 'staircase');
+              } else {
+                const sideCnt = Math.max(4, Math.round(boxD / 0.24));
+                for (let si = 1; si < sideCnt; si++) {
+                  const sz = -boxD / 2 + (boxD * si) / sideCnt;
+                  addBox(arrivalGroup, balSz, railH, balSz, boxW / 2, 0.14 + railH / 2, sz, arrPostMat, undefined, 'staircase');
+                }
+                if (railingType === 'metal') {
+                  addBox(arrivalGroup, 0.026, 0.026, boxD, boxW / 2, 0.14 + railH * 0.55, 0, arrPostMat, undefined, 'staircase');
+                }
+              }
+            }
+            // Corner newel posts ONLY at corners connected to at least one drawn guard rail
+            const arrCorners: Array<[number, number, boolean]> = [
+              [-boxW / 2, -boxD / 2, !arrBackWall || !arrLeftWall],
+              [boxW / 2, -boxD / 2, !arrBackWall || !arrRightWall],
+              [-boxW / 2, boxD / 2, !arrLeftWall],
+              [boxW / 2, boxD / 2, !arrRightWall],
+            ];
+            arrCorners.forEach(([px, pz, showPost]) => {
+              if (!showPost) return;
+              addBox(arrivalGroup, postSz, railH + 0.04, postSz, px, 0.14 + (railH + 0.04) / 2, pz, arrPostMat, undefined, 'staircase');
+              addBox(arrivalGroup, postSz + 0.025, 0.035, postSz + 0.025, px, 0.14 + railH + 0.055, pz, handrailMat, undefined, 'staircase');
+            });
           }
           houseGroup.add(arrivalGroup);
 
@@ -8664,7 +8933,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             addCatBox(eW, 0.22, 0.08, 0, 0.1 + dH + 0.11, eD / 2 - 0.02, itemColorMat);
             addCatBox(0.24, 0.09, 0.03, 0, 0.1 + dH + 0.11, eD / 2 + 0.03, ledMat);
           } else if (item.kind === 'stair-compact') {
-            // Compact 8-step trial staircase with glass railing for testing placement
+            // Compact 8-step trial staircase with full wood handrails, newel posts & glass balustrades on BOTH sides
             const steps = 8;
             for (let s = 0; s < steps; s++) {
               addCatBox(1.05, 0.08, 0.28, 0, 0.22 + s * 0.28, 0.98 - s * 0.28, itemColorMat);
@@ -8675,8 +8944,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               opacity: 0.42,
               roughness: 0.1,
             });
-            const rMesh = addCatBox(0.03, 0.9, 2.35, 0.52, 1.35, 0, railGlass);
-            rMesh.rotation.x = Math.atan2(steps * 0.28, steps * 0.28);
+            const compactRailMat = new THREE.MeshStandardMaterial({ color: '#A96E3C', roughness: 0.55 });
+            const compactPostMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.25, metalness: 0.8 });
+            const slope = Math.atan2(steps * 0.28, steps * 0.28);
+            const runLen = Math.hypot(steps * 0.28, steps * 0.28);
+            [-0.5, 0.5].forEach((sx) => {
+              const gPanel = addCatBox(0.028, 0.82, runLen, sx, 1.55, 0, railGlass);
+              gPanel.rotation.x = slope;
+              const hrBar = addCatBox(0.07, 0.06, runLen + 0.06, sx, 2.0, 0, compactRailMat);
+              hrBar.rotation.x = slope;
+              addCatBox(0.065, 0.92, 0.065, sx, 0.68, 0.98, compactPostMat);
+              addCatBox(0.065, 0.92, 0.065, sx, 0.68 + (steps - 1) * 0.28, 0.98 - (steps - 1) * 0.28, compactPostMat);
+            });
           }
 
           houseGroup.add(catGroup);
