@@ -73,3 +73,268 @@
 .ai-cta-btn-active {
   animation: aiBtnPulseGlow 1.5s ease-in-out infinite;
 }
+
+/* ==================== AI ARCHITECT HOLOGRAPHIC DESIGNING OVERLAY ==================== */
+@keyframes aiOverlayFadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes aiBlueprintGridDrift {
+  0% {
+    background-position: 0 0, 0 0;
+  }
+  100% {
+    background-position: 48px 48px, 48px 48px;
+  }
+}
+
+@keyframes aiOrbitSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes aiOrbitSpinReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes aiLaserSweep {
+  0% {
+    transform: translateY(84px);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.95;
+  }
+  50% {
+    transform: translateY(-96px);
+    opacity: 0.95;
+  }
+  62% {
+    opacity: 0;
+  }
+  100% {
+    transform: translateY(84px);
+    opacity: 0;
+  }
+}
+
+@keyframes aiDrawStroke {
+  0% {
+    stroke-dashoffset: 420;
+    opacity: 0.25;
+  }
+  28%,
+  85% {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.85;
+  }
+}
+
+@keyframes aiIsoFloor1 {
+  0%,
+  6% {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+  22%,
+  86% {
+    transform: translateY(0px);
+    opacity: 1;
+  }
+  96%,
+  100% {
+    transform: translateY(0px);
+    opacity: 0.72;
+  }
+}
+
+@keyframes aiIsoFloor2 {
+  0%,
+  18% {
+    transform: translateY(-18px);
+    opacity: 0;
+  }
+  36%,
+  86% {
+    transform: translateY(0px);
+    opacity: 1;
+  }
+  96%,
+  100% {
+    transform: translateY(0px);
+    opacity: 0.72;
+  }
+}
+
+@keyframes aiIsoRoof {
+  0%,
+  32% {
+    transform: translateY(-28px);
+    opacity: 0;
+  }
+  50%,
+  86% {
+    transform: translateY(0px);
+    opacity: 1;
+  }
+  96%,
+  100% {
+    transform: translateY(0px);
+    opacity: 0.78;
+  }
+}
+
+@keyframes aiWindowPulse {
+  0%,
+  44% {
+    opacity: 0.15;
+  }
+  58% {
+    opacity: 1;
+  }
+  74% {
+    opacity: 0.65;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.4;
+  }
+}
+
+@keyframes aiFloatHud {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes aiSparkRise {
+  0% {
+    transform: translateY(18px) scale(0.4);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(-48px) scale(1.1);
+    opacity: 0;
+  }
+}
+
+@keyframes aiEqBar {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes aiProgressGlow {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.ai-overlay-enter {
+  animation: aiOverlayFadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.ai-blueprint-bg {
+  background-image:
+    linear-gradient(to right, rgba(251, 191, 36, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(56, 189, 248, 0.07) 1px, transparent 1px);
+  background-size: 36px 36px;
+  animation: aiBlueprintGridDrift 12s linear infinite;
+}
+
+.ai-orbit-slow {
+  transform-origin: 200px 150px;
+  animation: aiOrbitSpin 22s linear infinite;
+}
+
+.ai-orbit-reverse {
+  transform-origin: 200px 150px;
+  animation: aiOrbitSpinReverse 15s linear infinite;
+}
+
+.ai-laser-beam {
+  animation: aiLaserSweep 4.2s ease-in-out infinite;
+}
+
+.ai-draw-stroke {
+  stroke-dasharray: 420;
+  animation: aiDrawStroke 5.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.ai-iso-floor-1 {
+  animation: aiIsoFloor1 5.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.ai-iso-floor-2 {
+  animation: aiIsoFloor2 5.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.ai-iso-roof {
+  animation: aiIsoRoof 5.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.ai-win-glow {
+  animation: aiWindowPulse 5.5s ease-in-out infinite;
+}
+
+.ai-float-hud {
+  animation: aiFloatHud 3.4s ease-in-out infinite;
+}
+
+.ai-float-hud-delayed {
+  animation: aiFloatHud 3.9s ease-in-out 0.9s infinite;
+}
+
+.ai-spark {
+  animation: aiSparkRise 3.2s ease-out infinite;
+}
+
+.ai-eq-bar {
+  transform-origin: bottom;
+  animation: aiEqBar 0.9s ease-in-out infinite;
+}
+
+.ai-progress-sheen::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  animation: aiProgressGlow 1.6s ease-in-out infinite;
+}

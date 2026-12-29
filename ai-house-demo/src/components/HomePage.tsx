@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Crown,
   Eye,
+  HardHat,
   Heart,
   Layers,
   LogIn,
@@ -37,6 +38,7 @@ interface HomePageProps {
   onOpenAbout: () => void;
   onOpenLogin: () => void;
   onOpenAdmin: () => void;
+  onOpenCompanyPortal?: () => void;
   onOpenProfile: () => void;
 }
 
@@ -68,6 +70,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onOpenAbout,
   onOpenLogin,
   onOpenAdmin,
+  onOpenCompanyPortal,
   onOpenProfile,
 }) => {
   const [filter, setFilter] = useState<'all' | 'curved' | 'townhouse' | 'villa'>('all');
@@ -167,11 +170,22 @@ export const HomePage: React.FC<HomePageProps> = ({
           </nav>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {currentUser && (currentUser.role === 'ADMIN' || currentUser.role === 'COMPANY_ADMIN') && (
+            {currentUser && (currentUser.role === 'ADMIN' || currentUser.role === 'COMPANY_ADMIN') && onOpenCompanyPortal && (
+              <button
+                type="button"
+                onClick={onOpenCompanyPortal}
+                title="Quản lý Công trình, Tiến độ & Sổ thu chi"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-stone-950 border border-amber-500/40 text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
+              >
+                <HardHat className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Công trình</span>
+              </button>
+            )}
+            {currentUser && currentUser.role === 'ADMIN' && (
               <button
                 type="button"
                 onClick={onOpenAdmin}
-                title="Quản trị hệ thống"
+                title="Quản trị hệ thống (Chỉ ADMIN)"
                 className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Shield className="w-3.5 h-3.5 shrink-0" />

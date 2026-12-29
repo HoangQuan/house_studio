@@ -6,12 +6,14 @@ import {
   Building2,
   Calculator,
   CheckCircle2,
+  Crown,
   Edit3,
   Eye,
   EyeOff,
   ExternalLink,
   FolderKanban,
   Globe,
+  HardHat,
   Heart,
   Loader2,
   Lock,
@@ -62,6 +64,8 @@ import {
 } from '../services/authApi';
 
 import { ROOF_TUM_BLOCK_PRESETS, validateRoofTumBlocks } from '../utils/roofTumBlocks';
+import { AdminAsset3DPreviewModal, AdminPreviewableAsset } from './AdminAsset3DPreviewModal';
+import { AdminPlanMatrixTab } from './AdminPlanMatrixTab';
 
 const parseUtcMs = (iso?: string | null): number => {
   if (!iso) return 0;
@@ -83,9 +87,10 @@ interface AdminPageProps {
   onOpenLogin: () => void;
   onLogout: () => void;
   onEditTemplateInStudio?: (tpl: AdminTemplateItem) => void;
+  onOpenCompanyPortal?: () => void;
 }
 
-type AdminTab = 'templates' | 'catalog' | 'pricing' | 'designs' | 'users' | 'logs';
+type AdminTab = 'templates' | 'catalog' | 'pricing' | 'designs' | 'users' | 'plans' | 'logs';
 
 // Locale-safe decimal input: accepts BOTH dot (10.25) and comma (10,25) without browser vi-VN resetting to 025!
 const DecimalInput: React.FC<{
@@ -163,6 +168,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   onOpenLogin,
   onLogout,
   onEditTemplateInStudio,
+  onOpenCompanyPortal,
 }) => {
   const [tab, setTab] = useState<AdminTab>('templates');
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -270,6 +276,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   // Edit modals state
   const [editingTpl, setEditingTpl] = useState<Partial<AdminTemplateItem> | null>(null);
   const [editingCat, setEditingCat] = useState<Partial<AdminCatalogItem> | null>(null);
+  const [preview3DAsset, setPreview3DAsset] = useState<AdminPreviewableAsset | null>(null);
   const [repeatInputText, setRepeatInputText] = useState<string>('');
   const [metaJsonDraft, setMetaJsonDraft] = useState<string>('');
   const [metaJsonError, setMetaJsonError] = useState<string | null>(null);
@@ -302,7 +309,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   });
   const [selectedLog, setSelectedLog] = useState<AdminAILogItem | null>(null);
 
-  const isAuthorized = currentUser && (currentUser.role === 'ADMIN' || currentUser.role === 'COMPANY_ADMIN');
+  const isAuthorized = Boolean(currentUser && currentUser.role === 'ADMIN');
 
   const loadData = useCallback(async () => {
     if (!isAuthorized) return;
@@ -343,25 +350,45 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     loadData();
   }, [loadData]);
 
-  if (!isAuthorized) {
+  if (!isAuthorized || !currentUser) {
     return (
       <div className="min-h-screen bg-[#FAF8F4] flex flex-col items-center justify-center p-6 text-center space-y-4">
         <div className="w-14 h-14 rounded-2xl bg-stone-900 text-amber-400 flex items-center justify-center shadow-md">
           <Shield className="w-7 h-7" />
         </div>
-        <h1 className="text-xl font-extrabold text-stone-900">Trang Quản trị Ngôi Nhà Số</h1>
-        <p className="text-sm text-stone-600 max-w-md">
-          Vui lòng đăng nhập bằng tài khoản <strong>ADMIN</strong> hoặc <strong>COMPANY_ADMIN</strong> để quản lý mẫu nhà,
-          vật phẩm 3D, người dùng và lịch sử gọi AI.
+        <h1 className="text-xl font-extrabold text-stone-900">Trang Quản trị Hệ thống Ngôi Nhà Số</h1>
+        <p className="text-sm text-stone-600 max-w-md leading-relaxed">
+          {currentUser?.role === 'COMPANY_ADMIN' ? (
+            <>
+              Trang Quản trị Hệ thống chỉ dành cho <strong>Quản trị viên hệ thống</strong>. Tài khoản{' '}
+              <strong>Công ty / Nhà thầu</strong> vui lòng quản lý công trình, khách hàng, nhà cung cấp và đơn giá riêng tại{' '}
+              <strong>Cổng Quản lý Công trình</strong>.
+            </>
+          ) : (
+            <>
+              Vui lòng đăng nhập bằng tài khoản <strong>Quản trị viên hệ thống</strong> để quản lý mẫu nhà, vật phẩm 3D, người dùng, gói dịch vụ và lịch sử hoạt động.
+            </>
+          )}
         </p>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenLogin}
-            className="px-5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer"
-          >
-            Đăng nhập ngay
-          </button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {currentUser?.role === 'COMPANY_ADMIN' && onOpenCompanyPortal ? (
+            <button
+              type="button"
+              onClick={onOpenCompanyPortal}
+              className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-stone-950 text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5 shadow-sm"
+            >
+              <HardHat className="w-4 h-4" />
+              Mở Cổng Quản lý Công trình
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenLogin}
+              className="px-5 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer"
+            >
+              Đăng nhập tài khoản ADMIN
+            </button>
+          )}
           <button
             type="button"
             onClick={onBackHome}
@@ -505,6 +532,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           </div>
 
           <div className="flex items-center gap-2 text-xs">
+            {onOpenCompanyPortal && (
+              <button
+                type="button"
+                onClick={onOpenCompanyPortal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-stone-950 font-extrabold transition-colors cursor-pointer shadow-xs"
+              >
+                <HardHat className="w-3.5 h-3.5" />
+                <span>Quản lý Công trình</span>
+              </button>
+            )}
             <span className="hidden sm:inline text-stone-300">{currentUser.email}</span>
             <button
               type="button"
@@ -566,6 +603,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 ['pricing', Calculator, 'Đơn giá & Dự toán'],
                 ['designs', FolderKanban, `Thiết kế (${stats?.total_designs ?? designs.length})`],
                 ['users', Users, 'Người dùng'],
+                ...(currentUser.role === 'ADMIN' ? ([['plans', Crown, 'Gói & Ma trận quyền']] as const) : []),
                 ['logs', Activity, 'Lịch sử AI Logs'],
               ] as const
             ).map(([id, Icon, lbl]) => (
@@ -587,7 +625,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {tab !== 'logs' && (
+            {tab !== 'logs' && tab !== 'plans' && (
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -825,6 +863,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           </div>
         )}
 
+        {/* ==================== TAB: PLANS & FEATURE MATRIX (SUPER ADMIN ONLY) ==================== */}
+        {tab === 'plans' && currentUser.role === 'ADMIN' && <AdminPlanMatrixTab />}
+
         {/* ==================== TAB 1: TEMPLATES ==================== */}
         {tab === 'templates' && (
           <div className="bg-white rounded-2xl border border-stone-200 overflow-x-auto shadow-xs">
@@ -1023,6 +1064,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                       <button
                         type="button"
+                        title="Xem hình 3D trực quan"
+                        onClick={() => setPreview3DAsset(c)}
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] cursor-pointer align-middle"
+                      >
+                        <Box className="w-3.5 h-3.5" />
+                        <span>3D</span>
+                      </button>
+                      <button
+                        type="button"
+                        title="Chỉnh sửa"
                         onClick={() => {
                           const meta = { ...(c.metadata_json || {}) };
                           if (meta.texture_repeat_m != null && !Number.isNaN(Number(meta.texture_repeat_m))) {
@@ -1226,6 +1277,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <th className="p-3">Vai trò (Role)</th>
                   <th className="p-3">Liên hệ / Địa chỉ</th>
                   <th className="p-3">Công ty / Gói</th>
+                  <th className="p-3">Thống kê</th>
                   <th className="p-3">Trạng thái</th>
                   <th className="p-3">Ngày tạo</th>
                   <th className="p-3 text-right">Thao tác</th>
@@ -1269,6 +1321,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <td className="p-3">
                       <div className="text-stone-700">{u.company_name || '—'}</div>
                       <span className="text-[10px] uppercase font-bold text-amber-700">{u.plan}</span>
+                    </td>
+                    <td className="p-3 whitespace-nowrap">
+                      <div className="flex flex-col gap-1">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-bold w-fit">
+                          🏠 {u.design_count ?? 0} thiết kế
+                        </span>
+                        {(u.role === 'COMPANY_ADMIN' || (u.project_count ?? 0) > 0) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-bold w-fit">
+                            🏗️ {u.project_count ?? 0} công trình
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="p-3">
                       <button
@@ -1813,6 +1877,28 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             <div className="flex items-center justify-between gap-2 border-b border-stone-100 pb-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-bold text-sm">{editingCat.id ? 'Chỉnh sửa vật phẩm / vật liệu' : 'Thêm vật phẩm / vật liệu mới'}</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreview3DAsset({
+                      id: editingCat.id,
+                      slug: editingCat.slug,
+                      asset_type: editingCat.asset_type || 'furniture',
+                      category: editingCat.category,
+                      kind: editingCat.kind,
+                      name: editingCat.name || 'Xem trước 3D',
+                      description: editingCat.description,
+                      icon: editingCat.icon,
+                      thumbnail_url: editingCat.thumbnail_url,
+                      default_color: editingCat.default_color,
+                      metadata_json: editingCat.metadata_json || {},
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-100 hover:bg-indigo-200 text-indigo-900 text-[10px] font-bold border border-indigo-300 cursor-pointer transition-colors"
+                >
+                  <Box className="w-3 h-3" />
+                  Xem 3D trực tiếp
+                </button>
                 {(editingCat.asset_type === 'roof' || editingCat.asset_type === 'tum' || editingCat.asset_type === 'facade') && (
                   <button
                     type="button"
@@ -3435,6 +3521,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {preview3DAsset && (
+        <AdminAsset3DPreviewModal
+          asset={preview3DAsset}
+          onClose={() => setPreview3DAsset(null)}
+        />
       )}
     </div>
   );

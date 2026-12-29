@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Box,
   Building2,
   Calculator,
@@ -9,9 +10,11 @@ import {
   ChevronRight,
   DoorOpen,
   Download,
+  FilePlus2,
   FileUp,
   FolderOpen,
   Globe,
+  HardHat,
   Image as ImageIcon,
   Layers,
   LayoutGrid,
@@ -42,6 +45,9 @@ import {
 } from 'lucide-react';
 import { AboutContactPage } from './components/AboutContactPage';
 import { AdminPage } from './components/AdminPage';
+import { AIDesigningOverlay } from './components/AIDesigningOverlay';
+import { ClientProgressPage } from './components/ClientProgressPage';
+import { CompanyPortalPage } from './components/CompanyPortalPage';
 import { Floorplan2DViewer } from './components/Floorplan2DViewer';
 import { DesignDetailPage } from './components/DesignDetailPage';
 import { HomePage } from './components/HomePage';
@@ -82,6 +88,7 @@ import {
   PublicCatalogAssetRow,
   PublicPricingMaterial,
   renameDesignApi,
+  setSavedServerDesignId,
   syncDesignToBackend,
 } from './services/backendApi';
 import {
@@ -116,6 +123,7 @@ import {
   sanitizeOrphanedTumWindows,
   validateArchitecturalJson,
 } from './utils/roomLayout';
+import { trySafeRoomSwap, trySafeStairDepthPosition } from './utils/safeLayoutOps';
 import { computeAuxiliaryFloorLayouts, houseConfigToProgram, routeProgram } from './utils/layoutEngine';
 import {
   createCompactThumbnail,
@@ -185,6 +193,55 @@ const INITIAL_CONFIG: HouseConfig = {
   lighting: 'day',
   userNotes: 'Nhà 3 tầng hiện đại, có sân để xe, thoáng sáng, 3 phòng ngủ',
 };
+
+const INITIAL_WELCOME_CHAT_CONTENT =
+  'Xin chào! Mình là trợ lý kiến trúc AI. Bạn cứ nhập yêu cầu tự nhiên như "đổi sang mái Nhật", "tăng lên 3 tầng", "sơn màu kem ấm" hoặc "phối màu hợp mệnh Mộc" — mô hình 3D sẽ cập nhật ngay lập tức!';
+
+interface PreviousDesignSnapshot {
+  config: HouseConfig;
+  concept: ArchitecturalConcept | null;
+  messages: ChatMessage[];
+  name: string;
+  currentDesignId: string | null;
+  serverDesignId: string | null;
+  isPublic: boolean;
+  thumbnail: string;
+  hasUnsavedChanges: boolean;
+  capturedAt: number;
+}
+
+function hasMeaningfulDraftDiff(draft: HouseConfig): boolean {
+  if (
+    Math.abs(draft.landWidth - INITIAL_CONFIG.landWidth) > 0.05 ||
+    Math.abs(draft.landDepth - INITIAL_CONFIG.landDepth) > 0.05 ||
+    Math.abs(draft.frontSetback - INITIAL_CONFIG.frontSetback) > 0.05 ||
+    draft.floors !== INITIAL_CONFIG.floors ||
+    draft.bedrooms !== INITIAL_CONFIG.bedrooms ||
+    draft.bathrooms !== INITIAL_CONFIG.bathrooms ||
+    draft.style !== INITIAL_CONFIG.style ||
+    draft.roofType !== INITIAL_CONFIG.roofType ||
+    (draft.houseShape || 'rectangle') !== 'rectangle' ||
+    (draft.facadeStyle || 'modern-box') !== INITIAL_CONFIG.facadeStyle ||
+    Boolean(draft.hasGarage) ||
+    Boolean(draft.hasPool) ||
+    Boolean(draft.hasBasement) ||
+    Boolean(draft.hasMezzanine) ||
+    Boolean(draft.hasElevator) ||
+    Boolean(draft.landPolygon && draft.landPolygon.length >= 3) ||
+    Boolean(draft.floorOverrides && Object.keys(draft.floorOverrides).length > 0) ||
+    Boolean(draft.customRoomsByFloor && Object.keys(draft.customRoomsByFloor).length > 0) ||
+    Boolean(draft.roomSwapsByFloor && Object.keys(draft.roomSwapsByFloor).length > 0) ||
+    Boolean(draft.stairDepthPosition && draft.stairDepthPosition !== 'middle') ||
+    Boolean(draft.interior?.placedItems && draft.interior.placedItems.length > 0) ||
+    (draft.userNotes || '').trim() !== INITIAL_CONFIG.userNotes.trim() ||
+    draft.paint?.mainWall?.hex !== INITIAL_CONFIG.paint.mainWall.hex ||
+    draft.paint?.accentWall?.hex !== INITIAL_CONFIG.paint.accentWall.hex ||
+    draft.paint?.roof?.hex !== INITIAL_CONFIG.paint.roof.hex
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const STEPS = [
   { id: 1, label: 'Khu đất & Yêu cầu', icon: Upload },
@@ -525,13 +582,19 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => setRoutePath(window.location.pathname || '/');
     const onOpenLoginEvent = () => setShowLoginModal(true);
+    const onContractorTrialWelcome = () => {
+      setShowLoginModal(false);
+      navigate('/company');
+    };
     window.addEventListener('popstate', onPopState);
     window.addEventListener('ngoinhaso:open-login', onOpenLoginEvent);
+    window.addEventListener('ngoinhaso:contractor-trial-welcome', onContractorTrialWelcome);
     return () => {
       window.removeEventListener('popstate', onPopState);
       window.removeEventListener('ngoinhaso:open-login', onOpenLoginEvent);
+      window.removeEventListener('ngoinhaso:contractor-trial-welcome', onContractorTrialWelcome);
     };
-  }, []);
+  }, [navigate]);
 
   useEffect(() => {
     initGA();
@@ -628,9 +691,25 @@ export default function App() {
     });
   }, []);
   const [savedDesigns, setSavedDesigns] = useState<SavedDesign[]>(() => listSavedDesigns());
-  const [currentDesignId, setCurrentDesignId] = useState<string | null>(null);
+  const [currentDesignId, setCurrentDesignId] = useState<string | null>(() => {
+    const draft = loadAutoDraft();
+    if (!draft) return null;
+    const draftSig = JSON.stringify({ ...INITIAL_CONFIG, ...draft, studioBackdrop: 'garden' as const });
+    const matched = listSavedDesigns().find(
+      (d) => JSON.stringify({ ...INITIAL_CONFIG, ...d.config, studioBackdrop: 'garden' as const }) === draftSig
+    );
+    return matched?.id ?? null;
+  });
   const [showSaveModal, setShowSaveModal] = useState(false);
-  const [lastSavedConfigSig, setLastSavedConfigSig] = useState<string | null>(null);
+  const [lastSavedConfigSig, setLastSavedConfigSig] = useState<string | null>(() => {
+    const draft = loadAutoDraft();
+    if (!draft) return null;
+    const draftSig = JSON.stringify({ ...INITIAL_CONFIG, ...draft, studioBackdrop: 'garden' as const });
+    const matched = listSavedDesigns().find(
+      (d) => JSON.stringify({ ...INITIAL_CONFIG, ...d.config, studioBackdrop: 'garden' as const }) === draftSig
+    );
+    return matched ? draftSig : null;
+  });
   const [saveSuccessInfo, setSaveSuccessInfo] = useState<{
     name: string;
     shareUrl: string;
@@ -639,7 +718,47 @@ export default function App() {
   const [copiedSaveShareLink, setCopiedSaveShareLink] = useState(false);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
   const [showAiDraftReadyDialog, setShowAiDraftReadyDialog] = useState(false);
-  const [saveNameInput, setSaveNameInput] = useState('');
+  const [saveNameInput, setSaveNameInput] = useState(() => {
+    const draft = loadAutoDraft();
+    if (!draft) return '';
+    const draftSig = JSON.stringify({ ...INITIAL_CONFIG, ...draft, studioBackdrop: 'garden' as const });
+    const matched = listSavedDesigns().find(
+      (d) => JSON.stringify({ ...INITIAL_CONFIG, ...d.config, studioBackdrop: 'garden' as const }) === draftSig
+    );
+    return matched?.name ?? '';
+  });
+  const step1TouchedFieldsRef = useRef<Set<string>>(new Set());
+  const step1TemplateAppliedRef = useRef<boolean>(false);
+  const step1UploadedLandPhotoRef = useRef<boolean>(false);
+  const [previousDesignSnapshot, setPreviousDesignSnapshot] = useState<PreviousDesignSnapshot | null>(() => {
+    const draft = loadAutoDraft();
+    const srvId = getSavedServerDesignId();
+    if (!draft) return null;
+    const restored: HouseConfig = { ...INITIAL_CONFIG, ...draft, studioBackdrop: 'garden' as const };
+    if (!srvId && !hasMeaningfulDraftDiff(restored)) return null;
+    const restoredSig = JSON.stringify(restored);
+    const matched = listSavedDesigns().find(
+      (d) => JSON.stringify({ ...INITIAL_CONFIG, ...d.config, studioBackdrop: 'garden' as const }) === restoredSig
+    );
+    return {
+      config: restored,
+      concept: null,
+      messages: matched?.messages?.length
+        ? matched.messages
+        : [{ id: 'welcome', role: 'assistant', content: INITIAL_WELCOME_CHAT_CONTENT, timestamp: Date.now() }],
+      name: matched?.name || `Nhà ${restored.floors} tầng ${restored.landWidth}×${restored.landDepth}m`,
+      currentDesignId: matched?.id ?? null,
+      serverDesignId: srvId,
+      isPublic: false,
+      thumbnail: matched?.thumbnail || '',
+      hasUnsavedChanges: !matched,
+      capturedAt: matched?.savedAt || Date.now(),
+    };
+  });
+  const [newDesignConfirmMode, setNewDesignConfirmMode] = useState<'generate' | 'reset' | null>(null);
+  const [oldDesignSaveNameInput, setOldDesignSaveNameInput] = useState('');
+  const [isSavingOldDesign, setIsSavingOldDesign] = useState(false);
+  const [oldDesignSaveError, setOldDesignSaveError] = useState<string | null>(null);
   const [isRenamingStudioTitle, setIsRenamingStudioTitle] = useState(false);
   const [studioTitleDraft, setStudioTitleDraft] = useState('');
   const [renamingLocalId, setRenamingLocalId] = useState<string | null>(null);
@@ -652,6 +771,8 @@ export default function App() {
   } | null>(null);
   const [renamingRoomDraft, setRenamingRoomDraft] = useState('');
   const [renamingRoomType, setRenamingRoomType] = useState<RoomType>('living');
+  const [swappingRoomSource, setSwappingRoomSource] = useState<{ id: string; floor: number; label: string } | null>(null);
+  const [layoutGuardAlert, setLayoutGuardAlert] = useState<string | null>(null);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [facadeAccessModal, setFacadeAccessModal] = useState<{ tier: 'login' | 'paid'; label: string } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -974,6 +1095,8 @@ export default function App() {
   const [serverDesignId, setServerDesignId] = useState<string | null>(() => getSavedServerDesignId());
   const [isPublicDesign, setIsPublicDesign] = useState<boolean>(false);
   useEffect(() => {
+    // Never overwrite the saved draft or serverDesignId while user is editing Step 1 with a frozen previous design!
+    if (step === 1 && previousDesignSnapshot !== null) return;
     saveAutoDraft(config);
     const timer = setTimeout(() => {
       syncDesignToBackend({
@@ -995,7 +1118,7 @@ export default function App() {
       });
     }, 2500);
     return () => clearTimeout(timer);
-  }, [config, concept, activeTemplateId, serverDesignId, isPublicDesign, currentUser]);
+  }, [step, previousDesignSnapshot, config, concept, activeTemplateId, serverDesignId, isPublicDesign, currentUser]);
 
   // Allow exiting fullscreen preview with Escape key
   useEffect(() => {
@@ -1064,6 +1187,172 @@ export default function App() {
     () => step >= 2 && (lastSavedConfigSig === null || currentConfigSig !== lastSavedConfigSig),
     [step, lastSavedConfigSig, currentConfigSig]
   );
+
+  // Keep previousDesignSnapshot continuously synced while working on Step 2/3/4,
+  // and FROZEN once the user navigates back to Step 1 so Step 1 edits never corrupt the old design!
+  useEffect(() => {
+    if (step < 2) return;
+    const displayName =
+      saveNameInput.trim() ||
+      savedDesigns.find((d) => d.id === currentDesignId)?.name ||
+      buildDefaultDesignName(config, concept?.title);
+    setPreviousDesignSnapshot((prev) => ({
+      config,
+      concept,
+      messages: messages.slice(-20),
+      name: displayName,
+      currentDesignId,
+      serverDesignId,
+      isPublic: isPublicDesign,
+      thumbnail: compositeImage || prev?.thumbnail || '',
+      hasUnsavedChanges,
+      capturedAt: Date.now(),
+    }));
+  }, [
+    step,
+    config,
+    concept,
+    messages,
+    saveNameInput,
+    savedDesigns,
+    currentDesignId,
+    serverDesignId,
+    isPublicDesign,
+    compositeImage,
+    hasUnsavedChanges,
+  ]);
+
+  const goToStep1Safely = useCallback(() => {
+    if (step >= 2) {
+      const snapThumb = compositeImage || viewerRef.current?.captureSnapshot(false) || '';
+      if (snapThumb) {
+        setPreviousDesignSnapshot((prev) => (prev ? { ...prev, thumbnail: snapThumb } : prev));
+      }
+    }
+    step1TouchedFieldsRef.current.clear();
+    step1TemplateAppliedRef.current = false;
+    step1UploadedLandPhotoRef.current = false;
+    setStep(1);
+  }, [step, compositeImage]);
+
+  const handleReturnToPreviousDesign = () => {
+    if (!previousDesignSnapshot) return;
+    setHistory({ past: [], present: previousDesignSnapshot.config, future: [] });
+    setConcept(previousDesignSnapshot.concept);
+    if (previousDesignSnapshot.messages.length > 0) {
+      setMessages(previousDesignSnapshot.messages);
+    }
+    setSaveNameInput(previousDesignSnapshot.name);
+    setCurrentDesignId(previousDesignSnapshot.currentDesignId);
+    setServerDesignId(previousDesignSnapshot.serverDesignId);
+    setSavedServerDesignId(previousDesignSnapshot.serverDesignId);
+    setIsPublicDesign(previousDesignSnapshot.isPublic);
+    setNewDesignConfirmMode(null);
+    setOldDesignSaveError(null);
+    setStep(2);
+    setViewMode('3d');
+    showToast(`↩️ Đã quay lại thiết kế "${previousDesignSnapshot.name}"`);
+  };
+
+  const resetToFreshBlankStep1 = () => {
+    setHistory({ past: [], present: INITIAL_CONFIG, future: [] });
+    setCurrentDesignId(null);
+    setServerDesignId(null);
+    setSavedServerDesignId(null);
+    setSaveNameInput('');
+    setConcept(null);
+    setIsPublicDesign(false);
+    setActiveTemplateId(null);
+    setAdminEditingTemplate(null);
+    setLastSavedConfigSig(null);
+    setCompositeImage('');
+    setCompositeNote('');
+    setHasCustomLandPhoto(false);
+    setManualLandPreset(null);
+    setStep1LeftTab('photo');
+    setMessages([
+      {
+        id: 'welcome',
+        role: 'assistant',
+        content: INITIAL_WELCOME_CHAT_CONTENT,
+        timestamp: Date.now(),
+      },
+    ]);
+    setPreviousDesignSnapshot(null);
+    setNewDesignConfirmMode(null);
+    setOldDesignSaveError(null);
+    step1TouchedFieldsRef.current.clear();
+    step1TemplateAppliedRef.current = false;
+    step1UploadedLandPhotoRef.current = false;
+    saveAutoDraft(INITIAL_CONFIG);
+  };
+
+  const handleRequestFreshBlankStep1 = () => {
+    if (!previousDesignSnapshot) {
+      resetToFreshBlankStep1();
+      showToast('✨ Đã làm mới biểu mẫu — sẵn sàng cho thiết kế mới!');
+      return;
+    }
+    if (!previousDesignSnapshot.hasUnsavedChanges) {
+      resetToFreshBlankStep1();
+      showToast('✨ Đã làm mới trang — thiết kế cũ vẫn được giữ an toàn trong mục "Đã lưu"!');
+      return;
+    }
+    setOldDesignSaveNameInput(
+      previousDesignSnapshot.name ||
+        buildDefaultDesignName(previousDesignSnapshot.config, previousDesignSnapshot.concept?.title)
+    );
+    setOldDesignSaveError(null);
+    setNewDesignConfirmMode('reset');
+  };
+
+  const savePreviousDesignSnapshot = async (
+    snapshot: PreviousDesignSnapshot,
+    customName?: string
+  ): Promise<{ ok: boolean; savedName?: string; error?: string }> => {
+    const saveCheck = validateDesignForSave(snapshot.config);
+    if (!saveCheck.canSave) {
+      return { ok: false, error: saveCheck.errors[0] };
+    }
+    const finalName =
+      (customName || '').trim() ||
+      snapshot.name ||
+      buildDefaultDesignName(snapshot.config, snapshot.concept?.title);
+    const rawPreview = snapshot.thumbnail || landPhoto;
+    const thumbnail = await createCompactThumbnail(rawPreview, 360);
+    const localId = snapshot.currentDesignId || `design-${Date.now()}`;
+
+    const design: SavedDesign = {
+      id: localId,
+      name: finalName,
+      savedAt: Date.now(),
+      config: snapshot.config,
+      thumbnail,
+      messages: snapshot.messages.slice(-20),
+    };
+    const updated = upsertSavedDesign(design);
+    setSavedDesigns(updated);
+
+    try {
+      await syncDesignToBackend({
+        designId: snapshot.serverDesignId,
+        userId: currentUser?.id || null,
+        authorName: currentUser?.full_name || getOwnerDisplayLabel(),
+        name: finalName,
+        status: 'saved',
+        isPublic: snapshot.isPublic,
+        source: 'manual',
+        revisionNote: `Lưu trước khi tạo thiết kế mới: ${finalName}`,
+        config: snapshot.config,
+        concept: snapshot.concept,
+        thumbnailUrl: thumbnail || undefined,
+        createRevision: true,
+      });
+    } catch {
+      // Local save already succeeded
+    }
+    return { ok: true, savedName: finalName };
+  };
 
   const openSaveDialog = () => {
     const existing = savedDesigns.find((d) => d.id === currentDesignId);
@@ -1196,6 +1485,7 @@ export default function App() {
 
     setAdminEditingTemplate(null);
     setConfig(cfg);
+    setLastSavedConfigSig(JSON.stringify(cfg));
     setConcept(cnc);
     setServerDesignId(designId);
     setSaveNameInput(name);
@@ -1304,13 +1594,17 @@ export default function App() {
     setConfig((prev) => ({ ...prev, ...patch }));
   };
   useEffect(() => {
-    fetchPublicPricingMaterials().then((rows) => {
+    const companyScopeId =
+      currentUser && (currentUser.role === 'COMPANY_ADMIN' || currentUser.role === 'ADMIN')
+        ? currentUser.id
+        : undefined;
+    fetchPublicPricingMaterials(companyScopeId).then((rows) => {
       if (rows.length > 0) setPricingMaterials(rows);
     });
-    fetchPublicCatalogAssets().then((rows) => {
+    fetchPublicCatalogAssets(Boolean(companyScopeId), companyScopeId).then((rows) => {
       if (rows.length > 0) setPublicCatalogAssets(rows);
     });
-  }, []);
+  }, [currentUser?.id, currentUser?.role, routePath]);
 
   const buildingLayouts = useMemo(() => computeBuildingLayout(config), [config]);
   const allRooms = useMemo(() => {
@@ -1390,6 +1684,7 @@ export default function App() {
       if (typeof reader.result === 'string') {
         setLandPhoto(reader.result);
         setHasCustomLandPhoto(true);
+        step1UploadedLandPhotoRef.current = true;
         setManualLandPreset(null);
         setCompositeImage('');
         showToast('✓ Đã nhận ảnh khu đất thật!');
@@ -1483,6 +1778,7 @@ export default function App() {
 
   const handleApplyReferenceTemplate = (tpl: HouseTemplate) => {
     setActiveTemplateId(tpl.id);
+    step1TemplateAppliedRef.current = true;
     setManualLandPreset(null);
     setStep1LeftTab('photo');
     // Reset cleanly from INITIAL_CONFIG so structural flags (hasBasement, hasElevator, hasMezzanine, hasPool, houseShape, floorOverrides...) NEVER leak from a previous design!
@@ -1492,6 +1788,8 @@ export default function App() {
       floorOverrides: tpl.preset.floorOverrides,
       landPolygon: undefined,
       customRoomsByFloor: undefined,
+      stairDepthPosition: undefined,
+      roomSwapsByFloor: undefined,
       userNotes: tpl.samplePrompt,
       paint: {
         ...INITIAL_CONFIG.paint,
@@ -1530,11 +1828,32 @@ export default function App() {
     showToast(`💡 Đã áp dụng mẫu "${tpl.name}" — bấm "Tạo phương án kiến trúc 3D bằng AI" để dựng nhà ngay!`);
   };
 
-  const handleStartFromStep1 = async () => {
+  const executeStartFromStep1 = async (asNewDesign: boolean) => {
     if (isStartingFromStep1) return;
     setHighlightGenerateBtn(false);
+    setNewDesignConfirmMode(null);
+    setOldDesignSaveError(null);
     setIsStartingFromStep1(true);
     try {
+      // Detach from old design identity cleanly when creating a brand-new design so auto-save & Save NEVER overwrite the previous design!
+      if (asNewDesign) {
+        setCurrentDesignId(null);
+        setServerDesignId(null);
+        setSavedServerDesignId(null);
+        setSaveNameInput('');
+        setIsPublicDesign(false);
+        setAdminEditingTemplate(null);
+        setLastSavedConfigSig(null);
+        setPreviousDesignSnapshot(null);
+        if (!step1TemplateAppliedRef.current) {
+          setActiveTemplateId(null);
+        }
+        if (!step1UploadedLandPhotoRef.current) {
+          setHasCustomLandPhoto(false);
+          setManualLandPreset(null);
+        }
+      }
+
       // Reset stale per-house interior items, walls, doors, floor overrides & custom rooms from any previous design!
       // Also: if the Step 1 prompt explicitly specifies rectangular WxD dimensions (e.g. "trên đất 9x18m")
       // WITHOUT irregular-lot keywords, clear any stale irregular landPolygon carried over from a previous design!
@@ -1558,30 +1877,73 @@ export default function App() {
           step1Poly = undefined;
         }
       }
-      const freshBaseConfig: HouseConfig = {
-        ...config,
-        landWidth: step1W,
-        landDepth: step1D,
-        landPolygon: step1Poly,
-        floorOverrides: undefined,
-        customRoomsByFloor: undefined,
-        interior: {
-          ...config.interior,
-          placedItems: [],
-          objectOffsets: {},
-          hiddenObjects: [],
-          removedWalls: [],
-          punchedWalls: [],
-          removedDoors: [],
-          removedWindows: [],
-          windowOffsets: {},
-          mainDoorOffsetX: 0,
-        },
-      };
 
+      const touched = step1TouchedFieldsRef.current;
+      const keepTemplatePreset = step1TemplateAppliedRef.current;
+      const freshBaseConfig: HouseConfig =
+        asNewDesign && !keepTemplatePreset
+          ? {
+              ...INITIAL_CONFIG,
+              landWidth: step1W,
+              landDepth: step1D,
+              frontSetback: config.frontSetback,
+              landPolygon: step1Poly,
+              floors: config.floors,
+              bedrooms: config.bedrooms,
+              bathrooms: config.bathrooms,
+              style: config.style,
+              roofType: config.roofType,
+              sideWindowCount: step1W >= 8 ? 2 : 0,
+              houseShape: touched.has('houseShape') ? config.houseShape : 'rectangle',
+              hasBasement: touched.has('hasBasement') ? config.hasBasement : false,
+              hasMezzanine: touched.has('hasMezzanine') ? config.hasMezzanine : false,
+              hasElevator: touched.has('hasElevator') ? config.hasElevator : false,
+              hasPool: touched.has('hasPool') ? config.hasPool : false,
+              hasGarage: touched.has('hasGarage') ? config.hasGarage : false,
+              hasCar: touched.has('hasGarage') ? config.hasCar : false,
+              userNotes: config.userNotes,
+              interior: {
+                ...INITIAL_CONFIG.interior,
+                placedItems: [],
+                objectOffsets: {},
+                hiddenObjects: [],
+                removedWalls: [],
+                punchedWalls: [],
+                removedDoors: [],
+                removedWindows: [],
+                windowOffsets: {},
+                mainDoorOffsetX: 0,
+              },
+            }
+          : {
+              ...config,
+              landWidth: step1W,
+              landDepth: step1D,
+              landPolygon: step1Poly,
+              floorOverrides: undefined,
+              customRoomsByFloor: undefined,
+              stairDepthPosition: undefined,
+              roomSwapsByFloor: undefined,
+              interior: {
+                ...config.interior,
+                placedItems: [],
+                objectOffsets: {},
+                hiddenObjects: [],
+                removedWalls: [],
+                punchedWalls: [],
+                removedDoors: [],
+                removedWindows: [],
+                windowOffsets: {},
+                mainDoorOffsetX: 0,
+              },
+            };
+
+      const useCustomPhotoForAI = asNewDesign
+        ? step1UploadedLandPhotoRef.current && hasCustomLandPhoto
+        : hasCustomLandPhoto;
       const result = await analyzeInitialDesignPrompt(
         freshBaseConfig,
-        hasCustomLandPhoto ? landPhoto : null,
+        useCustomPhotoForAI ? landPhoto : null,
         apiKey
       );
       if (result.errorNotice) {
@@ -1602,7 +1964,14 @@ export default function App() {
         nextConfig = { ...validated.config, customRoomsByFloor: undefined };
         repairNotes = validated.repairNotes;
       }
-      setConfig(nextConfig);
+      if (asNewDesign) {
+        setHistory({ past: [], present: nextConfig, future: [] });
+        step1TouchedFieldsRef.current.clear();
+        step1TemplateAppliedRef.current = false;
+        step1UploadedLandPhotoRef.current = false;
+      } else {
+        setConfig(nextConfig);
+      }
       setConcept(result.concept);
       setCompositeImage('');
       setCompositeNote('');
@@ -1630,18 +1999,66 @@ export default function App() {
         routeEval.decision.warnings.length > 0
           ? `\n\n⚠️ Lưu ý kiến trúc:\n${routeEval.decision.warnings.map((w) => `• ${w}`).join('\n')}`
           : '';
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `init-${Date.now()}`,
-          role: 'assistant',
-          content: `✨ Đã dựng xong phương án "${result.concept.title}" (${nextConfig.landWidth}m × ${nextConfig.landDepth}m, ${nextConfig.floors} tầng, ${nextConfig.bedrooms} PN, ${nextConfig.bathrooms} WC) ở chế độ Mặt cắt 3D Tầng 1! Bạn xem bố trí các phòng từng tầng, kéo chỉnh hoặc chat thêm cho thật ưng ý — khi nào thấy ổn hãy bấm "Ghép lên ảnh đất" ở góc trên để AI vẽ phối cảnh thực tế nhé!${routerWarningBlock}`,
-          appliedChanges: allInitChanges.length > 0 ? allInitChanges : undefined,
-          timestamp: Date.now(),
-        },
-      ]);
+      const initAssistantMsg: ChatMessage = {
+        id: `init-${Date.now()}`,
+        role: 'assistant',
+        content: `✨ Đã dựng xong phương án "${result.concept.title}" (${nextConfig.landWidth}m × ${nextConfig.landDepth}m, ${nextConfig.floors} tầng, ${nextConfig.bedrooms} PN, ${nextConfig.bathrooms} WC) ở chế độ Mặt cắt 3D Tầng 1! Bạn xem bố trí các phòng từng tầng, kéo chỉnh hoặc chat thêm cho thật ưng ý — khi nào thấy ổn hãy bấm "Ghép lên ảnh đất" ở góc trên để AI vẽ phối cảnh thực tế nhé!${routerWarningBlock}`,
+        appliedChanges: allInitChanges.length > 0 ? allInitChanges : undefined,
+        timestamp: Date.now(),
+      };
+      if (asNewDesign) {
+        setMessages([
+          {
+            id: 'welcome',
+            role: 'assistant',
+            content: INITIAL_WELCOME_CHAT_CONTENT,
+            timestamp: Date.now() - 1,
+          },
+          initAssistantMsg,
+        ]);
+      } else {
+        setMessages((prev) => [...prev, initAssistantMsg]);
+      }
     } finally {
       setIsStartingFromStep1(false);
+    }
+  };
+
+  const handleStartFromStep1 = () => {
+    if (isStartingFromStep1) return;
+    if (previousDesignSnapshot) {
+      setOldDesignSaveNameInput(
+        previousDesignSnapshot.name ||
+          buildDefaultDesignName(previousDesignSnapshot.config, previousDesignSnapshot.concept?.title)
+      );
+      setOldDesignSaveError(null);
+      setNewDesignConfirmMode('generate');
+      return;
+    }
+    void executeStartFromStep1(true);
+  };
+
+  const handleConfirmSaveOldAndProceed = async () => {
+    if (!previousDesignSnapshot || isSavingOldDesign) return;
+    setIsSavingOldDesign(true);
+    setOldDesignSaveError(null);
+    try {
+      const res = await savePreviousDesignSnapshot(previousDesignSnapshot, oldDesignSaveNameInput);
+      if (!res.ok) {
+        setOldDesignSaveError(res.error || 'Thiết kế cũ đang có lỗi cấu trúc nên chưa thể lưu.');
+        return;
+      }
+      const mode = newDesignConfirmMode;
+      setNewDesignConfirmMode(null);
+      if (mode === 'reset') {
+        resetToFreshBlankStep1();
+        showToast(`✓ Đã lưu "${res.savedName}" và làm mới trang thiết kế!`);
+      } else {
+        showToast(`✓ Đã lưu thiết kế cũ "${res.savedName}" — đang tạo thiết kế mới bằng AI!`);
+        await executeStartFromStep1(true);
+      }
+    } finally {
+      setIsSavingOldDesign(false);
     }
   };
 
@@ -1901,12 +2318,12 @@ export default function App() {
         <HomePage
           currentUser={currentUser}
           onStartStudio={() => {
-            setStep(1);
+            goToStep1Safely();
             navigate('/studio');
           }}
           onTryTemplateInStudio={(tpl) => {
+            goToStep1Safely();
             handleApplyReferenceTemplate(tpl);
-            setStep(1);
             navigate('/studio');
           }}
           onViewTemplateDetail={(slug) => navigate(`/design/tpl-${slug}`)}
@@ -1914,6 +2331,7 @@ export default function App() {
           onOpenAbout={() => navigate('/gioi-thieu')}
           onOpenLogin={() => setShowLoginModal(true)}
           onOpenAdmin={() => navigate('/admin')}
+          onOpenCompanyPortal={() => navigate('/company')}
           onOpenProfile={() => navigate('/profile')}
         />
         {showLoginModal && (
@@ -1922,8 +2340,10 @@ export default function App() {
             onSuccess={(u) => {
               setCurrentUser(u);
               setShowLoginModal(false);
-              if (u.role === 'ADMIN' || u.role === 'COMPANY_ADMIN') {
+              if (u.role === 'ADMIN') {
                 navigate('/admin');
+              } else if (u.role === 'COMPANY_ADMIN') {
+                navigate('/company');
               }
             }}
           />
@@ -1937,7 +2357,7 @@ export default function App() {
       <AboutContactPage
         onBackHome={() => navigate('/')}
         onStartStudio={() => {
-          setStep(1);
+          goToStep1Safely();
           navigate('/studio');
         }}
       />
@@ -1958,11 +2378,56 @@ export default function App() {
           onOpenLogin={() => setShowLoginModal(true)}
           onBackHome={() => navigate('/')}
           onStartStudio={() => {
-            setStep(1);
+            goToStep1Safely();
             navigate('/studio');
           }}
           onOpenDesign={(designKey) => navigate(`/design/${designKey}`)}
           onEditDesign={(designId) => openOwnDesignForEdit(designId)}
+          onOpenClientProgress={(shareToken) => navigate(`/tien-do/${shareToken}`)}
+          onOpenCompanyPortal={() => navigate('/company')}
+        />
+        {showLoginModal && (
+          <LoginModal
+            onClose={() => setShowLoginModal(false)}
+            onSuccess={(u) => {
+              setCurrentUser(u);
+              setShowLoginModal(false);
+            }}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (routePath.startsWith('/tien-do/')) {
+    const shareToken = decodeURIComponent(routePath.slice('/tien-do/'.length).replace(/\/+$/, ''));
+    return (
+      <ClientProgressPage
+        shareToken={shareToken}
+        onBackHome={() => navigate('/')}
+        onOpenDesign3D={(designId) => navigate(`/design/${designId}`)}
+      />
+    );
+  }
+
+  if (routePath === '/company') {
+    return (
+      <>
+        <CompanyPortalPage
+          currentUser={currentUser}
+          onBackHome={() => navigate('/')}
+          onOpenStudio={() => {
+            goToStep1Safely();
+            navigate('/studio');
+          }}
+          onOpenAdmin={() => navigate('/admin')}
+          onOpenDesign3D={(designId) => navigate(`/design/${designId}`)}
+          onOpenLogin={() => setShowLoginModal(true)}
+          onLogout={() => {
+            clearAuthSession();
+            setCurrentUser(null);
+            navigate('/');
+          }}
         />
         {showLoginModal && (
           <LoginModal
@@ -1985,6 +2450,7 @@ export default function App() {
           onBackHome={() => navigate('/')}
           onOpenLogin={() => setShowLoginModal(true)}
           onEditTemplateInStudio={openTemplateForAdminEdit}
+          onOpenCompanyPortal={() => navigate('/company')}
           onLogout={() => {
             clearAuthSession();
             setCurrentUser(null);
@@ -2025,7 +2491,9 @@ export default function App() {
           }
           onCloneToStudio={(clonedCfg, clonedConcept, clonedTitle) => {
             setServerDesignId(null);
+            setSavedServerDesignId(null);
             setCurrentDesignId(null);
+            setLastSavedConfigSig(null);
             setSaveNameInput(buildDefaultDesignName(clonedCfg, clonedTitle));
             setConfig(clonedCfg);
             setConcept(clonedConcept);
@@ -2193,8 +2661,19 @@ export default function App() {
             {currentUser && (currentUser.role === 'ADMIN' || currentUser.role === 'COMPANY_ADMIN') && (
               <button
                 type="button"
+                onClick={() => navigate('/company')}
+                title="Quản lý Công trình, Khách hàng, Nhà cung cấp & Sổ thu chi"
+                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-extrabold bg-amber-400 hover:bg-amber-300 text-stone-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <HardHat className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">Công trình</span>
+              </button>
+            )}
+            {currentUser && currentUser.role === 'ADMIN' && (
+              <button
+                type="button"
                 onClick={() => navigate('/admin')}
-                title="Mở trang Quản trị hệ thống"
+                title="Mở trang Quản trị hệ thống (Chỉ ADMIN)"
                 className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-stone-900 hover:bg-stone-800 text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Shield className="w-3.5 h-3.5 shrink-0" />
@@ -2287,7 +2766,7 @@ export default function App() {
                 <button
                   key={s.id}
                   type="button"
-                  onClick={() => setStep(s.id)}
+                  onClick={() => (s.id === 1 && step >= 2 ? goToStep1Safely() : setStep(s.id))}
                   className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                     isActive
                       ? 'bg-stone-900 text-white shadow-xs'
@@ -2317,7 +2796,7 @@ export default function App() {
       </header>
 
       {/* ================= ADMIN TEMPLATE OVERWRITE BANNER ================= */}
-      {adminEditingTemplate && (currentUser?.role === 'ADMIN' || currentUser?.role === 'COMPANY_ADMIN') && (
+      {adminEditingTemplate && currentUser?.role === 'ADMIN' && (
         <div className="bg-emerald-900 text-white border-b border-emerald-700">
           <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
@@ -2398,6 +2877,68 @@ export default function App() {
         {/* ==================== STEP 1: SPECS (PRIMARY) & OPTIONAL LAND PHOTO/2D (SECONDARY) ==================== */}
         {step === 1 && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+            {/* Existing Design Context Banner so user always knows Step 1 holds previous design specs */}
+            {previousDesignSnapshot && (
+              <div
+                className={`lg:col-span-12 rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-2xs ${
+                  previousDesignSnapshot.hasUnsavedChanges
+                    ? 'bg-amber-50/90 border-amber-300/90'
+                    : 'bg-stone-100/90 border-stone-200'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      previousDesignSnapshot.hasUnsavedChanges
+                        ? 'bg-amber-200/80 text-amber-900'
+                        : 'bg-white border border-stone-200 text-stone-700'
+                    }`}
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-stone-900 truncate">
+                        Đang giữ thông số của thiết kế trước: {previousDesignSnapshot.name}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                          previousDesignSnapshot.hasUnsavedChanges
+                            ? 'bg-amber-200 text-amber-950'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {previousDesignSnapshot.hasUnsavedChanges ? 'Chưa lưu' : 'Đã lưu'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-stone-600 mt-0.5">
+                      {previousDesignSnapshot.config.landWidth}×{previousDesignSnapshot.config.landDepth}m ·{' '}
+                      {previousDesignSnapshot.config.floors} tầng · {previousDesignSnapshot.config.bedrooms} PN ·{' '}
+                      {previousDesignSnapshot.config.bathrooms} WC — Khi bạn bấm &ldquo;Tạo phương án 3D&rdquo;, hệ thống sẽ hỏi để lưu lại bản cũ nếu cần.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleReturnToPreviousDesign}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-stone-50 text-stone-800 border border-stone-300 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Xem lại 3D cũ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRequestFreshBlankStep1}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
+                  >
+                    <FilePlus2 className="w-3.5 h-3.5 text-amber-400" />
+                    Thiết kế mới trống
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* PRIMARY (Left on Desktop, VERY TOP on Mobile): Compact Card-based Specs & AI Prompt */}
             <div className="lg:col-span-7 space-y-2.5">
               {/* Card 1: Đất của bạn */}
@@ -2674,7 +3215,10 @@ export default function App() {
                             <button
                               key={shape}
                               type="button"
-                              onClick={() => setConfig({ ...config, houseShape: shape })}
+                              onClick={() => {
+                                step1TouchedFieldsRef.current.add('houseShape');
+                                setConfig({ ...config, houseShape: shape });
+                              }}
                               className={`py-2 px-2.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
                                 (config.houseShape || 'rectangle') === shape
                                   ? 'bg-stone-900 text-white border-stone-900 font-semibold shadow-2xs'
@@ -2704,13 +3248,14 @@ export default function App() {
                               <button
                                 key={key}
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  step1TouchedFieldsRef.current.add(key);
                                   setConfig({
                                     ...config,
                                     [key]: !active,
                                     ...(key === 'hasGarage' ? { hasCar: !active } : {}),
-                                  })
-                                }
+                                  });
+                                }}
                                 className={`py-1.5 px-2.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
                                   active
                                     ? 'bg-emerald-50 text-emerald-800 border-emerald-400 font-semibold'
@@ -3695,48 +4240,155 @@ export default function App() {
                       <div className="w-full space-y-1.5 pt-1 pb-0.5 border-t border-stone-100">
                         <div className="w-full flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] font-bold text-stone-400 uppercase tracking-wide mr-0.5">
-                            Phòng (bấm ✏️ đổi tên):
+                            Phòng (✏️ tên · ⇄ đổi vị trí):
                           </span>
-                          {visibleChips.map((rm) => (
-                            <div
-                              key={rm.id}
-                              className={`inline-flex items-center rounded-lg overflow-hidden border transition-colors ${
-                                selectedRoomId === rm.id && cameraViewMode === 'inside'
-                                  ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
-                                  : 'bg-stone-100 text-stone-700 border-stone-200 hover:bg-stone-200/80'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedRoomId(rm.id);
-                                  if (cameraViewMode !== 'inside') setCameraViewMode('inside');
-                                }}
-                                title={`Vào xem "${rm.label}" (${rm.width}m × ${rm.depth}m = ${rm.areaM2} m²)`}
-                                className="whitespace-nowrap pl-2.5 pr-1.5 py-1 text-[11px] font-semibold cursor-pointer"
-                              >
-                                {rm.floor === 1.5 ? 'TL' : `T${rm.floor}`} • {rm.label} ({rm.areaM2}m²)
-                              </button>
-                              <button
-                                type="button"
-                                title={`Đổi tên / công năng "${rm.label}"`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setRenamingRoomTarget({ id: rm.id, floor: rm.floor, label: rm.label, type: rm.type });
-                                  setRenamingRoomDraft(rm.label);
-                                  setRenamingRoomType(rm.type);
-                                }}
-                                className={`px-1.5 py-1 border-l cursor-pointer transition-colors ${
-                                  selectedRoomId === rm.id && cameraViewMode === 'inside'
-                                    ? 'border-amber-400/60 hover:bg-amber-600 text-white'
-                                    : 'border-stone-200/80 hover:bg-amber-100 text-stone-500 hover:text-amber-800'
+                          {visibleChips.map((rm) => {
+                            const isSwapSource = swappingRoomSource?.id === rm.id;
+                            const isSwapCandidate =
+                              Boolean(swappingRoomSource) &&
+                              swappingRoomSource?.floor === rm.floor &&
+                              swappingRoomSource?.id !== rm.id &&
+                              rm.floor !== 1.5 &&
+                              !['hallway', 'balcony', 'skylight'].includes(rm.type);
+                            const canSwapThis =
+                              rm.floor !== 1.5 && !['hallway', 'balcony', 'skylight'].includes(rm.type);
+                            return (
+                              <div
+                                key={rm.id}
+                                className={`inline-flex items-center rounded-lg overflow-hidden border transition-colors ${
+                                  isSwapSource
+                                    ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs ring-2 ring-indigo-300'
+                                    : isSwapCandidate
+                                    ? 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100'
+                                    : selectedRoomId === rm.id && cameraViewMode === 'inside'
+                                    ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                                    : 'bg-stone-100 text-stone-700 border-stone-200 hover:bg-stone-200/80'
                                 }`}
                               >
-                                <Pencil className="w-3 h-3" />
-                              </button>
-                            </div>
-                          ))}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isSwapCandidate && swappingRoomSource) {
+                                      const res = trySafeRoomSwap(config, rm.floor, swappingRoomSource.id, rm.id);
+                                      setSwappingRoomSource(null);
+                                      if (res.ok && res.nextConfig) {
+                                        setConfig(res.nextConfig);
+                                        setLayoutGuardAlert(null);
+                                        showToast(res.message);
+                                      } else {
+                                        setLayoutGuardAlert(res.message);
+                                        showToast(`⚠️ ${res.message}`);
+                                      }
+                                      return;
+                                    }
+                                    setSelectedRoomId(rm.id);
+                                    if (cameraViewMode !== 'inside') setCameraViewMode('inside');
+                                  }}
+                                  title={
+                                    isSwapCandidate
+                                      ? `Bấm để đổi vị trí với "${swappingRoomSource?.label}"`
+                                      : `Vào xem "${rm.label}" (${rm.width}m × ${rm.depth}m = ${rm.areaM2} m²)`
+                                  }
+                                  className="whitespace-nowrap pl-2.5 pr-1.5 py-1 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  {rm.floor === 1.5 ? 'TL' : `T${rm.floor}`} • {rm.label} ({rm.areaM2}m²)
+                                </button>
+                                <button
+                                  type="button"
+                                  title={`Đổi tên / công năng "${rm.label}"`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSwappingRoomSource(null);
+                                    setRenamingRoomTarget({ id: rm.id, floor: rm.floor, label: rm.label, type: rm.type });
+                                    setRenamingRoomDraft(rm.label);
+                                    setRenamingRoomType(rm.type);
+                                  }}
+                                  className={`px-1.5 py-1 border-l cursor-pointer transition-colors ${
+                                    isSwapSource || (selectedRoomId === rm.id && cameraViewMode === 'inside')
+                                      ? 'border-white/30 hover:bg-black/15 text-white'
+                                      : 'border-stone-200/80 hover:bg-amber-100 text-stone-500 hover:text-amber-800'
+                                  }`}
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                                {canSwapThis && (
+                                  <button
+                                    type="button"
+                                    title={
+                                      isSwapSource
+                                        ? 'Hủy đổi vị trí'
+                                        : isSwapCandidate
+                                        ? `Đổi vị trí "${swappingRoomSource?.label}" ↔ "${rm.label}"`
+                                        : `Đổi vị trí "${rm.label}" với phòng khác trên cùng tầng`
+                                    }
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setRenamingRoomTarget(null);
+                                      if (isSwapSource) {
+                                        setSwappingRoomSource(null);
+                                        return;
+                                      }
+                                      if (isSwapCandidate && swappingRoomSource) {
+                                        const res = trySafeRoomSwap(config, rm.floor, swappingRoomSource.id, rm.id);
+                                        setSwappingRoomSource(null);
+                                        if (res.ok && res.nextConfig) {
+                                          setConfig(res.nextConfig);
+                                          setLayoutGuardAlert(null);
+                                          showToast(res.message);
+                                        } else {
+                                          setLayoutGuardAlert(res.message);
+                                          showToast(`⚠️ ${res.message}`);
+                                        }
+                                        return;
+                                      }
+                                      setSwappingRoomSource({ id: rm.id, floor: rm.floor, label: rm.label });
+                                      setLayoutGuardAlert(null);
+                                    }}
+                                    className={`px-1.5 py-1 border-l text-[11px] font-bold cursor-pointer transition-colors ${
+                                      isSwapSource
+                                        ? 'border-white/30 hover:bg-indigo-700 text-white'
+                                        : isSwapCandidate
+                                        ? 'border-indigo-300 bg-indigo-600 text-white hover:bg-indigo-700'
+                                        : selectedRoomId === rm.id && cameraViewMode === 'inside'
+                                        ? 'border-amber-400/60 hover:bg-amber-600 text-white'
+                                        : 'border-stone-200/80 hover:bg-indigo-100 text-stone-500 hover:text-indigo-800'
+                                    }`}
+                                  >
+                                    ⇄
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
+                        {swappingRoomSource && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-300 text-[11px] text-indigo-950">
+                            <span>
+                              ⇄ Đang chọn <strong>{swappingRoomSource.label}</strong> (Tầng {swappingRoomSource.floor}) — bấm vào phòng khác cùng tầng để đổi vị trí an toàn (có kiểm tra validate).
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSwappingRoomSource(null)}
+                              className="px-2 py-0.5 rounded-md bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-800 font-bold text-[10px] cursor-pointer"
+                            >
+                              ✕ Hủy
+                            </button>
+                          </div>
+                        )}
+                        {layoutGuardAlert && (
+                          <div className="flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] text-amber-950">
+                            <span>
+                              ⚠️ <strong>Đã chặn thao tác để bảo vệ kết cấu:</strong> {layoutGuardAlert}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setLayoutGuardAlert(null)}
+                              className="px-1.5 py-0.5 rounded hover:bg-amber-200/60 text-amber-900 font-bold cursor-pointer shrink-0"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        )}
                         {renamingRoomTarget && (
                           <form
                             onSubmit={(e) => {
@@ -3852,9 +4504,21 @@ export default function App() {
                     onUpdateWindowConfig={(patch) =>
                       setConfig((prev) => ({ ...prev, ...patch }))
                     }
-                    onUpdateStairConfig={(patch) =>
-                      setConfig((prev) => ({ ...prev, ...patch }))
-                    }
+                    onUpdateStairConfig={(patch) => {
+                      if (patch.stairDepthPosition !== undefined) {
+                        const res = trySafeStairDepthPosition(config, patch.stairDepthPosition);
+                        if (res.ok && res.nextConfig) {
+                          setConfig(res.nextConfig);
+                          setLayoutGuardAlert(null);
+                          showToast(res.message);
+                        } else {
+                          setLayoutGuardAlert(res.message);
+                          showToast(`⚠️ ${res.message}`);
+                        }
+                        return;
+                      }
+                      setConfig((prev) => ({ ...prev, ...patch }));
+                    }}
                     onUpdateRoofConfig={(patch) => requestRoofTumChange(patch)}
                     onUpdateFacadeStyle={(style) => setConfig((prev) => ({ ...prev, facadeStyle: style }))}
                     onUpdateFloorOverride={(floorNum, patch) =>
@@ -3917,6 +4581,17 @@ export default function App() {
                         setSelectedRoomId(roomId);
                         setViewMode('3d');
                         setCameraViewMode('inside');
+                      }}
+                      onSwapRooms={(floorNum, roomIdA, roomIdB) => {
+                        const res = trySafeRoomSwap(config, floorNum, roomIdA, roomIdB);
+                        if (res.ok && res.nextConfig) {
+                          setConfig(res.nextConfig);
+                          setLayoutGuardAlert(null);
+                          showToast(res.message);
+                        } else {
+                          setLayoutGuardAlert(res.message);
+                          showToast(`⚠️ ${res.message}`);
+                        }
                       }}
                       onUpdateFloorOverride={(floorNum, patch) =>
                         setConfig((prev) => ({
@@ -4672,7 +5347,7 @@ export default function App() {
               {/* Step Navigation Footer */}
               <div className="flex items-center justify-between gap-3">
                 <button
-                  onClick={() => setStep(step - 1)}
+                  onClick={() => (step === 2 ? goToStep1Safely() : setStep(step - 1))}
                   className="px-4 py-2.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-xs font-semibold text-stone-700 flex items-center gap-1.5 cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
@@ -4912,7 +5587,7 @@ export default function App() {
                       Lưu thiết kế này
                     </button>
                     <button
-                      onClick={() => setStep(1)}
+                      onClick={() => goToStep1Safely()}
                       className="px-4 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold cursor-pointer"
                     >
                       Thử khu đất mới
@@ -5398,6 +6073,238 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* ================= AMAZING HOLOGRAPHIC AI DESIGNING LOADING OVERLAY ================= */}
+      <AIDesigningOverlay visible={isStartingFromStep1} config={config} />
+
+      {/* ================= NEW DESIGN / SAVE PREVIOUS DESIGN CONFIRMATION DIALOG ================= */}
+      {newDesignConfirmMode && previousDesignSnapshot && (() => {
+        const oldSaveCheck = validateDesignForSave(previousDesignSnapshot.config);
+        const promptChanged =
+          (config.userNotes || '').trim().toLowerCase() !==
+          (previousDesignSnapshot.config.userNotes || '').trim().toLowerCase();
+        const isResetMode = newDesignConfirmMode === 'reset';
+        const isUnsaved = previousDesignSnapshot.hasUnsavedChanges;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-stone-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => {
+              if (!isSavingOldDesign) setNewDesignConfirmMode(null);
+            }}
+          >
+            <div
+              className="bg-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-stone-200 animate-in fade-in zoom-in-95 duration-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Executive Dark Gradient Header */}
+              <div className="bg-gradient-to-r from-stone-900 via-stone-800 to-amber-950 px-6 py-5 text-white relative">
+                <button
+                  type="button"
+                  disabled={isSavingOldDesign}
+                  onClick={() => setNewDesignConfirmMode(null)}
+                  aria-label="Đóng"
+                  className="absolute top-4 right-4 p-1.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-40 text-stone-200 cursor-pointer transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+                <div
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold mb-2.5 border ${
+                    isUnsaved
+                      ? 'bg-amber-400/20 border-amber-400/40 text-amber-300'
+                      : 'bg-emerald-400/20 border-emerald-400/40 text-emerald-300'
+                  }`}
+                >
+                  {isUnsaved ? (
+                    <>
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>Phát hiện thiết kế trước chưa lưu</span>
+                    </>
+                  ) : (
+                    <>
+                      <FilePlus2 className="w-3.5 h-3.5" />
+                      <span>Tạo phương án thiết kế mới</span>
+                    </>
+                  )}
+                </div>
+                <h3 className="text-lg font-extrabold leading-snug pr-8">
+                  {isResetMode
+                    ? 'Lưu thiết kế cũ trước khi làm mới trang?'
+                    : isUnsaved
+                    ? 'Bạn muốn lưu lại thiết kế cũ trước khi AI thiết kế mới?'
+                    : 'Giữ bản thiết kế cũ đã lưu & tạo thiết kế mới?'}
+                </h3>
+                <p className="text-xs text-stone-300 mt-1 leading-relaxed">
+                  {isUnsaved
+                    ? 'Studio hiện đang chứa bản thiết kế trước đó. Lưu lại giúp bạn mở xem hoặc chỉnh sửa tiếp bất cứ lúc nào mà không bị mất dữ liệu.'
+                    : 'Thiết kế cũ đã được lưu an toàn. Bạn có thể tách ra thành một thiết kế mới hoàn toàn độc lập hoặc thiết kế lại đè lên bản hiện tại.'}
+                </p>
+              </div>
+
+              {/* Body */}
+              <div className="p-6 space-y-4">
+                {/* Previous Design Preview Card */}
+                <div className="rounded-2xl border border-stone-200 bg-stone-50/80 p-3.5 flex items-center gap-3.5">
+                  <div className="w-20 h-16 rounded-xl overflow-hidden bg-stone-200 border border-stone-200/80 shrink-0 flex items-center justify-center">
+                    {previousDesignSnapshot.thumbnail ? (
+                      <img
+                        src={previousDesignSnapshot.thumbnail}
+                        alt={previousDesignSnapshot.name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="text-center px-1">
+                        <Building2 className="w-5 h-5 text-stone-500 mx-auto" />
+                        <span className="text-[10px] font-bold text-stone-600 block mt-0.5">
+                          {previousDesignSnapshot.config.landWidth}×{previousDesignSnapshot.config.landDepth}m
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-extrabold text-stone-900 truncate">
+                        {previousDesignSnapshot.name}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                          isUnsaved
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                            : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                        }`}
+                      >
+                        {isUnsaved ? 'Chưa lưu' : 'Đã lưu'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-stone-600 font-medium">
+                      {previousDesignSnapshot.config.landWidth}m × {previousDesignSnapshot.config.landDepth}m •{' '}
+                      {previousDesignSnapshot.config.floors} tầng • {previousDesignSnapshot.config.bedrooms} PN •{' '}
+                      {previousDesignSnapshot.config.bathrooms} WC
+                      {isIrregularLandPolygon(previousDesignSnapshot.config.landPolygon) && (
+                        <span className="ml-1.5 text-amber-800 font-semibold">• Đất méo 2D</span>
+                      )}
+                    </div>
+                    {!isResetMode && promptChanged && config.userNotes.trim() && (
+                      <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200/80 rounded-lg px-2 py-1 line-clamp-1">
+                        <strong className="font-semibold">Prompt mới:</strong> &ldquo;{config.userNotes.trim()}&rdquo;
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Inline Save Name Input (when old design has unsaved changes) */}
+                {isUnsaved && (
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-bold text-stone-700">
+                      Tên lưu cho thiết kế cũ
+                    </label>
+                    <input
+                      type="text"
+                      value={oldDesignSaveNameInput}
+                      onChange={(e) => setOldDesignSaveNameInput(e.target.value)}
+                      maxLength={160}
+                      placeholder="VD: Nhà 3 tầng 5×16m phương án 1..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 bg-white text-xs sm:text-sm font-medium text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                    />
+                    {(!oldSaveCheck.canSave || oldDesignSaveError) && (
+                      <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-800 leading-relaxed">
+                        ⛔ <strong>Không thể lưu thiết kế cũ vì đang lỗi cấu trúc:</strong>{' '}
+                        {oldDesignSaveError || oldSaveCheck.errors[0]} — Bạn có thể bấm &ldquo;Xem lại 3D cũ&rdquo; để sửa hoặc chọn bỏ bản cũ để tạo mới.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Primary & Secondary Action Buttons */}
+                <div className="space-y-2 pt-1">
+                  {isUnsaved ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isSavingOldDesign || !oldSaveCheck.canSave}
+                        onClick={handleConfirmSaveOldAndProceed}
+                        className="w-full py-3 px-4 rounded-2xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-stone-950 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all cursor-pointer"
+                      >
+                        {isSavingOldDesign ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Save className="w-4 h-4" />
+                        )}
+                        <span>
+                          {isSavingOldDesign
+                            ? 'Đang lưu thiết kế cũ...'
+                            : isResetMode
+                            ? 'Lưu thiết kế cũ & Làm mới trang'
+                            : 'Lưu thiết kế cũ & Tạo thiết kế mới'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isSavingOldDesign}
+                        onClick={() => {
+                          if (isResetMode) {
+                            resetToFreshBlankStep1();
+                            showToast('✨ Đã làm mới trang — sẵn sàng cho thiết kế mới!');
+                          } else {
+                            void executeStartFromStep1(true);
+                          }
+                        }}
+                        className="w-full py-2.5 px-4 rounded-2xl bg-stone-100 hover:bg-stone-200 disabled:opacity-50 text-stone-800 border border-stone-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Wand2 className="w-3.5 h-3.5 text-stone-600" />
+                        <span>
+                          {isResetMode ? 'Không lưu, làm mới trang ngay' : 'Không lưu bản cũ, tạo thiết kế mới'}
+                        </span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void executeStartFromStep1(true)}
+                        className="w-full py-3 px-4 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer"
+                      >
+                        <Sparkles className="w-4 h-4 text-amber-400" />
+                        <span>Giữ bản đã lưu &amp; Tạo thiết kế mới</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void executeStartFromStep1(false)}
+                        className="w-full py-2.5 px-4 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-stone-600" />
+                        <span>Thiết kế lại đè lên bản hiện tại</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {/* Footer Utility Links */}
+                <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2 text-xs">
+                  <button
+                    type="button"
+                    disabled={isSavingOldDesign}
+                    onClick={handleReturnToPreviousDesign}
+                    className="inline-flex items-center gap-1 font-semibold text-stone-600 hover:text-stone-900 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Quay lại xem thiết kế cũ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingOldDesign}
+                    onClick={() => setNewDesignConfirmMode(null)}
+                    className="font-semibold text-stone-500 hover:text-stone-800 px-2.5 py-1 rounded-lg hover:bg-stone-100 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ================= POST-AI DRAFT READY DIALOG ================= */}
       {showAiDraftReadyDialog && (

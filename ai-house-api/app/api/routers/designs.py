@@ -17,6 +17,7 @@ from app.models.house_design import HouseDesign
 from app.models.house_revision import HouseRevision
 from app.models.house_template import HouseTemplate
 from app.models.user import User
+from app.services.plan_service import require_quota
 from app.services.telegram_notify import notify_new_design_created
 from app.schemas.house import (
     DesignCommentCreateRequest,
@@ -437,6 +438,14 @@ def upsert_design_and_draft(
 
     prev_status = design.status if design is not None else None
     is_newly_created = design is None
+
+    # Kiểm tra hạn mức max_designs theo Gói dịch vụ khi lưu mới 1 thiết kế chính thức
+    if payload.status == "saved" and (is_newly_created or prev_status == "draft") and payload.user_id:
+        uid_parsed = _try_parse_uuid(payload.user_id)
+        if uid_parsed:
+            owner_u = db.query(User).filter(User.id == uid_parsed, User.deleted_at.is_(None)).first()
+            if owner_u:
+                require_quota(db, owner_u, "max_designs", "thiết kế 3D đã lưu")
 
     if design is None:
         design = HouseDesign(

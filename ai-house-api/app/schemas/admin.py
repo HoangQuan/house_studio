@@ -18,6 +18,8 @@ class UserOut(BaseModel):
     plan: str
     is_active: bool
     created_at: datetime
+    design_count: int = 0
+    project_count: int = 0
 
     model_config = {"from_attributes": True}
 
@@ -42,6 +44,7 @@ class RegisterRequest(BaseModel):
     password: str = Field(min_length=6, max_length=128)
     phone_number: Optional[str] = None
     company_name: Optional[str] = None
+    account_type: str = Field(default="user")  # "user" | "contractor"
 
 
 class LoginRequest(BaseModel):
@@ -51,12 +54,18 @@ class LoginRequest(BaseModel):
 
 class GoogleAuthRequest(BaseModel):
     id_token: str = Field(min_length=20)
+    account_type: str = Field(default="user")  # "user" | "contractor"
+    phone_number: Optional[str] = None
+    company_name: Optional[str] = None
 
 
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserOut
+    is_new_contractor_trial: bool = False
+    trial_plan_name: Optional[str] = None
+    trial_ends_at: Optional[datetime] = None
 
 
 class AdminUserCreateRequest(BaseModel):

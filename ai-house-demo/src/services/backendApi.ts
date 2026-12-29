@@ -608,35 +608,48 @@ export interface PublicCatalogAssetRow {
   owner_company_id?: string | null;
 }
 
-let cachedCatalogAssets: PublicCatalogAssetRow[] | null = null;
-let cachedCatalogThumbs: Record<string, string> | null = null;
+let cachedCatalogAssetsByScope: Record<string, PublicCatalogAssetRow[]> = {};
+let cachedCatalogThumbsByScope: Record<string, Record<string, string>> = {};
+
+export function invalidatePublicCatalogCache(): void {
+  cachedCatalogAssetsByScope = {};
+  cachedCatalogThumbsByScope = {};
+}
 
 /**
  * Fetches full list of active catalog assets from PostgreSQL (`GET /api/v1/catalog`)
- * so EVERY furniture item, staircase, wall art, wallpaper, ceiling, and floor tile in DB
- * appears dynamically in the 3D Studio Catalog drawer.
+ * including any custom furniture, materials, or facades belonging to `companyId`.
  */
-export async function fetchPublicCatalogAssets(forceRefresh = false): Promise<PublicCatalogAssetRow[]> {
-  if (!forceRefresh && cachedCatalogAssets) {
-    return cachedCatalogAssets;
+export async function fetchPublicCatalogAssets(
+  forceRefresh = false,
+  companyId?: string | null
+): Promise<PublicCatalogAssetRow[]> {
+  const scopeKey = companyId && companyId.trim() ? companyId.trim() : 'global';
+  if (!forceRefresh && cachedCatalogAssetsByScope[scopeKey]) {
+    return cachedCatalogAssetsByScope[scopeKey];
   }
   try {
-    const res = await fetch(`${API_BASE}/api/v1/catalog`, { method: 'GET', cache: 'no-store' });
+    const qs = scopeKey !== 'global' ? `?company_id=${encodeURIComponent(scopeKey)}` : '';
+    const res = await fetch(`${API_BASE}/api/v1/catalog${qs}`, { method: 'GET', cache: 'no-store' });
     if (!res.ok) return [];
     const rows = (await res.json()) as PublicCatalogAssetRow[];
     if (!Array.isArray(rows)) return [];
-    cachedCatalogAssets = rows;
+    cachedCatalogAssetsByScope[scopeKey] = rows;
     return rows;
   } catch {
     return [];
   }
 }
 
-export async function fetchPublicCatalogThumbs(forceRefresh = false): Promise<Record<string, string>> {
-  if (!forceRefresh && cachedCatalogThumbs) {
-    return cachedCatalogThumbs;
+export async function fetchPublicCatalogThumbs(
+  forceRefresh = false,
+  companyId?: string | null
+): Promise<Record<string, string>> {
+  const scopeKey = companyId && companyId.trim() ? companyId.trim() : 'global';
+  if (!forceRefresh && cachedCatalogThumbsByScope[scopeKey]) {
+    return cachedCatalogThumbsByScope[scopeKey];
   }
-  const rows = await fetchPublicCatalogAssets(forceRefresh);
+  const rows = await fetchPublicCatalogAssets(forceRefresh, companyId);
   const map: Record<string, string> = {};
   for (const r of rows) {
     if (!r.thumbnail_url) continue;
@@ -648,6 +661,6 @@ export async function fetchPublicCatalogThumbs(forceRefresh = false): Promise<Re
     if (r.asset_type === 'furniture' && r.kind) map[`item-${r.kind}`] = r.thumbnail_url;
     if (r.asset_type === 'staircase' && r.kind) map[`stair-${r.kind}`] = r.thumbnail_url;
   }
-  cachedCatalogThumbs = map;
+  cachedCatalogThumbsByScope[scopeKey] = map;
   return map;
 }

@@ -13,6 +13,7 @@ from app.core.security import get_password_hash
 from app.db.session import get_db
 from app.models.ai_call_log import AICallLog
 from app.models.catalog_asset import CatalogAsset
+from app.models.company_project import ConstructionProject
 from app.models.house_design import HouseDesign
 from app.models.house_template import HouseTemplate
 from app.models.pricing_material import PricingMaterial
@@ -328,7 +329,43 @@ def admin_list_users(
     if q and q.strip():
         like = f"%{q.strip()}%"
         query = query.filter(or_(User.full_name.ilike(like), User.email.ilike(like), User.username.ilike(like)))
-    return query.order_by(User.created_at.desc()).limit(200).all()
+    users = query.order_by(User.created_at.desc()).limit(200).all()
+    if not users:
+        return []
+
+    user_id_strs = [str(u.id) for u in users]
+    design_counts = {
+        str(uid): int(cnt or 0)
+        for uid, cnt in (
+            db.query(HouseDesign.user_id, func.count(HouseDesign.id))
+            .filter(HouseDesign.user_id.in_(user_id_strs))
+            .group_by(HouseDesign.user_id)
+            .all()
+        )
+        if uid
+    }
+    project_counts = {
+        str(cid): int(cnt or 0)
+        for cid, cnt in (
+            db.query(ConstructionProject.owner_company_id, func.count(ConstructionProject.id))
+            .filter(
+                ConstructionProject.owner_company_id.in_(user_id_strs),
+                ConstructionProject.deleted_at.is_(None),
+            )
+            .group_by(ConstructionProject.owner_company_id)
+            .all()
+        )
+        if cid
+    }
+
+    out: List[UserOut] = []
+    for u in users:
+        uid_s = str(u.id)
+        item = UserOut.model_validate(u)
+        item.design_count = design_counts.get(uid_s, 0)
+        item.project_count = project_counts.get(uid_s, 0)
+        out.append(item)
+    return out
 
 
 @router.post("/users", response_model=UserOut)

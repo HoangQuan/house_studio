@@ -40,10 +40,12 @@ import {
   DesignCommentItem,
   fetchDesignEngagement,
   fetchDesignFromBackend,
+  fetchPublicCatalogAssets,
   fetchPublicPricingMaterials,
   fetchPublicTemplates,
   getGuestSessionId,
   postDesignCommentApi,
+  PublicCatalogAssetRow,
   PublicPricingMaterial,
   recordDesignView,
   renameDesignApi,
@@ -144,7 +146,7 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
   const [savingAdminOverwrite, setSavingAdminOverwrite] = useState(false);
   const isTemplateDesign = designSlugOrId.startsWith('tpl-');
   const templateSlug = isTemplateDesign ? designSlugOrId.slice(4) : null;
-  const isAdmin = currentUser?.role === 'ADMIN' || currentUser?.role === 'COMPANY_ADMIN';
+  const isAdmin = currentUser?.role === 'ADMIN';
   const isOwnDesign = Boolean(
     !isTemplateDesign &&
       serverDesignMeta &&
@@ -383,15 +385,26 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
   }, [designSlugOrId, baseInitialConfig]);
 
   const [pricingMaterials, setPricingMaterials] = useState<PublicPricingMaterial[]>([]);
+  const [publicCatalogAssets, setPublicCatalogAssets] = useState<PublicCatalogAssetRow[]>([]);
   useEffect(() => {
-    fetchPublicPricingMaterials().then((rows) => {
+    const companyScopeId =
+      currentUser && (currentUser.role === 'COMPANY_ADMIN' || currentUser.role === 'ADMIN')
+        ? currentUser.id
+        : undefined;
+    fetchPublicPricingMaterials(companyScopeId).then((rows) => {
       if (rows.length > 0) setPricingMaterials(rows);
     });
-  }, []);
+    fetchPublicCatalogAssets(false, companyScopeId).then((rows) => {
+      if (rows.length > 0) setPublicCatalogAssets(rows);
+    });
+  }, [currentUser?.id, currentUser?.role]);
 
   const layouts = useMemo(() => computeBuildingLayout(config), [config]);
   const allRooms = useMemo(() => layouts.flatMap((fl) => fl.rooms), [layouts]);
-  const paintEstimate = useMemo(() => calculatePaintEstimate(config, pricingMaterials), [config, pricingMaterials]);
+  const paintEstimate = useMemo(
+    () => calculatePaintEstimate(config, pricingMaterials, { catalogAssets: publicCatalogAssets }),
+    [config, pricingMaterials, publicCatalogAssets]
+  );
   const totalFloorArea = useMemo(() => {
     if (shouldUseSolverV2ForConfig(config)) {
       const v2 = solveIrregularConfigV2(config);

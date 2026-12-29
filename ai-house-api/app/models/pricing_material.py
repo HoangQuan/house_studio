@@ -12,7 +12,7 @@ class PricingMaterial(Base):
     __tablename__ = "pricing_materials"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    code = Column(String(100), unique=True, nullable=False, index=True)
+    code = Column(String(100), nullable=False, index=True)
     name = Column(String(200), nullable=False)
     category = Column(String(50), nullable=False, default="paint", index=True)  # paint | construction | finishing | addon
     unit = Column(String(50), nullable=False, default="VNĐ/m²")

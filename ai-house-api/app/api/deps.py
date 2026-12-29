@@ -47,9 +47,29 @@ def get_optional_current_user(
 
 
 def require_admin(current_user: User = Depends(get_current_user)) -> User:
+    """Chỉ ADMIN tổng mới có quyền truy cập trang & API quản trị hệ thống (/api/v1/admin/*)."""
+    if current_user.role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ tài khoản ADMIN hệ thống mới có quyền truy cập chức năng quản trị này.",
+        )
+    return current_user
+
+
+def require_company_or_admin(current_user: User = Depends(get_current_user)) -> User:
+    """Dành cho Cổng Quản lý Công trình (/api/v1/company/*): chỉ COMPANY_ADMIN (dữ liệu riêng) và ADMIN."""
     if current_user.role not in ("ADMIN", "COMPANY_ADMIN"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Chỉ tài khoản ADMIN hoặc COMPANY_ADMIN mới có quyền truy cập trang quản trị.",
+            detail="Chỉ tài khoản COMPANY_ADMIN hoặc ADMIN mới có quyền truy cập Cổng Quản lý Công trình.",
+        )
+    return current_user
+
+
+def require_super_admin(current_user: User = Depends(get_current_user)) -> User:
+    if current_user.role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ tài khoản ADMIN hệ thống mới có quyền cấu hình gói dịch vụ và phân quyền.",
         )
     return current_user

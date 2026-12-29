@@ -292,6 +292,121 @@ function convertSingleEngineFloor(
     }
   }
 
+  // 2.5) Staircase Depth Position (`stairDepthPosition`: 'front' | 'middle' | 'back') —
+  // Slides stairwell & same-wing Z-bands cleanly along the Z axis while preserving 100% of every room's exact width, depth & area!
+  const desiredStairDepth = config.stairDepthPosition || 'middle';
+  if (stairwell && (desiredStairDepth === 'front' || desiredStairDepth === 'back')) {
+    const sw = stairwell;
+    const swMinX = sw.cx - sw.width / 2;
+    const swMaxX = sw.cx + sw.width / 2;
+    const swMinZ = sw.cz - sw.depth / 2;
+    const swMaxZ = sw.cz + sw.depth / 2;
+
+    // Collect rooms occupying the same vertical wing column as the stairwell (including paired side-by-side rooms like Kho + WC1!)
+    const wingRooms = rooms.filter((r) => {
+      const rMinX = r.cx - r.width / 2;
+      const rMaxX = r.cx + r.width / 2;
+      return rMinX >= swMinX - 0.45 && rMaxX <= swMaxX + 0.45;
+    });
+    // Verify no non-wing room intrudes into this stairwell wing's X-span
+    const nonWingIntruder = rooms.some((r) => {
+      if (wingRooms.includes(r)) return false;
+      const rMinX = r.cx - r.width / 2;
+      const rMaxX = r.cx + r.width / 2;
+      return Math.min(rMaxX, swMaxX) - Math.max(rMinX, swMinX) > 0.35;
+    });
+
+    interface ZBand {
+      minZ: number;
+      maxZ: number;
+      depth: number;
+      isStair: boolean;
+      bandRooms: RoomRect[];
+    }
+
+    const buildZBands = (targetRooms: RoomRect[], includeCorridorInStairBand: boolean): ZBand[] => {
+      const bands: ZBand[] = [];
+      // First push stairwell band (for full-width townhouse mode, attach any rooms/corridor overlapping stairwell Z)
+      const stairSideRooms = includeCorridorInStairBand
+        ? targetRooms.filter((r) => {
+            const rMinZ = r.cz - r.depth / 2;
+            const rMaxZ = r.cz + r.depth / 2;
+            return Math.min(rMaxZ, swMaxZ) - Math.max(rMinZ, swMinZ) > Math.min(r.depth, sw.depth) * 0.5;
+          })
+        : [];
+      bands.push({
+        minZ: swMinZ,
+        maxZ: swMaxZ,
+        depth: swMaxZ - swMinZ,
+        isStair: true,
+        bandRooms: stairSideRooms,
+      });
+
+      const remaining = targetRooms
+        .filter((r) => !stairSideRooms.includes(r))
+        .sort((a, b) => (a.cz - a.depth / 2) - (b.cz - b.depth / 2));
+
+      for (const r of remaining) {
+        const rMinZ = r.cz - r.depth / 2;
+        const rMaxZ = r.cz + r.depth / 2;
+        const matchBand = bands.find(
+          (b) =>
+            !b.isStair &&
+            Math.min(b.maxZ, rMaxZ) - Math.max(b.minZ, rMinZ) > Math.min(b.depth, r.depth) * 0.55
+        );
+        if (matchBand) {
+          matchBand.minZ = Math.min(matchBand.minZ, rMinZ);
+          matchBand.maxZ = Math.max(matchBand.maxZ, rMaxZ);
+          matchBand.depth = matchBand.maxZ - matchBand.minZ;
+          matchBand.bandRooms.push(r);
+        } else {
+          bands.push({ minZ: rMinZ, maxZ: rMaxZ, depth: rMaxZ - rMinZ, isStair: false, bandRooms: [r] });
+        }
+      }
+      bands.sort((a, b) => a.minZ - b.minZ);
+      return bands;
+    };
+
+    const useWingMode = wingRooms.length > 0 && !nonWingIntruder;
+    const bands = useWingMode ? buildZBands(wingRooms, false) : buildZBands(rooms, true);
+    const stairBandIdx = bands.findIndex((b) => b.isStair);
+    if (bands.length >= 2 && stairBandIdx >= 0) {
+      const wingMinZ = bands[0].minZ;
+      const wingMaxZ = bands[bands.length - 1].maxZ;
+      const totalBandDepth = bands.reduce((s, b) => s + b.depth, 0);
+      // Only slide if bands tile contiguously without overlapping each other
+      if (Math.abs(totalBandDepth - (wingMaxZ - wingMinZ)) <= 0.5) {
+        const stairBand = bands[stairBandIdx];
+        const otherBands = bands.filter((_, idx) => idx !== stairBandIdx);
+        const reordered =
+          desiredStairDepth === 'back' ? [stairBand, ...otherBands] : [...otherBands, stairBand];
+        let cursorZ = wingMinZ;
+        for (const b of reordered) {
+          const newMinZ = cursorZ;
+          const newMaxZ = cursorZ + b.depth;
+          const deltaZ = newMinZ - b.minZ;
+          if (b.isStair) {
+            stairwell = {
+              ...stairwell,
+              cz: Math.round(((newMinZ + newMaxZ) / 2) * 100) / 100,
+            };
+            if (!useWingMode && corridor) {
+              const cMinZ = corridor.cz - corridor.depth / 2;
+              const cMaxZ = corridor.cz + corridor.depth / 2;
+              if (Math.abs(cMinZ - swMinZ) <= 0.5 && Math.abs(cMaxZ - swMaxZ) <= 0.5) {
+                corridor = { ...corridor, cz: Math.round((corridor.cz + deltaZ) * 100) / 100 };
+              }
+            }
+          }
+          for (const r of b.bandRooms) {
+            r.cz = Math.round((r.cz + deltaZ) * 100) / 100;
+          }
+          cursorZ = newMaxZ;
+        }
+      }
+    }
+  }
+
   // 3) Inner Horizontal Split Drag (`ov.splitShift`): shifts primary front/back interior partition walls smoothly!
   const splitShift = Math.max(-2.2, Math.min(2.2, ov?.splitShift ?? 0));
   if (Math.abs(splitShift) > 0.03 && rooms.length >= 2) {

@@ -45,8 +45,8 @@ def _check_ai_daily_quota(
     guest_session_id: Optional[str],
     client_ip: Optional[str] = None,
 ) -> None:
-    """Kiểm tra hạn mức gọi AI theo ngày (UTC+7). -1 = không giới hạn, Admin được miễn."""
-    if current_user and str(current_user.role or "").upper() in ("ADMIN", "COMPANY_ADMIN"):
+    """Kiểm tra hạn mức gọi AI theo ngày (UTC+7). -1 = không giới hạn, chỉ ADMIN tổng được miễn."""
+    if current_user and str(current_user.role or "").upper() == "ADMIN":
         return
 
     setting_row = db.query(PricingMaterial).filter(PricingMaterial.code == AI_DAILY_LIMIT_CODE).first()

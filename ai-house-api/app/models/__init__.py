@@ -7,6 +7,15 @@ from app.models.catalog_asset import CatalogAsset
 from app.models.user import User
 from app.models.design_engagement import DesignLike, DesignComment
 from app.models.pricing_material import PricingMaterial
+from app.models.plan import Plan, Subscription
+from app.models.company_project import (
+    MyContact,
+    ConstructionProject,
+    ProjectSupplier,
+    ProjectMilestone,
+    ProjectTransaction,
+    ProjectVariation,
+)
 
 __all__ = [
     "HouseTemplate",
@@ -19,4 +28,12 @@ __all__ = [
     "DesignLike",
     "DesignComment",
     "PricingMaterial",
+    "Plan",
+    "Subscription",
+    "MyContact",
+    "ConstructionProject",
+    "ProjectSupplier",
+    "ProjectMilestone",
+    "ProjectTransaction",
+    "ProjectVariation",
 ]

@@ -18,6 +18,8 @@ export interface AuthUser {
   plan: string;
   is_active: boolean;
   created_at: string;
+  design_count?: number;
+  project_count?: number;
 }
 
 export interface ProfileDesignItem {
@@ -224,8 +226,45 @@ export async function claimGuestSessionApi(guestSessionId?: string | null): Prom
   }
 }
 
-export async function loginApi(identifier: string, password: string): Promise<{ access_token: string; user: AuthUser }> {
-  const res = await apiFetch<{ access_token: string; user: AuthUser }>('/api/v1/auth/login', {
+export interface AuthTokenResult {
+  access_token: string;
+  user: AuthUser;
+  is_new_contractor_trial?: boolean;
+  trial_plan_name?: string | null;
+  trial_ends_at?: string | null;
+}
+
+export interface ContractorTrialWelcomePayload {
+  full_name: string;
+  company_name?: string | null;
+  trial_plan_name: string;
+  trial_ends_at?: string | null;
+}
+
+const CONTRACTOR_WELCOME_KEY = 'ai-house-demo:contractor-trial-welcome';
+
+export function savePendingContractorWelcome(payload: ContractorTrialWelcomePayload): void {
+  try {
+    sessionStorage.setItem(CONTRACTOR_WELCOME_KEY, JSON.stringify(payload));
+    window.dispatchEvent(new CustomEvent('ngoinhaso:contractor-trial-welcome', { detail: payload }));
+  } catch {
+    // ignore
+  }
+}
+
+export function consumePendingContractorWelcome(): ContractorTrialWelcomePayload | null {
+  try {
+    const raw = sessionStorage.getItem(CONTRACTOR_WELCOME_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(CONTRACTOR_WELCOME_KEY);
+    return JSON.parse(raw) as ContractorTrialWelcomePayload;
+  } catch {
+    return null;
+  }
+}
+
+export async function loginApi(identifier: string, password: string): Promise<AuthTokenResult> {
+  const res = await apiFetch<AuthTokenResult>('/api/v1/auth/login', {
     method: 'POST',
     body: JSON.stringify({ identifier, password }),
   });
@@ -239,12 +278,22 @@ export async function registerApi(payload: {
   email: string;
   password: string;
   phone_number?: string;
-}): Promise<{ access_token: string; user: AuthUser }> {
-  const res = await apiFetch<{ access_token: string; user: AuthUser }>('/api/v1/auth/register', {
+  company_name?: string;
+  account_type?: 'user' | 'contractor';
+}): Promise<AuthTokenResult> {
+  const res = await apiFetch<AuthTokenResult>('/api/v1/auth/register', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
   saveAuthSession(res.access_token, res.user);
+  if (res.is_new_contractor_trial) {
+    savePendingContractorWelcome({
+      full_name: res.user.full_name,
+      company_name: res.user.company_name,
+      trial_plan_name: res.trial_plan_name || 'Nhà thầu Chuyên nghiệp (Pro)',
+      trial_ends_at: res.trial_ends_at || null,
+    });
+  }
   void claimGuestSessionApi();
   return res;
 }
@@ -257,12 +306,32 @@ export async function fetchAuthConfigApi(): Promise<{ google_client_id: string }
   }
 }
 
-export async function googleAuthApi(idToken: string): Promise<{ access_token: string; user: AuthUser }> {
-  const res = await apiFetch<{ access_token: string; user: AuthUser }>('/api/v1/auth/google', {
+export async function googleAuthApi(
+  idToken: string,
+  opts?: {
+    account_type?: 'user' | 'contractor';
+    phone_number?: string;
+    company_name?: string;
+  }
+): Promise<AuthTokenResult> {
+  const res = await apiFetch<AuthTokenResult>('/api/v1/auth/google', {
     method: 'POST',
-    body: JSON.stringify({ id_token: idToken }),
+    body: JSON.stringify({
+      id_token: idToken,
+      account_type: opts?.account_type || 'user',
+      phone_number: opts?.phone_number || undefined,
+      company_name: opts?.company_name || undefined,
+    }),
   });
   saveAuthSession(res.access_token, res.user);
+  if (res.is_new_contractor_trial) {
+    savePendingContractorWelcome({
+      full_name: res.user.full_name,
+      company_name: res.user.company_name,
+      trial_plan_name: res.trial_plan_name || 'Nhà thầu Chuyên nghiệp (Pro)',
+      trial_ends_at: res.trial_ends_at || null,
+    });
+  }
   void claimGuestSessionApi();
   return res;
 }

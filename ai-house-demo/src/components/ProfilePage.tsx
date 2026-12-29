@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Eye,
   Globe,
+  HardHat,
   Heart,
   Home,
   KeyRound,
@@ -31,6 +32,12 @@ import {
   uploadMyAvatarApi,
 } from '../services/authApi';
 import { renameDesignApi } from '../services/backendApi';
+import {
+  ClientProjectCard,
+  fetchMyHomeProjects,
+  formatDateVN,
+  PROJECT_STATUS_LABELS,
+} from '../services/companyApi';
 
 interface ProfilePageProps {
   currentUser: AuthUser | null;
@@ -41,6 +48,8 @@ interface ProfilePageProps {
   onStartStudio: () => void;
   onOpenDesign: (designKey: string) => void;
   onEditDesign?: (designId: string) => void;
+  onOpenClientProgress?: (shareToken: string) => void;
+  onOpenCompanyPortal?: () => void;
 }
 
 type ProfileTab = 'designs' | 'likes' | 'info' | 'password';
@@ -54,10 +63,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onStartStudio,
   onOpenDesign,
   onEditDesign,
+  onOpenClientProgress,
+  onOpenCompanyPortal,
 }) => {
   const [activeTab, setActiveTab] = useState<ProfileTab>('designs');
   const [myDesigns, setMyDesigns] = useState<ProfileDesignItem[]>([]);
   const [likedDesigns, setLikedDesigns] = useState<ProfileDesignItem[]>([]);
+  const [myHomeProjects, setMyHomeProjects] = useState<ClientProjectCard[]>([]);
   const [loadingDesigns, setLoadingDesigns] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -123,6 +135,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       })
       .finally(() => {
         if (!cancelled) setLoadingDesigns(false);
+      });
+    fetchMyHomeProjects()
+      .then((rows) => {
+        if (!cancelled) setMyHomeProjects(rows || []);
+      })
+      .catch(() => {
+        if (!cancelled) setMyHomeProjects([]);
       });
     return () => {
       cancelled = true;
@@ -416,13 +435,24 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             <span className="font-bold text-sm text-stone-900">Trang cá nhân</span>
           </div>
           <div className="flex items-center gap-2">
+            {(currentUser.role === 'COMPANY_ADMIN' || currentUser.role === 'ADMIN') && onOpenCompanyPortal && (
+              <button
+                type="button"
+                onClick={onOpenCompanyPortal}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-stone-950 text-xs font-extrabold ring-2 ring-amber-300/70 shadow-sm transition-all cursor-pointer"
+              >
+                <HardHat className="w-3.5 h-3.5" />
+                <span>Quản lý công trình</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onStartStudio}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              Thiết kế mới
+              <span className="hidden sm:inline">Thiết kế mới</span>
+              <span className="sm:hidden">3D</span>
             </button>
             <button
               type="button"
@@ -508,6 +538,98 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </div>
           </div>
         </section>
+
+        {/* Lối vào nhanh Quản lý công trình (nổi bật nhẹ dành cho chủ công trình / nhà thầu) */}
+        {(currentUser.role === 'COMPANY_ADMIN' || currentUser.role === 'ADMIN') && onOpenCompanyPortal && (
+          <section className="rounded-3xl bg-gradient-to-r from-amber-50 via-amber-100/70 to-orange-50 border-2 border-amber-300/90 p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-amber-400 text-stone-950 flex items-center justify-center shadow-sm shrink-0">
+                <HardHat className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm sm:text-base font-extrabold text-stone-900">
+                  Không gian Quản lý Công trình
+                </div>
+                <p className="text-xs text-stone-600 mt-0.5">
+                  Theo dõi lịch trình mốc thi công, sổ thu chi, danh bạ khách hàng – nhà cung cấp, đơn giá và kho vật phẩm riêng.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenCompanyPortal}
+              className="px-4 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-amber-300 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer shrink-0 transition-colors"
+            >
+              <HardHat className="w-4 h-4" />
+              Mở Quản lý công trình →
+            </button>
+          </section>
+        )}
+
+        {/* Công trình thi công đang gắn với tài khoản Chủ nhà (Chỉ xem tiến độ & lịch thanh toán) */}
+        {myHomeProjects.length > 0 && (
+          <section className="bg-white rounded-3xl border-2 border-emerald-200 p-5 shadow-xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm sm:text-base font-extrabold text-stone-900 flex items-center gap-2">
+                <HardHat className="w-5 h-5 text-emerald-600" />
+                Tiến độ xây nhà của tôi ({myHomeProjects.length})
+              </h2>
+              <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
+                Cập nhật trực tiếp từ nhà thầu
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {myHomeProjects.map((p) => {
+                const st = PROJECT_STATUS_LABELS[p.status] || PROJECT_STATUS_LABELS.in_progress;
+                return (
+                  <div
+                    key={p.project_id}
+                    className="rounded-2xl border border-stone-200 bg-stone-50/70 p-4 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded bg-stone-900 text-amber-300 font-mono text-[10px] font-bold">
+                          {p.code}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${st.badgeClass}`}>
+                          {st.label}
+                        </span>
+                      </div>
+                      <div className="font-extrabold text-sm text-stone-900">{p.name}</div>
+                      <div className="text-xs text-stone-600">
+                        Nhà thầu: <strong>{p.company_name}</strong> · {p.floors} tầng · {formatDateVN(p.start_date)} →{' '}
+                        {formatDateVN(p.expected_end_date)}
+                      </div>
+                      <div className="space-y-1 pt-1">
+                        <div className="flex justify-between text-xs font-bold text-stone-700">
+                          <span>Tiến độ: {p.progress_percent}%</span>
+                          <span className="text-stone-500">
+                            {p.milestones_completed}/{p.milestones_total} mốc
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-stone-200 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-amber-500 to-emerald-500"
+                            style={{ width: `${Math.min(100, p.progress_percent)}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    {p.client_share_token && onOpenClientProgress && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenClientProgress(p.client_share_token!)}
+                        className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                      >
+                        Xem tiến độ, ảnh hiện trường &amp; thanh toán →
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Navigation Tabs */}
         <div className="flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-2xl border border-stone-200 shadow-xs">

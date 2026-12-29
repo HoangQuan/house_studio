@@ -1504,10 +1504,116 @@ function tryPatchParametricFloorInPlace(
 }
 
 /**
+ * Safely applies user-requested room position swaps (`config.roomSwapsByFloor[floor]`) in-place:
+ * - Same vertical column (same X bounds) & directly adjacent: slides along Z, keeping 100% exact width/depth/area!
+ * - Same horizontal row (same Z bounds) & directly adjacent: slides along X, keeping 100% exact width/depth/area!
+ * - Non-adjacent / cross-wing pair: swaps their exact bounding rectangles cleanly (without ever shifting stairwell!).
+ * Always rebuilds doors, windows & connectivity validation afterward.
+ */
+function applyRoomSwapsToFloorLayout(
+  floorLayout: FloorLayout,
+  swaps: Array<[string, string]>,
+  config: HouseConfig
+): FloorLayout {
+  if (!swaps || swaps.length === 0 || floorLayout.rooms.length < 2) return floorLayout;
+  const rooms: RoomRect[] = floorLayout.rooms.map((r) => ({ ...r }));
+  const tol = 0.35;
+  let mutated = false;
+
+  for (const [idA, idB] of swaps) {
+    if (!idA || !idB || idA === idB) continue;
+    const a = rooms.find((r) => r.id === idA);
+    const b = rooms.find((r) => r.id === idB);
+    if (!a || !b) continue;
+
+    const aMinX = a.cx - a.width / 2;
+    const aMaxX = a.cx + a.width / 2;
+    const aMinZ = a.cz - a.depth / 2;
+    const aMaxZ = a.cz + a.depth / 2;
+    const bMinX = b.cx - b.width / 2;
+    const bMaxX = b.cx + b.width / 2;
+    const bMinZ = b.cz - b.depth / 2;
+    const bMaxZ = b.cz + b.depth / 2;
+
+    const sameColumn = Math.abs(aMinX - bMinX) <= tol && Math.abs(aMaxX - bMaxX) <= tol;
+    const sameRow = Math.abs(aMinZ - bMinZ) <= tol && Math.abs(aMaxZ - bMaxZ) <= tol;
+    const zAdjacent = Math.abs(aMaxZ - bMinZ) <= tol || Math.abs(bMaxZ - aMinZ) <= tol;
+    const xAdjacent = Math.abs(aMaxX - bMinX) <= tol || Math.abs(bMaxX - aMinX) <= tol;
+
+    if (sameColumn && zAdjacent) {
+      // Slide along Z preserving 100% exact width, depth & area of both rooms!
+      const backMinZ = Math.min(aMinZ, bMinZ);
+      const aWasFront = a.cz > b.cz;
+      if (aWasFront) {
+        a.cz = Math.round((backMinZ + a.depth / 2) * 100) / 100;
+        b.cz = Math.round((backMinZ + a.depth + b.depth / 2) * 100) / 100;
+      } else {
+        b.cz = Math.round((backMinZ + b.depth / 2) * 100) / 100;
+        a.cz = Math.round((backMinZ + b.depth + a.depth / 2) * 100) / 100;
+      }
+      mutated = true;
+    } else if (sameRow && xAdjacent) {
+      // Slide along X preserving 100% exact width, depth & area of both rooms!
+      const leftMinX = Math.min(aMinX, bMinX);
+      const aWasRight = a.cx > b.cx;
+      if (aWasRight) {
+        a.cx = Math.round((leftMinX + a.width / 2) * 100) / 100;
+        b.cx = Math.round((leftMinX + a.width + b.width / 2) * 100) / 100;
+      } else {
+        b.cx = Math.round((leftMinX + b.width / 2) * 100) / 100;
+        a.cx = Math.round((leftMinX + b.width + a.width / 2) * 100) / 100;
+      }
+      mutated = true;
+    } else {
+      // Cross-wing / non-adjacent slot swap: exchange exact footprints cleanly without shifting stairwell or corridor
+      const tmp = { cx: a.cx, cz: a.cz, width: a.width, depth: a.depth, areaM2: a.areaM2 };
+      a.cx = b.cx;
+      a.cz = b.cz;
+      a.width = b.width;
+      a.depth = b.depth;
+      a.areaM2 = b.areaM2;
+      b.cx = tmp.cx;
+      b.cz = tmp.cz;
+      b.width = tmp.width;
+      b.depth = tmp.depth;
+      b.areaM2 = tmp.areaM2;
+      mutated = true;
+    }
+  }
+
+  if (!mutated) return floorLayout;
+
+  const { doors, windows, graphValidation } = buildFloorDoorsWindowsAndValidate(
+    config,
+    floorLayout.floor,
+    floorLayout.bounds,
+    rooms,
+    floorLayout.corridor,
+    floorLayout.stairwell
+  );
+
+  return {
+    ...floorLayout,
+    rooms,
+    doors,
+    windows,
+    graphValidation,
+  };
+}
+
+/**
  * Deterministic Single-Source-of-Truth architectural room layout generator.
  * Packs explicit rooms per floor with zero overlap, explicit door/window graph & 100% boundary compliance!
  */
 export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
+  const applyAnySwaps = (list: FloorLayout[]): FloorLayout[] => {
+    if (!config.roomSwapsByFloor || Object.keys(config.roomSwapsByFloor).length === 0) return list;
+    return list.map((fl) => {
+      const swaps = config.roomSwapsByFloor?.[fl.floor];
+      return swaps && swaps.length > 0 ? applyRoomSwapsToFloorLayout(fl, swaps, config) : fl;
+    });
+  };
+
   // Primary Irregular Engine: Solver V2 (disjoint integer-mm cell partition — drives 2D, 3D, Share, Validator & Cost from ONE FloorPlanModel!)
   if (shouldUseSolverV2ForConfig(config)) {
     const v2 = solveIrregularConfigV2(config);
@@ -1523,7 +1629,7 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
     hasCustomFloors ? { ...config, customRoomsByFloor: undefined } : config
   );
   if (baseParametricLayouts && !hasCustomFloors) {
-    return baseParametricLayouts;
+    return applyAnySwaps(baseParametricLayouts);
   }
 
   const W = Math.max(3.5, Math.min(18, config.landWidth));
@@ -2394,7 +2500,7 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
     });
   }
 
-  return layouts;
+  return applyAnySwaps(layouts);
 }
 
 /**

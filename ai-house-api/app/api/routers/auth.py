@@ -15,6 +15,7 @@ from app.models.ai_call_log import AICallLog
 from app.models.design_engagement import DesignLike
 from app.models.house_design import HouseDesign
 from app.models.house_template import HouseTemplate
+from app.models.plan import Plan, Subscription
 from app.models.user import User
 from app.schemas.admin import (
     ChangePasswordRequest,
@@ -25,6 +26,7 @@ from app.schemas.admin import (
     TokenResponse,
     UserOut,
 )
+from app.services.plan_service import seed_default_plans
 from app.services.telegram_notify import notify_new_user_registration
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -41,21 +43,59 @@ def get_auth_config():
     }
 
 
+def _grant_company_pro_30d_trial(db: Session, user: User) -> tuple[str, datetime.datetime]:
+    """Tự động kích hoạt gói dùng thử miễn phí 30 ngày COMPANY_PRO cho nhà thầu mới đăng ký."""
+    pro_plan = (
+        db.query(Plan)
+        .filter(Plan.code == "COMPANY_PRO", Plan.deleted_at.is_(None))
+        .first()
+    )
+    if not pro_plan:
+        seed_default_plans(db)
+        pro_plan = (
+            db.query(Plan)
+            .filter(Plan.code == "COMPANY_PRO", Plan.deleted_at.is_(None))
+            .first()
+        )
+    now = datetime.datetime.utcnow()
+    end_dt = now + datetime.timedelta(days=30)
+    if pro_plan:
+        sub = Subscription(
+            user_id=user.id,
+            plan_id=pro_plan.id,
+            status="ACTIVE",
+            start_date=now,
+            end_date=end_dt,
+            assigned_by="SYSTEM_AUTO",
+            admin_note="Ưu đãi dùng thử miễn phí 30 ngày gói Nhà thầu Chuyên nghiệp khi đăng ký mới",
+            extra_features=[],
+            blocked_features=[],
+            custom_quotas={},
+        )
+        db.add(sub)
+        db.commit()
+        return pro_plan.name, end_dt
+    return "Nhà thầu Chuyên nghiệp (Pro)", end_dt
+
+
 @router.post("/register", response_model=TokenResponse)
 def register(payload: RegisterRequest, db: Session = Depends(get_db)):
     email = payload.email.strip().lower()
     if db.query(User).filter(User.email == email).first():
         raise HTTPException(status_code=400, detail="Email này đã được đăng ký.")
 
+    is_contractor = (payload.account_type or "user").strip().lower() == "contractor"
+    assigned_role = "COMPANY_ADMIN" if is_contractor else "USER"
+
     user = User(
-        role="USER",
+        role=assigned_role,
         full_name=payload.full_name.strip(),
         username=email.split("@")[0],
         email=email,
         password_hash=get_password_hash(payload.password),
-        phone_number=payload.phone_number,
-        company_name=payload.company_name,
-        plan="free",
+        phone_number=(payload.phone_number or "").strip() or None,
+        company_name=(payload.company_name or "").strip() or None,
+        plan="company_pro_trial" if is_contractor else "free",
         is_active=True,
         created_at=datetime.datetime.utcnow(),
         updated_at=datetime.datetime.utcnow(),
@@ -68,15 +108,32 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(user)
 
+    trial_plan_name = None
+    trial_ends_at = None
+    trial_summary = None
+    if is_contractor:
+        trial_plan_name, trial_ends_at = _grant_company_pro_30d_trial(db, user)
+        end_vn = (trial_ends_at + datetime.timedelta(hours=7)).strftime("%d/%m/%Y")
+        trial_summary = f"Dùng thử miễn phí 30 ngày {trial_plan_name} (đến {end_vn})"
+
     notify_new_user_registration(
         full_name=user.full_name,
         email=user.email,
         phone_number=user.phone_number,
         method="Email & Mật khẩu",
+        account_type="contractor" if is_contractor else "user",
+        company_name=user.company_name,
+        trial_summary=trial_summary,
     )
 
     token = create_access_token(subject=str(user.id), role=user.role)
-    return TokenResponse(access_token=token, user=UserOut.model_validate(user))
+    return TokenResponse(
+        access_token=token,
+        user=UserOut.model_validate(user),
+        is_new_contractor_trial=is_contractor,
+        trial_plan_name=trial_plan_name,
+        trial_ends_at=trial_ends_at,
+    )
 
 
 @router.post("/google", response_model=TokenResponse)
@@ -108,6 +165,10 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
     picture = (info.get("picture") or "").strip() or None
     user = db.query(User).filter(User.email == email, User.deleted_at.is_(None)).first()
     is_new_user = False
+    is_contractor_signup = (payload.account_type or "user").strip().lower() == "contractor"
+    trial_plan_name = None
+    trial_ends_at = None
+    trial_summary = None
 
     if not user:
         is_new_user = True
@@ -115,13 +176,15 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
         if db.query(User).filter(User.username == username).first():
             username = f"{username}_{int(datetime.datetime.utcnow().timestamp()) % 10000}"
         user = User(
-            role="USER",
+            role="COMPANY_ADMIN" if is_contractor_signup else "USER",
             full_name=full_name,
             username=username,
             email=email,
             avatar_url=picture,
+            phone_number=(payload.phone_number or "").strip() or None,
+            company_name=(payload.company_name or "").strip() or None,
             password_hash=get_password_hash(secrets.token_urlsafe(24)),
-            plan="free",
+            plan="company_pro_trial" if is_contractor_signup else "free",
             is_active=True,
             created_at=datetime.datetime.utcnow(),
             updated_at=datetime.datetime.utcnow(),
@@ -129,6 +192,10 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
         db.add(user)
         db.commit()
         db.refresh(user)
+        if is_contractor_signup:
+            trial_plan_name, trial_ends_at = _grant_company_pro_30d_trial(db, user)
+            end_vn = (trial_ends_at + datetime.timedelta(hours=7)).strftime("%d/%m/%Y")
+            trial_summary = f"Dùng thử miễn phí 30 ngày {trial_plan_name} (đến {end_vn})"
     else:
         if not user.is_active:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tài khoản đang bị tạm khóa.")
@@ -143,10 +210,19 @@ def google_auth(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
             email=user.email,
             phone_number=user.phone_number,
             method="Google (Gmail)",
+            account_type="contractor" if is_contractor_signup else "user",
+            company_name=user.company_name,
+            trial_summary=trial_summary,
         )
 
     token = create_access_token(subject=str(user.id), role=user.role)
-    return TokenResponse(access_token=token, user=UserOut.model_validate(user))
+    return TokenResponse(
+        access_token=token,
+        user=UserOut.model_validate(user),
+        is_new_contractor_trial=bool(is_new_user and is_contractor_signup),
+        trial_plan_name=trial_plan_name,
+        trial_ends_at=trial_ends_at,
+    )
 
 
 @router.post("/login", response_model=TokenResponse)

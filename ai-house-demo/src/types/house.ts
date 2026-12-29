@@ -388,7 +388,9 @@ export interface HouseConfig {
   interiorWallColor: string; // màu sơn tường bên trong
   interior: InteriorDesignConfig;
   openPlanLiving: boolean;   // mở thông phòng khách với bếp & cầu thang (không vách chắn kín)
-  stairPosition: 'left' | 'center' | 'right'; // vị trí cầu thang
+  stairPosition: 'left' | 'center' | 'right'; // vị trí cầu thang (trái / giữa / phải)
+  stairDepthPosition?: 'front' | 'middle' | 'back'; // vị trí cầu thang theo chiều sâu (ra trước / ở giữa / lùi sau — đồng bộ mọi tầng)
+  roomSwapsByFloor?: Record<number, Array<[string, string]>>; // lịch sử hoán đổi vị trí phòng an toàn theo tầng
   stairMaterial: 'concrete' | 'wood' | 'stone' | 'glass' | 'steel'; // vật liệu bậc cầu thang (bê tông nguyên khối, gỗ, đá, kính, thép)
   stairRailing: 'glass' | 'wood' | 'metal' | 'none';   // kiểu lan can cầu thang
   windowStyle: 'large' | 'classic' | 'minimal';

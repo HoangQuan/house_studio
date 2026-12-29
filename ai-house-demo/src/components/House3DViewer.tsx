@@ -565,7 +565,9 @@ interface House3DViewerProps {
   onUpdateInterior?: (patch: Partial<InteriorDesignConfig>) => void;
   onUpdateInteriorWallColor?: (hex: string) => void;
   onUpdateWindowConfig?: (patch: Partial<Pick<HouseConfig, 'windowStyle' | 'sideWindowCount' | 'frontExtraWindows'>>) => void;
-  onUpdateStairConfig?: (patch: Partial<Pick<HouseConfig, 'stairPosition' | 'stairMaterial' | 'stairRailing' | 'hasElevator'>>) => void;
+  onUpdateStairConfig?: (
+    patch: Partial<Pick<HouseConfig, 'stairPosition' | 'stairDepthPosition' | 'stairMaterial' | 'stairRailing' | 'hasElevator'>>
+  ) => void;
   onUpdateRoofConfig?: (
     patch: Partial<Pick<HouseConfig, 'roofType' | 'tumStyle' | 'hasRooftopGarden' | 'hasBasement' | 'hasMezzanine' | 'hasSolarPanels'>>
   ) => void;
@@ -577,6 +579,8 @@ interface House3DViewerProps {
   cutawayFloor?: number;
   selectedRoomId?: string;
   readOnly?: boolean;
+  previewCatalogAsset?: PublicCatalogAssetRow;
+  previewEmptyShowcase?: boolean;
   className?: string;
 }
 
@@ -600,6 +604,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       cutawayFloor = 1,
       selectedRoomId,
       readOnly = false,
+      previewCatalogAsset,
+      previewEmptyShowcase = false,
       className = '',
     },
     ref
@@ -617,7 +623,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     const [selectedCatalogItemId, setSelectedCatalogItemId] = useState<string | null>(null);
     const [editScope, setEditScope] = useState<'single' | 'all'>('single');
     const [showCatalogDrawer, setShowCatalogDrawer] = useState(false);
-    const [liveCatalogAssets, setLiveCatalogAssets] = useState<PublicCatalogAssetRow[]>([]);
+    const [fetchedCatalogAssets, setFetchedCatalogAssets] = useState<PublicCatalogAssetRow[]>([]);
+    const liveCatalogAssets = useMemo(() => {
+      if (!previewCatalogAsset) return fetchedCatalogAssets;
+      const filtered = fetchedCatalogAssets.filter(
+        (a) => a.id !== previewCatalogAsset.id && a.slug !== previewCatalogAsset.slug
+      );
+      return [previewCatalogAsset, ...filtered];
+    }, [fetchedCatalogAssets, previewCatalogAsset]);
     const [liveCatalogThumbs, setLiveCatalogThumbs] = useState<Record<string, string>>({});
     const [glbSlotMap, setGlbSlotMap] = useState<Record<string, GlbColorSlotInfo>>({});
     const [showCutawayFrontWall, setShowCutawayFrontWall] = useState(true);
@@ -705,7 +718,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       let active = true;
       Promise.all([fetchPublicCatalogAssets(true), fetchPublicCatalogThumbs(true)]).then(([assets, map]) => {
         if (!active) return;
-        if (assets.length > 0) setLiveCatalogAssets(assets);
+        if (assets.length > 0) setFetchedCatalogAssets(assets);
         if (Object.keys(map).length > 0) setLiveCatalogThumbs(map);
       });
       return () => {
@@ -1054,8 +1067,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         camera.fov = 44;
         camera.near = 0.1;
         camera.updateProjectionMatrix();
-        camera.position.set(maxPlan * 0.62, yFocus + maxPlan * 1.08, houseCenterZ + maxPlan * 0.72);
-        controls.target.set(0, yFocus, houseCenterZ);
+        camera.position.set(
+          maxPlan * (previewEmptyShowcase ? 0.5 : 0.62),
+          yFocus + maxPlan * (previewEmptyShowcase ? 0.72 : 1.08),
+          houseCenterZ + maxPlan * (previewEmptyShowcase ? 0.64 : 0.72)
+        );
+        controls.target.set(0, previewEmptyShowcase ? yFocus - 0.15 : yFocus, houseCenterZ);
         controls.update();
       } else if (roomObj) {
         // 'inside' first-person room tour: lock upright horizon (no tilt/roll), disable pan, clamp strictly inside active room walls & obstacles!
@@ -6292,7 +6309,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             drawSolid(effCx, effCz, effLen);
           }
         };
-        if (floorLayout && !isFullyOpenRooftop) {
+        if (floorLayout && !isFullyOpenRooftop && !previewEmptyShowcase) {
           const placedCutawayLabels: Array<{ x: number; y: number; z: number }> = [];
           floorLayout.rooms.forEach((room) => {
             const rw = Math.max(1.2, room.width);
@@ -8962,7 +8979,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         });
 
         // Floor overall dimensions badge in Cutaway mode (Single Source of Truth!)
-        if (cameraViewMode === 'cutaway' && isCutawayTop) {
+        if (cameraViewMode === 'cutaway' && isCutawayTop && !previewEmptyShowcase) {
           const unifiedFlArea = buildingLayouts[f]
             ? shouldUseSolverV2ForConfig(config)
               ? buildingLayouts[f].totalAreaM2
@@ -9723,7 +9740,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           obj.visible = showRoomLabelsRef.current;
         }
       });
-    }, [config, cameraViewMode, cutawayFloor, activeRoomObj?.floor, buildingLayouts, showCutawayFrontWall, liveCatalogAssets, liveCatalogThumbs, readOnly, tourDoorOverrides, tourAllDoorsOpen]);
+    }, [config, cameraViewMode, cutawayFloor, activeRoomObj?.floor, buildingLayouts, showCutawayFrontWall, liveCatalogAssets, liveCatalogThumbs, readOnly, previewEmptyShowcase, tourDoorOverrides, tourAllDoorsOpen]);
 
     // Instant 0ms toggle for 3D room/stair/corridor labels without rebuilding the WebGL scene
     useEffect(() => {
@@ -10795,7 +10812,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 )}
 
                 <div>
-                  <span className="text-[10px] text-stone-400 block mb-1">Vị trí cầu thang:</span>
+                  <span className="text-[10px] text-stone-400 block mb-1">Vị trí ngang (Trái / Giữa / Phải):</span>
                   <div className="grid grid-cols-3 gap-1">
                     {(
                       [
@@ -10809,6 +10826,35 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                         onClick={() => onUpdateStairConfig?.({ stairPosition: pos })}
                         className={`py-1.5 rounded-lg text-[10px] font-semibold cursor-pointer ${
                           (config.stairPosition || 'left') === pos
+                            ? 'bg-amber-500 text-white'
+                            : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="text-[10px] text-stone-400 block mb-1">
+                    Dời theo chiều sâu (giữ diện tích, đồng bộ tầng):
+                  </span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['front', '← Ra trước'],
+                        ['middle', 'Ở giữa'],
+                        ['back', 'Lùi sau →'],
+                      ] as const
+                    ).map(([dPos, lbl]) => (
+                      <button
+                        key={dPos}
+                        type="button"
+                        title="Trượt cầu thang đồng bộ các tầng, giữ nguyên diện tích phòng & tự kiểm tra validate"
+                        onClick={() => onUpdateStairConfig?.({ stairDepthPosition: dPos })}
+                        className={`py-1.5 rounded-lg text-[10px] font-semibold cursor-pointer ${
+                          (config.stairDepthPosition || 'middle') === dPos
                             ? 'bg-amber-500 text-white'
                             : 'bg-white/10 text-stone-200 hover:bg-white/20'
                         }`}
@@ -13185,7 +13231,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   const next = !v;
                   if (next) {
                     Promise.all([fetchPublicCatalogAssets(true), fetchPublicCatalogThumbs(true)]).then(([assets, map]) => {
-                      if (assets.length > 0) setLiveCatalogAssets(assets);
+                      if (assets.length > 0) setFetchedCatalogAssets(assets);
                       if (Object.keys(map).length > 0) setLiveCatalogThumbs(map);
                     });
                   }

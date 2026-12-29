@@ -17,6 +17,7 @@ interface Floorplan2DViewerProps {
   onUpdateFloorOverride?: (floorNum: number, patch: Partial<FloorWallOverride>) => void;
   onResizeRoomWeight?: (floorNum: number, roomId: string, nextWeight: number) => void;
   onApplyRoomAction?: (action: RoomAction) => void;
+  onSwapRooms?: (floorNum: number, roomIdA: string, roomIdB: string) => void;
   onToggleRemoveWall?: (wallId: string) => void;
   onUpdateWedgeOverride?: (wedgeId: string, role: IrregularWedgeRole) => void;
   onUndo?: () => void;
@@ -50,6 +51,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
   onUpdateFloorOverride,
   onResizeRoomWeight,
   onApplyRoomAction,
+  onSwapRooms,
   onToggleRemoveWall,
   onUpdateWedgeOverride,
   onUndo,
@@ -2541,6 +2543,39 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                     Đổi tên
                   </button>
                 )}
+                {onSwapRooms &&
+                  !auxFloorMode &&
+                  !['hallway', 'balcony', 'skylight'].includes(selectedRoomObj2D.type) &&
+                  floorLayout.rooms.filter(
+                    (r) => r.id !== selectedRoomObj2D.id && !['hallway', 'balcony', 'skylight'].includes(r.type)
+                  ).length > 0 && (
+                    <select
+                      aria-label="Đổi vị trí với phòng khác"
+                      value=""
+                      onChange={(e) => {
+                        const targetId = e.target.value;
+                        if (targetId) {
+                          onSwapRooms(activeFloorNum, selectedRoomObj2D.id, targetId);
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg bg-indigo-500/90 hover:bg-indigo-400 text-white font-bold text-[11px] cursor-pointer border-0 focus:outline-none"
+                    >
+                      <option value="" className="bg-stone-900 text-stone-200">
+                        ⇄ Đổi vị trí với...
+                      </option>
+                      {floorLayout.rooms
+                        .filter(
+                          (r) =>
+                            r.id !== selectedRoomObj2D.id &&
+                            !['hallway', 'balcony', 'skylight'].includes(r.type)
+                        )
+                        .map((r) => (
+                          <option key={r.id} value={r.id} className="bg-stone-900 text-white">
+                            ⇄ {r.label} ({r.areaM2}m²)
+                          </option>
+                        ))}
+                    </select>
+                  )}
                 {onEnterRoom && (
                   <button
                     type="button"

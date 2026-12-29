@@ -7,11 +7,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from app.api.routers import admin, ai, auth, catalog, designs, muse_jobs, templates
+from app.api.routers import admin, ai, auth, catalog, company, designs, muse_jobs, plans, templates
 from app.core.config import settings
 from app.db.base import Base
 from app.db.session import SessionLocal, engine
 import app.models  # noqa: F401 — ensure all SQLAlchemy models are registered before create_all
+from app.services.plan_service import seed_default_plans
 from app.services.seed_catalog import seed_all_data
 
 logging.basicConfig(
@@ -50,6 +51,26 @@ def _ensure_incremental_columns() -> None:
         "ALTER TABLE catalog_assets ADD COLUMN IF NOT EXISTS pricing_material_id UUID",
         "ALTER TABLE catalog_assets ADD COLUMN IF NOT EXISTS unit_price DOUBLE PRECISION",
         "ALTER TABLE catalog_assets ADD COLUMN IF NOT EXISTS owner_company_id VARCHAR(120)",
+        # Cho phép mỗi Company Admin ghi đè đơn giá theo cùng `code` với hệ thống (multi-tenant pricing)
+        """
+        DO $$
+        BEGIN
+          IF EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid = 'pricing_materials'::regclass
+              AND conname = 'pricing_materials_code_key'
+          ) THEN
+            ALTER TABLE pricing_materials DROP CONSTRAINT pricing_materials_code_key;
+          END IF;
+        END $$;
+        """,
+        "DROP INDEX IF EXISTS ix_pricing_materials_code",
+        "CREATE INDEX IF NOT EXISTS ix_pricing_materials_code ON pricing_materials (code)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_pricing_materials_code_company ON pricing_materials (code, COALESCE(owner_company_id, ''))",
+        "ALTER TABLE construction_projects ADD COLUMN IF NOT EXISTS design_url TEXT",
+        "ALTER TABLE project_milestones ADD COLUMN IF NOT EXISTS payment_status VARCHAR(24) NOT NULL DEFAULT 'unpaid'",
+        "ALTER TABLE construction_projects ADD COLUMN IF NOT EXISTS client_share_token VARCHAR(64)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_construction_projects_client_share_token ON construction_projects (client_share_token) WHERE client_share_token IS NOT NULL",
     ]
     with engine.begin() as conn:
         for sql in stmts:
@@ -64,10 +85,12 @@ async def lifespan(_app: FastAPI):
         db = SessionLocal()
         try:
             stats = seed_all_data(db, static_root=STATIC_DIR)
+            plans_seeded = seed_default_plans(db)
             logger.info(
-                "Seeder sẵn sàng: %s mẫu nhà, %s đồ vật/vật liệu (ảnh minh họa tại /static/previews).",
+                "Seeder sẵn sàng: %s mẫu nhà, %s đồ vật/vật liệu, %s gói dịch vụ mới.",
                 stats["preview_templates"],
                 stats["preview_catalog"],
+                plans_seeded,
             )
         finally:
             db.close()
@@ -94,6 +117,8 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(admin.router, prefix=settings.API_V1_STR)
+app.include_router(plans.router, prefix=settings.API_V1_STR)
+app.include_router(company.router, prefix=settings.API_V1_STR)
 app.include_router(templates.router, prefix=settings.API_V1_STR)
 app.include_router(catalog.router, prefix=settings.API_V1_STR)
 app.include_router(designs.router, prefix=settings.API_V1_STR)

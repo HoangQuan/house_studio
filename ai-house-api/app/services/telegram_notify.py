@@ -41,19 +41,33 @@ def notify_new_user_registration(
     email: str,
     phone_number: Optional[str] = None,
     method: str = "Email & Mật khẩu",
+    account_type: str = "user",
+    company_name: Optional[str] = None,
+    trial_summary: Optional[str] = None,
 ) -> None:
     """Bắn thông báo Telegram bất đồng bộ (background thread) mỗi khi có người dùng mới đăng ký."""
     if not (settings.TELEGRAM_BOT_TOKEN or "").strip() or not (settings.TELEGRAM_CHAT_ID or "").strip():
         return
 
     now_vn = (datetime.datetime.utcnow() + datetime.timedelta(hours=7)).strftime("%H:%M:%S %d/%m/%Y")
+    is_contractor = account_type == "contractor"
+    header = (
+        "🏗️ <b>NHÀ THẦU MỚI ĐĂNG KÝ QUẢN LÝ CÔNG TRÌNH!</b>"
+        if is_contractor
+        else "🎉 <b>Người dùng mới đăng ký Ngôi Nhà Số!</b>"
+    )
     lines = [
-        "🎉 <b>Người dùng mới đăng ký Ngôi Nhà Số!</b>",
+        header,
         f"👤 <b>Họ tên:</b> {html.escape(full_name or '—')}",
-        f"📧 <b>Email:</b> {html.escape(email)}",
     ]
+    if company_name:
+        lines.append(f"🏢 <b>Đơn vị / Công ty:</b> {html.escape(company_name)}")
+    lines.append(f"📧 <b>Email:</b> {html.escape(email)}")
     if phone_number:
         lines.append(f"📱 <b>SĐT:</b> {html.escape(phone_number)}")
+    lines.append(f"🏷️ <b>Loại tài khoản:</b> {'Nhà thầu / Quản lý công trình' if is_contractor else 'Chủ nhà cá nhân'}")
+    if trial_summary:
+        lines.append(f"🎁 <b>Ưu đãi kích hoạt:</b> {html.escape(trial_summary)}")
     lines.append(f"🔐 <b>Phương thức:</b> {html.escape(method)}")
     lines.append(f"🕒 <b>Thời gian:</b> {now_vn} (GMT+7)")
 

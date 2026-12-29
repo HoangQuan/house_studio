@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Building2, Loader2, Lock, Mail, User as UserIcon, X } from 'lucide-react';
+import { Building2, CheckCircle2, Gift, HardHat, Home, Loader2, Lock, Mail, Phone, User as UserIcon, X } from 'lucide-react';
 import { AuthUser, fetchAuthConfigApi, googleAuthApi, loginApi, registerApi } from '../services/authApi';
 
 interface LoginModalProps {
@@ -28,15 +28,26 @@ const ENV_GOOGLE_CLIENT_ID = ((import.meta.env.VITE_GOOGLE_CLIENT_ID as string |
 
 export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onSuccess }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [accountType, setAccountType] = useState<'user' | 'contractor'>('user');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [companyName, setCompanyName] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [googleClientId, setGoogleClientId] = useState<string>(ENV_GOOGLE_CLIENT_ID);
   const [googleReady, setGoogleReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const googleBtnRef = useRef<HTMLDivElement>(null);
+
+  const registerContextRef = useRef({
+    mode: 'login' as 'login' | 'register',
+    accountType: 'user' as 'user' | 'contractor',
+    companyName: '',
+    phoneNumber: '',
+  });
+  registerContextRef.current = { mode, accountType, companyName, phoneNumber };
 
   useEffect(() => {
     if (ENV_GOOGLE_CLIENT_ID) return;
@@ -58,7 +69,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onSuccess }) =>
           setError(null);
           setGoogleLoading(true);
           try {
-            const authRes = await googleAuthApi(resp.credential);
+            const ctx = registerContextRef.current;
+            const authRes = await googleAuthApi(
+              resp.credential,
+              ctx.mode === 'register' && ctx.accountType === 'contractor'
+                ? {
+                    account_type: 'contractor',
+                    company_name: ctx.companyName.trim() || undefined,
+                    phone_number: ctx.phoneNumber.trim() || undefined,
+                  }
+                : undefined
+            );
             onSuccess(authRes.user);
           } catch (err) {
             setError(err instanceof Error ? err.message : 'Đăng nhập Gmail thất bại.');
@@ -111,7 +132,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onSuccess }) =>
         const res = await loginApi(identifier, password);
         onSuccess(res.user);
       } else {
-        const res = await registerApi({ full_name: fullName, email: identifier, password });
+        const res = await registerApi({
+          full_name: fullName,
+          email: identifier,
+          password,
+          account_type: accountType,
+          company_name: accountType === 'contractor' ? companyName.trim() || undefined : undefined,
+          phone_number: phoneNumber.trim() || undefined,
+        });
         onSuccess(res.user);
       }
     } catch (err) {
@@ -122,14 +150,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onSuccess }) =>
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl border border-stone-200 shadow-2xl w-full max-w-md overflow-hidden">
-        <div className="px-6 py-4 bg-stone-900 text-white flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl border border-stone-200 shadow-2xl w-full max-w-md overflow-hidden my-auto max-h-[94vh] flex flex-col">
+        <div className="px-6 py-4 bg-stone-900 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <img src="/logo-192.png" alt="Ngôi Nhà Số" className="w-8 h-8 rounded-xl object-cover shrink-0" />
             <div>
               <h2 className="text-sm font-bold">{mode === 'login' ? 'Đăng nhập Ngôi Nhà Số' : 'Tạo tài khoản mới'}</h2>
-              <p className="text-[11px] text-stone-300">Lưu thiết kế đồng bộ &amp; truy cập trang Quản trị</p>
+              <p className="text-[11px] text-stone-300">
+                {mode === 'register' && accountType === 'contractor'
+                  ? 'Tặng ngay 30 ngày dùng thử gói Nhà thầu Chuyên nghiệp'
+                  : 'Thiết kế nhà 3D, lưu mẫu & quản lý công trình'}
+              </p>
             </div>
           </div>
           <button
@@ -141,7 +173,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onSuccess }) =>
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-3.5 overflow-y-auto">
           <div className="grid grid-cols-2 bg-stone-100 p-1 rounded-xl">
             <button
               type="button"
@@ -168,6 +200,84 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onSuccess }) =>
               Đăng ký
             </button>
           </div>
+
+          {/* Lựa chọn loại tài khoản khi đăng ký — nổi bật gói Nhà thầu Quản lý công trình */}
+          {mode === 'register' && (
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold text-stone-600">Chọn mục đích sử dụng của bạn:</div>
+              <div className="grid grid-cols-1 gap-2">
+                {/* Option nổi bật: Nhà thầu / Quản lý công trình */}
+                <button
+                  type="button"
+                  onClick={() => setAccountType('contractor')}
+                  className={`relative text-left p-3 rounded-2xl border-2 transition-all cursor-pointer ${
+                    accountType === 'contractor'
+                      ? 'border-amber-500 bg-gradient-to-r from-amber-50 via-amber-100/70 to-orange-50 shadow-sm ring-2 ring-amber-300/60'
+                      : 'border-amber-300/80 bg-amber-50/40 hover:bg-amber-50'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        accountType === 'contractor'
+                          ? 'bg-amber-500 text-stone-950 shadow-xs'
+                          : 'bg-amber-200/80 text-amber-900'
+                      }`}
+                    >
+                      <HardHat className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-extrabold text-stone-900">
+                          Nhà thầu / Quản lý công trình
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-stone-950 text-[10px] font-extrabold">
+                          <Gift className="w-3 h-3" />
+                          Miễn phí 30 ngày Pro
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-stone-600 leading-snug">
+                        Quản lý tiến độ, sổ thu chi, phát sinh, đơn giá riêng &amp; gửi link theo dõi cho chủ nhà.
+                      </p>
+                    </div>
+                    {accountType === 'contractor' && (
+                      <CheckCircle2 className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                    )}
+                  </div>
+                </button>
+
+                {/* Option cơ bản: Chủ nhà cá nhân */}
+                <button
+                  type="button"
+                  onClick={() => setAccountType('user')}
+                  className={`text-left p-2.5 rounded-2xl border-2 transition-all cursor-pointer ${
+                    accountType === 'user'
+                      ? 'border-stone-900 bg-stone-50 shadow-2xs'
+                      : 'border-stone-200 bg-white hover:border-stone-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                        accountType === 'user' ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-600'
+                      }`}
+                    >
+                      <Home className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-extrabold text-stone-900">Chủ nhà cá nhân</div>
+                      <div className="text-[11px] text-stone-500">
+                        Thiết kế nhà 3D bằng AI, phối màu sơn &amp; lưu mẫu nhà yêu thích.
+                      </div>
+                    </div>
+                    {accountType === 'user' && (
+                      <CheckCircle2 className="w-4 h-4 text-stone-900 shrink-0" />
+                    )}
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
 
           {error && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">{error}</div>
@@ -255,20 +365,53 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onSuccess }) =>
           </div>
 
           {mode === 'register' && (
-            <label className="block space-y-1">
-              <span className="text-xs font-semibold text-stone-700">Họ và tên</span>
-              <div className="relative">
-                <UserIcon className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Nguyễn Văn A"
-                  className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:border-stone-900"
-                />
-              </div>
-            </label>
+            <>
+              <label className="block space-y-1">
+                <span className="text-xs font-semibold text-stone-700">Họ và tên</span>
+                <div className="relative">
+                  <UserIcon className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Nguyễn Văn A"
+                    className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:border-stone-900"
+                  />
+                </div>
+              </label>
+
+              {accountType === 'contractor' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-stone-700">Tên Công ty / Đội thầu</span>
+                    <div className="relative">
+                      <Building2 className="w-4 h-4 text-amber-600 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={companyName}
+                        onChange={(e) => setCompanyName(e.target.value)}
+                        placeholder="VD: Xây dựng Minh Phát"
+                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-amber-300 bg-amber-50/30 text-sm focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-semibold text-stone-700">Số điện thoại</span>
+                    <div className="relative">
+                      <Phone className="w-4 h-4 text-amber-600 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="tel"
+                        value={phoneNumber}
+                        onChange={(e) => setPhoneNumber(e.target.value)}
+                        placeholder="09xx xxx xxx"
+                        className="w-full pl-9 pr-3 py-2 rounded-xl border border-amber-300 bg-amber-50/30 text-sm focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  </label>
+                </div>
+              )}
+            </>
           )}
 
           <label className="block space-y-1">
@@ -307,10 +450,23 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onClose, onSuccess }) =>
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+            className={`w-full py-3 rounded-xl disabled:opacity-60 text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              mode === 'register' && accountType === 'contractor'
+                ? 'bg-amber-500 hover:bg-amber-600 text-stone-950 shadow-sm'
+                : 'bg-stone-900 hover:bg-stone-800 text-white'
+            }`}
           >
             {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-            {mode === 'login' ? 'Đăng nhập' : 'Tạo tài khoản'}
+            {mode === 'login' ? (
+              'Đăng nhập'
+            ) : accountType === 'contractor' ? (
+              <>
+                <HardHat className="w-4 h-4" />
+                Đăng ký Nhà thầu · Nhận 30 ngày Pro
+              </>
+            ) : (
+              'Tạo tài khoản'
+            )}
           </button>
         </form>
       </div>
