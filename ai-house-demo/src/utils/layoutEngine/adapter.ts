@@ -183,38 +183,65 @@ function convertSingleEngineFloor(
     };
   });
 
-  const windows: FloorWindow[] = engFloor.windows.map((ew) => {
-    const er = engFloor.rooms.find((r) => r.name === ew.room);
-    const wx = er
-      ? ew.side === 'left'
-        ? toWorldX(er.x)
-        : ew.side === 'right'
-        ? toWorldX(er.x + er.w)
-        : toWorldX(er.x + Math.min(er.w * 0.8, Math.max(0.3, ew.offset)))
-      : innerLeft + innerW / 2;
-    const wz = er
-      ? ew.side === 'front'
-        ? toWorldZ(er.y)
-        : ew.side === 'rear'
-        ? toWorldZ(er.y + er.d)
-        : toWorldZ(er.y + Math.min(er.d * 0.8, Math.max(0.3, ew.offset)))
-      : innerFrontZ - innerD / 2;
+  const isTumTopFloorEng =
+    config.roofType === 'tum-terrace' && config.floors >= 2 && engFloor.floor === config.floors;
+  const tumStyleEng = config.tumStyle || 'rear-open';
+  const isOpenOnlyTumEng = isTumTopFloorEng && tumStyleEng === 'open-stairbox';
+  const tumDepthEng = Math.max(2.2, Math.min(5.2, outerD * 0.38));
+  const tumMinZEng =
+    tumStyleEng === 'center-split' ? (minZ + maxZ) / 2 - tumDepthEng / 2 : minZ;
+  const tumMaxZEng = tumMinZEng + tumDepthEng;
 
-    return {
-      id: ew.id,
-      roomId: resolveEndpoint(ew.room),
-      kind: ew.vent ? 'exhaust' : er?.kind === 'wc' ? 'louver' : 'window',
-      wall:
-        ew.side === 'rear'
+  const windows: FloorWindow[] = engFloor.windows
+    .map((ew) => {
+      const er = engFloor.rooms.find((r) => r.name === ew.room);
+      const wx = er
+        ? ew.side === 'left'
+          ? toWorldX(er.x)
+          : ew.side === 'right'
+          ? toWorldX(er.x + er.w)
+          : toWorldX(er.x + Math.min(er.w * 0.8, Math.max(0.3, ew.offset)))
+        : innerLeft + innerW / 2;
+      const wz = er
+        ? ew.side === 'front'
+          ? toWorldZ(er.y)
+          : ew.side === 'rear'
+          ? toWorldZ(er.y + er.d)
+          : toWorldZ(er.y + Math.min(er.d * 0.8, Math.max(0.3, ew.offset)))
+        : innerFrontZ - innerD / 2;
+
+      return {
+        id: ew.id,
+        roomId: resolveEndpoint(ew.room),
+        kind: (ew.vent ? 'exhaust' : er?.kind === 'wc' ? 'louver' : 'window') as FloorWindow['kind'],
+        wall: (ew.side === 'rear'
           ? 'back'
           : ew.side === 'mechanical'
           ? 'mechanical'
-          : ew.side,
-      x: wx,
-      z: wz,
-      width: round1(ew.width),
-    };
-  });
+          : ew.side) as FloorWindow['wall'],
+        x: wx,
+        z: wz,
+        width: round1(ew.width),
+        _erKind: er?.kind,
+      };
+    })
+    .filter((w) => {
+      if (w.wall === 'mechanical') return true;
+      if (config.sideWindowCount === 0 && (w.wall === 'left' || w.wall === 'right')) return false;
+      if (isOpenOnlyTumEng) return false;
+      const kStr = String(w._erKind || '');
+      if (kStr === 'balcony' || kStr === 'terrace' || kStr === 'yard' || kStr === 'lightwell') return false;
+      if (isTumTopFloorEng) {
+        if (w.wall === 'front') return false;
+        if (w.wall === 'back' && tumStyleEng === 'center-split') return false;
+        if (w.wall === 'left' && tumStyleEng === 'corner-l') return false;
+        if ((w.wall === 'left' || w.wall === 'right') && (w.z < tumMinZEng - 0.1 || w.z > tumMaxZEng + 0.1)) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .map(({ _erKind: _ignored, ...rest }) => rest);
 
   return {
     floor: engFloor.floor,

@@ -169,7 +169,30 @@ export function validateDesignForSave(config: HouseConfig): {
       errors.push(`Tầng ${fl.floor}: Tổng thành phần diện tích (${sum.toFixed(1)}m²) lệch diện tích sàn (${audit.totalFloorAreaM2}m²) quá 0,5%.`);
     }
     if (fl.graphValidation && !fl.graphValidation.valid && fl.graphValidation.errors.length > 0) {
-      errors.push(`Tầng ${fl.floor}: ${fl.graphValidation.errors[0]}`);
+      for (const gErr of fl.graphValidation.errors) {
+        const msg = gErr.startsWith(`Tầng ${fl.floor}`) ? gErr : `Tầng ${fl.floor}: ${gErr}`;
+        if (!errors.includes(msg)) errors.push(msg);
+      }
+    }
+    // Check large unassigned empty floor void (> 22% floor & > 6m²) even if parametric layout skipped graphValidation
+    const isOpenOnlyTop =
+      config.roofType === 'tum-terrace' &&
+      fl.floor === config.floors &&
+      (config.tumStyle || 'rear-open') === 'open-stairbox';
+    if (!isOpenOnlyTop && audit.totalFloorAreaM2 > 0) {
+      const gapRatio = audit.unassignedCoreGapM2 / audit.totalFloorAreaM2;
+      if (gapRatio > 0.22 && audit.unassignedCoreGapM2 > 6.0) {
+        const msg = `Tầng ${fl.floor}: Còn trống ${audit.unassignedCoreGapM2}m² (${Math.round(gapRatio * 100)}% sàn) chưa gán công năng.`;
+        if (!errors.some((e) => e.includes(`Tầng ${fl.floor}: Còn trống`))) errors.push(msg);
+      }
+    }
+    // Check oversized storage room (> max(10m², 25% floor))
+    const maxStor = Math.round(Math.max(10.0, audit.totalFloorAreaM2 * 0.25) * 10) / 10;
+    for (const r of fl.rooms) {
+      if (r.type === 'storage' && r.areaM2 > maxStor) {
+        const msg = `Tầng ${fl.floor}: "${r.label}" quá lớn (${r.areaM2}m² > mức tối đa ${maxStor}m²).`;
+        if (!errors.some((e) => e.includes(`"${r.label}" quá lớn`))) errors.push(msg);
+      }
     }
   }
 

@@ -110,6 +110,7 @@ import {
   applyRoomActionsWithValidation,
   computeBuildingLayout,
   getFloorRoomSpecs,
+  sanitizeOrphanedTumWindows,
   validateArchitecturalJson,
 } from './utils/roomLayout';
 import { computeAuxiliaryFloorLayouts, houseConfigToProgram, routeProgram } from './utils/layoutEngine';
@@ -1164,10 +1165,12 @@ export default function App() {
         showToast('Không tải được dữ liệu thiết kế để chỉnh sửa.');
         return;
       }
-      cfg = { ...INITIAL_CONFIG, ...fetched.config_json, studioBackdrop: 'garden' };
+      cfg = sanitizeOrphanedTumWindows({ ...INITIAL_CONFIG, ...fetched.config_json, studioBackdrop: 'garden' });
       cnc = fetched.concept_json || null;
       name = fetched.name;
       pub = Boolean(fetched.is_public);
+    } else {
+      cfg = sanitizeOrphanedTumWindows(cfg);
     }
 
     setAdminEditingTemplate(null);
@@ -1186,7 +1189,7 @@ export default function App() {
   };
 
   const handleLoadDesign = (design: SavedDesign) => {
-    const loadedCfg: HouseConfig = { ...INITIAL_CONFIG, ...design.config, studioBackdrop: 'garden' };
+    const loadedCfg: HouseConfig = sanitizeOrphanedTumWindows({ ...INITIAL_CONFIG, ...design.config, studioBackdrop: 'garden' });
     setConfig(loadedCfg);
     setLastSavedConfigSig(JSON.stringify(loadedCfg));
     setCurrentDesignId(design.id);
@@ -3984,15 +3987,24 @@ export default function App() {
                   </button>
                   <button
                     onClick={() =>
-                      setConfig((prev) => ({
-                        ...prev,
-                        sideWindowCount: ((prev.sideWindowCount ?? 1) % 4) + 1,
-                        frontExtraWindows: true,
-                      }))
+                      setConfig((prev) => {
+                        const nextCount = ((prev.sideWindowCount ?? 0) + 1) % 5;
+                        return sanitizeOrphanedTumWindows({
+                          ...prev,
+                          sideWindowCount: nextCount,
+                          frontExtraWindows: nextCount > 0,
+                        });
+                      })
                     }
-                    className="px-2.5 py-1 rounded-lg text-xs font-medium border bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100 cursor-pointer"
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+                      (config.sideWindowCount ?? 0) === 0
+                        ? 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                        : 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100'
+                    }`}
                   >
-                    + Cửa sổ ({config.sideWindowCount ?? 2}/bên)
+                    {(config.sideWindowCount ?? 0) === 0
+                      ? 'Cửa sổ hông: Tắt (0)'
+                      : `✓ Cửa sổ (${config.sideWindowCount}/bên)`}
                   </button>
                   <span className="text-stone-300">|</span>
                   <span className="text-[11px] font-semibold text-stone-500">Mặt tiền:</span>

@@ -708,17 +708,35 @@ function buildFloorDoorsWindowsAndValidate(
     }
   });
 
-  // 3. WINDOWS & VENTILATION LOUVERS (matching 3D exterior windows!)
-  const allowSideWindows = (config.sideWindowCount ?? 0) > 0 || bounds.width >= 7.5;
+  // 3. WINDOWS & VENTILATION LOUVERS (matching 3D exterior windows — strictly respecting sideWindowCount === 0 & Tum open terraces!)
+  const allowSideWindows =
+    config.sideWindowCount !== undefined ? config.sideWindowCount > 0 : bounds.width >= 7.5;
+  const isTumTopFloor2D =
+    config.roofType === 'tum-terrace' && config.floors >= 2 && floorNum === config.floors;
+  const tumStyle2D = config.tumStyle || 'rear-open';
+  const isOpenOnlyTum2D = isTumTopFloor2D && tumStyle2D === 'open-stairbox';
+  const tumDepth2D = Math.max(2.2, Math.min(5.2, bounds.depth * 0.38));
+  const tumMinZ2D =
+    tumStyle2D === 'center-split' ? (bounds.minZ + bounds.maxZ) / 2 - tumDepth2D / 2 : bounds.minZ;
+  const tumMaxZ2D = tumMinZ2D + tumDepth2D;
+  const tumLeftOpen2D = isTumTopFloor2D && (tumStyle2D === 'corner-l' || isOpenOnlyTum2D);
+  const isOpenRoom2D = (r: RoomRect) =>
+    r.type === 'balcony' ||
+    r.type === 'skylight' ||
+    /sân thượng|sân phơi|ban công|lô gia|logia|không gian mở|mặt thoáng/i.test(r.label);
+
   rooms.forEach((r) => {
+    if (isOpenOnlyTum2D || isOpenRoom2D(r)) return;
     const rMinX = r.cx - r.width / 2;
     const rMaxX = r.cx + r.width / 2;
     const rMinZ = r.cz - r.depth / 2;
     const rMaxZ = r.cz + r.depth / 2;
-    const touchesFront = Math.abs(rMaxZ - innerFrontZ) < eps;
-    const touchesBack = Math.abs(rMinZ - innerBackZ) < eps;
-    const touchesLeft = Math.abs(rMinX - innerLeft) < eps;
-    const touchesRight = Math.abs(rMaxX - innerRight) < eps;
+    const touchesFront = !isTumTopFloor2D && Math.abs(rMaxZ - innerFrontZ) < eps;
+    const touchesBack =
+      (!isTumTopFloor2D || tumStyle2D !== 'center-split') && Math.abs(rMinZ - innerBackZ) < eps;
+    const inClosedTumZ = !isTumTopFloor2D || (r.cz >= tumMinZ2D - 0.15 && r.cz <= tumMaxZ2D + 0.15);
+    const touchesLeft = !tumLeftOpen2D && inClosedTumZ && Math.abs(rMinX - innerLeft) < eps;
+    const touchesRight = inClosedTumZ && Math.abs(rMaxX - innerRight) < eps;
 
     if (r.type === 'bathroom') {
       // WC: exterior louver if touching an allowed exterior wall, else mechanical ventilation
@@ -820,7 +838,68 @@ function buildFloorDoorsWindowsAndValidate(
     rooms.reduce((s, r) => s + r.width * r.depth, 0) +
     (corridor ? corridor.width * corridor.depth : 0) +
     (stairwell ? stairwell.width * stairwell.depth : 0);
-  const unexplainedAreaRatio = Math.max(0, round1((innerArea - accountedArea) / Math.max(1, innerArea) * 100) / 100);
+  const unassignedAreaM2 = Math.max(0, round1(innerArea - accountedArea));
+  const unexplainedAreaRatio = Math.max(0, round1(((innerArea - accountedArea) / Math.max(1, innerArea)) * 100) / 100);
+
+  // 5. ARCHITECTURAL INTEGRITY CHECKS (Stairwell overlap/landing connection, large unassigned empty zone, oversized storage!)
+  if (stairwell && config.floors > 1) {
+    const sMinX = stairwell.cx - stairwell.width / 2;
+    const sMaxX = stairwell.cx + stairwell.width / 2;
+    const sMinZ = stairwell.cz - stairwell.depth / 2;
+    const sMaxZ = stairwell.cz + stairwell.depth / 2;
+
+    // 5a. Ensure NO room overlaps the stairwell footprint (prevents walls growing between stair flights!)
+    for (const r of rooms) {
+      if (r.type === 'skylight') continue;
+      const ox = Math.min(sMaxX, r.cx + r.width / 2) - Math.max(sMinX, r.cx - r.width / 2);
+      const oz = Math.min(sMaxZ, r.cz + r.depth / 2) - Math.max(sMinZ, r.cz - r.depth / 2);
+      if (ox > 0.18 && oz > 0.18) {
+        errors.push(`Tầng ${floorNum}: "${r.label}" đang chồng lấn vào lõi cầu thang (${round1(ox)}×${round1(oz)}m)`);
+      }
+    }
+
+    // 5b. Ensure stairwell has a real landing connection to corridor or an adjacent walkable room
+    let stairConnected = Boolean(corridor);
+    if (!stairConnected) {
+      for (const r of rooms) {
+        if (r.type === 'skylight') continue;
+        const rMinX = r.cx - r.width / 2;
+        const rMaxX = r.cx + r.width / 2;
+        const rMinZ = r.cz - r.depth / 2;
+        const rMaxZ = r.cz + r.depth / 2;
+        const touchLR =
+          (Math.abs(rMinX - sMaxX) < 0.42 || Math.abs(rMaxX - sMinX) < 0.42) &&
+          Math.min(rMaxZ, sMaxZ) - Math.max(rMinZ, sMinZ) >= 0.75;
+        const touchFB =
+          (Math.abs(rMinZ - sMaxZ) < 0.42 || Math.abs(rMaxZ - sMinZ) < 0.42) &&
+          Math.min(rMaxX, sMaxX) - Math.max(rMinX, sMinX) >= 0.75;
+        if (touchLR || touchFB) {
+          stairConnected = true;
+          break;
+        }
+      }
+    }
+    if (!stairConnected && !isOpenOnlyTum2D) {
+      errors.push(`Tầng ${floorNum}: Lõi cầu thang không có lối chiếu nghỉ kết nối ra hành lang hoặc phòng`);
+    }
+  }
+
+  // 5c. Block large unassigned / empty floor voids left after deleting rooms (> 22% floor & > 6m²)
+  if (!isOpenOnlyTum2D && unexplainedAreaRatio > 0.22 && unassignedAreaM2 > 6.0) {
+    errors.push(
+      `Tầng ${floorNum}: Còn trống ${unassignedAreaM2}m² (${Math.round(unexplainedAreaRatio * 100)}% sàn) chưa gán công năng — cần mở rộng phòng hoặc thêm khu chức năng`
+    );
+  }
+
+  // 5d. Block oversized storage rooms (> max(10m², 25% floor)) — prevents mega-storage closets!
+  const maxStorageM2 = round1(Math.max(10.0, innerArea * 0.25));
+  rooms.forEach((r) => {
+    if (r.type === 'storage' && r.areaM2 > maxStorageM2) {
+      errors.push(
+        `Tầng ${floorNum}: "${r.label}" quá lớn (${r.areaM2}m² > giới hạn ${maxStorageM2}m²), nên đổi thành phòng chức năng hoặc sân thoáng`
+      );
+    }
+  });
 
   return {
     doors,
@@ -829,6 +908,83 @@ function buildFloorDoorsWindowsAndValidate(
       valid: errors.length === 0,
       errors,
       unexplainedAreaRatio,
+    },
+  };
+}
+
+/**
+ * Cleans up orphaned saved windows floating on open Tum terraces or when side windows are disabled (sideWindowCount === 0).
+ * Safe no-op for designs without orphaned Tum/side windows.
+ */
+export function sanitizeOrphanedTumWindows(config: HouseConfig): HouseConfig {
+  const interior = config.interior;
+  if (!interior) return config;
+
+  const isTum = config.roofType === 'tum-terrace' && config.floors >= 2;
+  const topFloor = Math.max(1, Math.round(config.floors));
+  const tumStyle = config.tumStyle || 'rear-open';
+  const isOpenOnly = isTum && tumStyle === 'open-stairbox';
+  const sideDisabled = config.sideWindowCount === 0;
+
+  let changed = false;
+
+  // 1. Clean orphaned placed catalog `window-custom` items on open Tum terrace zones
+  let nextPlaced = interior.placedItems;
+  if (isTum && nextPlaced && nextPlaced.length > 0) {
+    const D = Math.max(8, Math.min(30, config.landDepth));
+    const setback = Math.max(1.5, Math.min(D * 0.45, config.frontSetback));
+    const rearSetback = D >= 12 ? 1.0 : 0;
+    const houseD = Math.max(5.5, D - setback - rearSetback);
+    const backZ = -D / 2 + rearSetback;
+    const tumD = Math.max(2.2, Math.min(5.2, houseD * 0.38));
+    const tumMinZ = tumStyle === 'center-split' ? backZ + (houseD - tumD) / 2 : backZ;
+    const tumMaxZ = tumMinZ + tumD;
+
+    const filtered = nextPlaced.filter((it) => {
+      if (it.kind !== 'window-custom' || it.floor !== topFloor) return true;
+      if (isOpenOnly) return false;
+      if (it.z > tumMaxZ + 0.15 || it.z < tumMinZ - 0.15) return false;
+      return true;
+    });
+    if (filtered.length !== nextPlaced.length) {
+      nextPlaced = filtered;
+      changed = true;
+    }
+  }
+
+  // 2. Clean stale per-window overrides/offsets for disabled side windows or open Tum top floor
+  const cleanRecord = <T>(rec?: Record<string, T>): Record<string, T> | undefined => {
+    if (!rec) return rec;
+    let dirty = false;
+    const out: Record<string, T> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      const isSideWin = /-left-|-right-/.test(k);
+      const isTopFloorWin = k.startsWith(`win-f${topFloor}-`);
+      if (sideDisabled && isSideWin) {
+        dirty = true;
+        continue;
+      }
+      if (isOpenOnly && isTopFloorWin) {
+        dirty = true;
+        continue;
+      }
+      out[k] = v;
+    }
+    if (dirty) changed = true;
+    return dirty ? out : rec;
+  };
+
+  const nextWinCustoms = cleanRecord(interior.windowCustoms);
+  const nextWinOffsets = cleanRecord(interior.windowOffsets);
+
+  if (!changed) return config;
+  return {
+    ...config,
+    interior: {
+      ...interior,
+      placedItems: nextPlaced,
+      windowCustoms: nextWinCustoms,
+      windowOffsets: nextWinOffsets,
     },
   };
 }
@@ -1411,7 +1567,8 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         continue;
       } else if (stairPos === 'right') {
         const coreW = Math.min(2.2, Math.max(1.5, innerW * 0.28 * stairScale));
-        availRight = innerRight - coreW;
+        const landingW = mainRooms.length > 0 && innerW - coreW >= 3.0 ? 1.1 : 0;
+        availRight = innerRight - coreW - landingW;
         const coreD = Math.min(3.4, Math.max(2.4, innerD * 0.36 * stairScale));
         stairwell = {
           cx: innerRight - coreW / 2,
@@ -1420,9 +1577,18 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
           depth: round1(coreD),
           orientation: 'right-strip',
         };
+        if (landingW > 0) {
+          narrowCorridor = {
+            cx: innerRight - coreW - landingW / 2,
+            cz: floorCenterZ,
+            width: round1(landingW),
+            depth: round1(innerD),
+          };
+        }
       } else {
         const coreW = Math.min(2.2, Math.max(1.5, innerW * 0.28 * stairScale));
-        availLeft = innerLeft + coreW;
+        const landingW = mainRooms.length > 0 && innerW - coreW >= 3.0 ? 1.1 : 0;
+        availLeft = innerLeft + coreW + landingW;
         const coreD = Math.min(3.4, Math.max(2.4, innerD * 0.36 * stairScale));
         stairwell = {
           cx: innerLeft + coreW / 2,
@@ -1431,6 +1597,14 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
           depth: round1(coreD),
           orientation: 'left-strip',
         };
+        if (landingW > 0) {
+          narrowCorridor = {
+            cx: innerLeft + coreW + landingW / 2,
+            cz: floorCenterZ,
+            width: round1(landingW),
+            depth: round1(innerD),
+          };
+        }
       }
     }
 

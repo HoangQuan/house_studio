@@ -3378,8 +3378,79 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const customTumBlocks = tumBlocksCheck.valid ? tumBlocksCheck.blocks : [];
         const hasCustomTumBlocks = isTumTopFloor && customTumBlocks.length > 0;
         const isFullyOpenRooftop = isTumTopFloor && (tumRoofKindPre === 'none' || isMetaOpenOnly || hasCustomTumBlocks);
-        const tumDepthActual = Math.max(2.8, Math.min(4.4, fD * 0.38));
-        const tumFrontZ = fBackZ + tumDepthActual;
+
+        // Compute EXACT closed Tum footprint rectangle(s) ONCE for walls, railings, AND windows (covers rear-open, center-split, corner-l, open-stairbox & Admin custom blocks!)
+        const tumMetaPre = (dbTumPre?.metadata_json || {}) as Record<string, unknown>;
+        const tumPosPre = String(
+          tumMetaPre.tum_position ||
+            (activeTumStylePre === 'open-stairbox'
+              ? 'stair-only'
+              : activeTumStylePre === 'corner-l'
+              ? 'corner-l'
+              : activeTumStylePre === 'center-split'
+              ? 'center'
+              : 'rear')
+        );
+        const tumRatioPre =
+          typeof tumMetaPre.tum_depth_ratio === 'number'
+            ? Math.max(0.2, Math.min(0.55, tumMetaPre.tum_depth_ratio))
+            : tumPosPre === 'stair-only'
+            ? 0.24
+            : 0.38;
+        const tumWPre =
+          tumPosPre === 'stair-only'
+            ? Math.max(2.1, Math.min(2.8, fW * 0.42))
+            : tumPosPre === 'corner-l'
+            ? Math.max(2.6, fW * 0.56)
+            : fW;
+        const tumLeftXPre = tumPosPre === 'corner-l' || tumPosPre === 'stair-only' ? fRightX - tumWPre : fLeftX;
+        const tumDepthActual = Math.max(2.2, Math.min(5.2, fD * tumRatioPre));
+        const tumBackZPre = tumPosPre === 'center' ? fCz - tumDepthActual / 2 : fBackZ;
+        const tumFrontZ = tumBackZPre + tumDepthActual;
+
+        const tumClosedRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+        if (isTumTopFloor) {
+          if (hasCustomTumBlocks) {
+            for (const blk of customTumBlocks) {
+              if (blk.kind !== 'enclosure') continue;
+              tumClosedRects.push({
+                minX: fLeftX + blk.x1 * fW,
+                maxX: fLeftX + blk.x2 * fW,
+                minZ: fBackZ + blk.z1 * fD,
+                maxZ: fBackZ + blk.z2 * fD,
+              });
+            }
+          } else if (tumRoofKindPre !== 'none' && !isMetaOpenOnly) {
+            tumClosedRects.push({
+              minX: tumLeftXPre,
+              maxX: tumLeftXPre + tumWPre,
+              minZ: tumBackZPre,
+              maxZ: tumFrontZ,
+            });
+          }
+        }
+
+        const isOnClosedTumEdge = (sideKey: 'left' | 'right' | 'back' | 'front', alongCoord: number): boolean => {
+          if (tumClosedRects.length === 0) return false;
+          if (sideKey === 'left') {
+            return tumClosedRects.some(
+              (r) => r.minX <= fLeftX + 0.35 && alongCoord >= r.minZ - 0.05 && alongCoord <= r.maxZ + 0.05
+            );
+          }
+          if (sideKey === 'right') {
+            return tumClosedRects.some(
+              (r) => r.maxX >= fRightX - 0.35 && alongCoord >= r.minZ - 0.05 && alongCoord <= r.maxZ + 0.05
+            );
+          }
+          if (sideKey === 'back') {
+            return tumClosedRects.some(
+              (r) => r.minZ <= fBackZ + 0.35 && alongCoord >= r.minX - 0.05 && alongCoord <= r.maxX + 0.05
+            );
+          }
+          return tumClosedRects.some(
+            (r) => r.maxZ >= fFrontZ - 0.35 && alongCoord >= r.minX - 0.05 && alongCoord <= r.maxX + 0.05
+          );
+        };
 
         const extManualDoorsOnFloor = (interiorCfg.placedItems || []).filter(
           (it) => it.floor === f + 1 && (it.kind === 'door-single' || it.kind === 'door-double')
@@ -3418,14 +3489,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const ec2 = ec1 + effLen;
             const effSegMid = (ec1 + ec2) / 2;
 
-            // Open Terrace on Tum Top Floor: when tumRoof === 'none', ALL 4 outer walls become 1.1m open railing;
-            // otherwise front ~62% of top floor has NO enclosed walls/roof — only 1.1m safety railing!
-            if (
-              isTumTopFloor &&
-              (isFullyOpenRooftop ||
-                sideKey === 'front' ||
-                ((sideKey === 'left' || sideKey === 'right') && effSegMid > tumFrontZ + 0.05))
-            ) {
+            // Open Terrace on Tum Top Floor: any exterior edge segment NOT belonging to a closed Tum enclosure becomes a 1.1m open terrace safety railing!
+            if (isTumTopFloor && (isFullyOpenRooftop || !isOnClosedTumEdge(sideKey, effSegMid))) {
               const prefStyle = interiorCfg.balconyRailingStyle || 'glass';
               const mappedRail: WallRailingMaterial =
                 wCust?.railing && wCust.railing !== 'none'
@@ -3608,7 +3673,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
         // Left, Right & Back exterior walls split cleanly per room (skipped for irregular polygon houses because the slanted shell walls ARE the single true exterior walls!)
         if (isTumTopFloor) {
-          zCuts.push(tumFrontZ);
+          zCuts.push(tumBackZPre, tumFrontZ);
+          xCuts.push(tumLeftXPre, tumLeftXPre + tumWPre);
         }
         if (!hasPolygonShell) {
           buildSegmentedExteriorWall('left', 'z', fLeftX + wallT / 2, fBackZ, fFrontZ, zCuts);
@@ -3859,10 +3925,22 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const tumCenterZ = tumBackZ + tumD / 2;
 
           // Build Tum enclosure walls ONLY when tumRoofKind !== 'none' (when 'none', keep a low stair guardrail for 100% open rooftop!)
+          // Always align Tum front doorway cleanly over the stairwell if the stairwell straddles tumFrontActualZ (NEVER slice wall between stair flights!)
           if (tumRoofKind !== 'none') {
-            const doorW = Math.min(2.0, tumW * 0.38);
-            const leftPierW = Math.max(0.32, (tumW - doorW) * 0.42);
-            const rightPierW = Math.max(0.32, tumW - doorW - leftPierW);
+            const topSwForTum = buildingLayouts[f]?.stairwell;
+            const swCrossesTumFront = Boolean(
+              topSwForTum &&
+                topSwForTum.cz - topSwForTum.depth / 2 < tumFrontActualZ + 0.35 &&
+                topSwForTum.cz + topSwForTum.depth / 2 > tumFrontActualZ - 0.35
+            );
+            const doorW = swCrossesTumFront && topSwForTum
+              ? Math.min(tumW - 0.64, Math.max(2.0, topSwForTum.width + 0.35))
+              : Math.min(2.0, tumW * 0.38);
+            const desiredDoorCx = swCrossesTumFront && topSwForTum
+              ? Math.max(tumLeftX + doorW / 2 + 0.32, Math.min(tumLeftX + tumW - doorW / 2 - 0.32, topSwForTum.cx))
+              : tumLeftX + (tumW - doorW) * 0.42 + doorW / 2;
+            const leftPierW = Math.max(0.32, desiredDoorCx - doorW / 2 - tumLeftX);
+            const rightPierW = Math.max(0.32, tumLeftX + tumW - (desiredDoorCx + doorW / 2));
             addBox(houseGroup, leftPierW, tumH, wallT, tumLeftX + leftPierW / 2, yBase + tumH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
             addBox(houseGroup, rightPierW, tumH, wallT, tumLeftX + tumW - rightPierW / 2, yBase + tumH / 2, tumFrontActualZ, mainWallMat, 'mainWall', 'roof');
             const doorCx = tumLeftX + leftPierW + doorW / 2;
@@ -4176,88 +4254,140 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           houseGroup.add(winGroup);
         };
 
-        // REAL INTERACTIVE 3D SIDE & BACK WINDOWS (room-aware: centered inside each room's wall span so NO interior wall ever hits a window!)
+        // REAL INTERACTIVE 3D SIDE & BACK WINDOWS (room-aware: centered strictly inside real closed wall spans — respects sideWindowCount === 0 & NEVER places windows on open Tum terraces!)
         const curFloorLayoutForWin = buildingLayouts[f];
         const floorRoomsForWin = curFloorLayoutForWin?.rooms || [];
+        const isOpenAirRoomForWin = (r: RoomRect) =>
+          r.type === 'balcony' ||
+          r.type === 'skylight' ||
+          /sân thượng|sân phơi|ban công|lô gia|logia|không gian mở|mặt thoáng/i.test(r.label);
         const sideWinCount = Math.max(0, Math.min(4, Math.round(config.sideWindowCount ?? 1)));
         const winScale = config.windowStyle === 'large' ? 1.25 : config.windowStyle === 'minimal' ? 0.8 : 1.0;
-        const maxSideWinD = Math.min(1.8 * winScale, (fD - 1.6) / Math.max(1, sideWinCount) - 0.45);
         const sideWinH = Math.min(wallDisplayH - 0.7, 1.55 * winScale);
         const winCenterY = yBase + Math.min(wallDisplayH * 0.54, 1.75);
 
-        if (!hasPolygonShell && !isFullyOpenRooftop && sideWinCount > 0 && maxSideWinD > 0.55 && sideWinH > 0.5) {
-          const leftRooms = floorRoomsForWin
-            .filter((r) => Math.abs((r.cx - r.width / 2) - (fLeftX + wallT)) < 0.45 && r.depth >= 1.4)
-            .sort((a, b) => b.cz - a.cz);
-          const rightRooms = floorRoomsForWin
-            .filter((r) => Math.abs((r.cx + r.width / 2) - (fRightX - wallT)) < 0.45 && r.depth >= 1.4)
-            .sort((a, b) => b.cz - a.cz);
-
-          if (leftRooms.length > 0) {
-            leftRooms.slice(0, sideWinCount).forEach((rm, wi) => {
-              const isSmallUtility = rm.type === 'bathroom' || rm.type === 'laundry' || rm.type === 'storage';
-              const wLen = Math.min(isSmallUtility ? 0.8 : maxSideWinD, Math.max(0.55, rm.depth - 0.75));
-              const wH = isSmallUtility ? Math.min(0.75, sideWinH) : sideWinH;
-              const zMin = rm.cz - rm.depth / 2 + wLen / 2 + 0.25;
-              const zMax = rm.cz + rm.depth / 2 - wLen / 2 - 0.25;
-              addInteractiveWindow(
-                `win-f${f + 1}-left-${wi}`,
-                fLeftX + wallT / 2,
-                winCenterY,
-                rm.cz,
-                wLen,
-                wH,
-                -Math.PI / 2,
-                Math.min(zMin, rm.cz),
-                Math.max(zMax, rm.cz)
-              );
-            });
-          } else {
-            const usableD = fD - 1.4;
-            const stepZ = usableD / sideWinCount;
-            const zMin = fBackZ + maxSideWinD / 2 + 0.35;
-            const zMax = fFrontZ - maxSideWinD / 2 - 0.35;
-            for (let wi = 0; wi < sideWinCount; wi++) {
-              const wz = fBackZ + 0.7 + stepZ * (wi + 0.5);
-              addInteractiveWindow(`win-f${f + 1}-left-${wi}`, fLeftX + wallT / 2, winCenterY, wz, maxSideWinD, sideWinH, -Math.PI / 2, zMin, zMax);
-            }
+        // Closed side spans per wall (on Tum top floor, strictly restricted to real closed Tum enclosure edges; empty on 100% open rooftop!)
+        const getClosedSideSpans = (side: 'left' | 'right'): Array<[number, number]> => {
+          if (!isTumTopFloor) return [[fBackZ, fFrontZ]];
+          const spans: Array<[number, number]> = [];
+          for (const r of tumClosedRects) {
+            if (side === 'left' && r.minX <= fLeftX + 0.35) spans.push([r.minZ, r.maxZ]);
+            if (side === 'right' && r.maxX >= fRightX - 0.35) spans.push([r.minZ, r.maxZ]);
           }
+          return spans;
+        };
 
-          if (rightRooms.length > 0) {
-            rightRooms.slice(0, sideWinCount).forEach((rm, wi) => {
-              const isSmallUtility = rm.type === 'bathroom' || rm.type === 'laundry' || rm.type === 'storage';
-              const wLen = Math.min(isSmallUtility ? 0.8 : maxSideWinD, Math.max(0.55, rm.depth - 0.75));
-              const wH = isSmallUtility ? Math.min(0.75, sideWinH) : sideWinH;
-              const zMin = rm.cz - rm.depth / 2 + wLen / 2 + 0.25;
-              const zMax = rm.cz + rm.depth / 2 - wLen / 2 - 0.25;
-              addInteractiveWindow(
-                `win-f${f + 1}-right-${wi}`,
-                fRightX - wallT / 2,
-                winCenterY,
-                rm.cz,
-                wLen,
-                wH,
-                Math.PI / 2,
-                Math.min(zMin, rm.cz),
-                Math.max(zMax, rm.cz)
-              );
-            });
-          } else {
-            const usableD = fD - 1.4;
-            const stepZ = usableD / sideWinCount;
-            const zMin = fBackZ + maxSideWinD / 2 + 0.35;
-            const zMax = fFrontZ - maxSideWinD / 2 - 0.35;
-            for (let wi = 0; wi < sideWinCount; wi++) {
-              const wz = fBackZ + 0.7 + stepZ * (wi + 0.5);
-              addInteractiveWindow(`win-f${f + 1}-right-${wi}`, fRightX - wallT / 2, winCenterY, wz, maxSideWinD, sideWinH, Math.PI / 2, zMin, zMax);
+        if (!hasPolygonShell && !isFullyOpenRooftop && sideWinCount > 0 && sideWinH > 0.5) {
+          (['left', 'right'] as const).forEach((side) => {
+            const closedSpans = getClosedSideSpans(side);
+            if (closedSpans.length === 0) return;
+
+            const sideRooms = floorRoomsForWin
+              .filter(
+                (r) =>
+                  !isOpenAirRoomForWin(r) &&
+                  (side === 'left'
+                    ? Math.abs((r.cx - r.width / 2) - (fLeftX + wallT)) < 0.45
+                    : Math.abs((r.cx + r.width / 2) - (fRightX - wallT)) < 0.45) &&
+                  r.depth >= 1.4
+              )
+              .sort((a, b) => b.cz - a.cz);
+
+            let placedCount = 0;
+            for (const [spanMinZ, spanMaxZ] of closedSpans) {
+              const spanDepth = spanMaxZ - spanMinZ;
+              if (spanDepth < 1.35) continue;
+              const maxSideWinD = Math.min(1.8 * winScale, (spanDepth - 0.9) / Math.max(1, isTumTopFloor ? 1 : sideWinCount) - 0.25);
+              if (maxSideWinD < 0.48) continue;
+
+              const matchingRooms = sideRooms.filter((rm) => {
+                const ovStart = Math.max(spanMinZ + wallT, rm.cz - rm.depth / 2);
+                const ovEnd = Math.min(spanMaxZ - wallT, rm.cz + rm.depth / 2);
+                return ovEnd - ovStart >= 1.0;
+              });
+
+              if (matchingRooms.length > 0) {
+                for (const rm of matchingRooms) {
+                  if (placedCount >= sideWinCount) break;
+                  const segStartZ = Math.max(spanMinZ + wallT, rm.cz - rm.depth / 2);
+                  const segEndZ = Math.min(spanMaxZ - wallT, rm.cz + rm.depth / 2);
+                  const closedSpanD = segEndZ - segStartZ;
+                  if (closedSpanD < 0.95) continue;
+                  const isSmallUtility = rm.type === 'bathroom' || rm.type === 'laundry' || rm.type === 'storage';
+                  const wLen = Math.min(isSmallUtility ? 0.8 : maxSideWinD, Math.max(0.55, closedSpanD - 0.5));
+                  const wH = isSmallUtility ? Math.min(0.75, sideWinH) : sideWinH;
+                  const wCz = (segStartZ + segEndZ) / 2;
+                  const zMin = segStartZ + wLen / 2 + 0.18;
+                  const zMax = segEndZ - wLen / 2 - 0.18;
+                  addInteractiveWindow(
+                    `win-f${f + 1}-${side}-${placedCount}`,
+                    side === 'left' ? fLeftX + wallT / 2 : fRightX - wallT / 2,
+                    winCenterY,
+                    wCz,
+                    wLen,
+                    wH,
+                    side === 'left' ? -Math.PI / 2 : Math.PI / 2,
+                    Math.min(zMin, wCz),
+                    Math.max(zMax, wCz)
+                  );
+                  placedCount++;
+                }
+              } else if (isTumTopFloor) {
+                // Closed Tum enclosure wall without an explicit matching room rect: place at most 1 compact window centered STRICTLY inside the closed Tum wall!
+                const wLen = Math.min(1.1 * winScale, Math.max(0.55, spanDepth - 0.9));
+                const wH = Math.min(0.95, sideWinH);
+                const wCz = (spanMinZ + spanMaxZ) / 2;
+                const zMin = spanMinZ + wallT + wLen / 2 + 0.18;
+                const zMax = spanMaxZ - wallT - wLen / 2 - 0.18;
+                if (zMax >= zMin - 0.05) {
+                  addInteractiveWindow(
+                    `win-f${f + 1}-${side}-${placedCount}`,
+                    side === 'left' ? fLeftX + wallT / 2 : fRightX - wallT / 2,
+                    winCenterY,
+                    wCz,
+                    wLen,
+                    wH,
+                    side === 'left' ? -Math.PI / 2 : Math.PI / 2,
+                    Math.min(zMin, wCz),
+                    Math.max(zMax, wCz)
+                  );
+                  placedCount++;
+                }
+              } else {
+                const usableD = spanDepth - 1.4;
+                const stepZ = usableD / sideWinCount;
+                const zMin = spanMinZ + maxSideWinD / 2 + 0.35;
+                const zMax = spanMaxZ - maxSideWinD / 2 - 0.35;
+                for (let wi = 0; wi < sideWinCount; wi++) {
+                  const wz = spanMinZ + 0.7 + stepZ * (wi + 0.5);
+                  addInteractiveWindow(
+                    `win-f${f + 1}-${side}-${wi}`,
+                    side === 'left' ? fLeftX + wallT / 2 : fRightX - wallT / 2,
+                    winCenterY,
+                    wz,
+                    maxSideWinD,
+                    sideWinH,
+                    side === 'left' ? -Math.PI / 2 : Math.PI / 2,
+                    zMin,
+                    zMax
+                  );
+                }
+              }
             }
-          }
+          });
         }
 
-        // Back wall windows (-Z outward, centered strictly inside each rear room!)
-        if (!hasPolygonShell && !isFullyOpenRooftop && sideWinH > 0.5) {
+        // Back wall windows (-Z outward, centered strictly inside each closed rear wall!)
+        const closedBackRects = isTumTopFloor ? tumClosedRects.filter((r) => r.minZ <= fBackZ + 0.35) : [{ minX: fLeftX, maxX: fRightX, minZ: fBackZ, maxZ: fFrontZ }];
+        if (!hasPolygonShell && !isFullyOpenRooftop && sideWinH > 0.5 && closedBackRects.length > 0) {
           const backRooms = floorRoomsForWin
-            .filter((r) => Math.abs((r.cz - r.depth / 2) - (fBackZ + wallT)) < 0.45 && r.width >= 1.2)
+            .filter(
+              (r) =>
+                !isOpenAirRoomForWin(r) &&
+                Math.abs((r.cz - r.depth / 2) - (fBackZ + wallT)) < 0.45 &&
+                r.width >= 1.2 &&
+                closedBackRects.some((br) => r.cx >= br.minX + 0.35 && r.cx <= br.maxX - 0.35)
+            )
             .sort((a, b) => a.cx - b.cx);
 
           if (backRooms.length > 0) {
@@ -4281,7 +4411,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 Math.max(xMax, rm.cx)
               );
             });
-          } else {
+          } else if (!isTumTopFloor && rearOpenBalconyRooms.length === 0) {
             const backWinCount = fW >= 6 ? 2 : 1;
             const backWinW = Math.min(1.6 * winScale, fW * 0.34);
             const xMin = fLeftX + backWinW / 2 + 0.35;
@@ -5115,32 +5245,56 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             void upperFloorRoomId;
           }
         } else if (floors > 1 && sw && f > 0) {
-          // ================= TOP FLOOR STAIRWELL ARRIVAL LANDING (Lối lên cầu thang từ tầng dưới!) =================
+          // ================= TOP FLOOR STAIRWELL ARRIVAL LANDING (Lối lên cầu thang mở thẳng ra hành lang / sảnh — KHÔNG bao giờ bị tường chia đôi!) =================
           const arrivalGroup = new THREE.Group();
-          const opensToLeftCorridor =
-            sw.orientation === 'right-strip' && floorCorr && floorCorr.cx < sw.cx;
-          const opensToRightCorridor =
-            sw.orientation === 'left-strip' && floorCorr && floorCorr.cx > sw.cx;
-          const isHorizontal =
-            sw.orientation === 'center-band' || opensToLeftCorridor || opensToRightCorridor;
-          const availW = isHorizontal ? sw.depth - 0.28 : sw.width - 0.24;
-          const availD = isHorizontal ? sw.width - 0.28 : sw.depth - 0.24;
-          const boxW = Math.min(2.35, Math.max(1.65, availW));
-          const boxD = Math.min(3.3, Math.max(2.15, availD));
-          const entryInset = Math.max(0, (availD - boxD) / 2);
-          const posX = opensToLeftCorridor
-            ? sw.cx + entryInset
-            : opensToRightCorridor
-            ? sw.cx - entryInset
-            : sw.cx;
-          arrivalGroup.position.set(posX, yBase, sw.cz);
-          if (opensToLeftCorridor) {
-            arrivalGroup.rotation.y = -Math.PI / 2;
-          } else if (opensToRightCorridor) {
-            arrivalGroup.rotation.y = Math.PI / 2;
+          const corrIsLeft = Boolean(floorCorr && floorCorr.cx < sw.cx - 0.25 && Math.abs(floorCorr.cz - sw.cz) < Math.max(sw.depth, floorCorr.depth) * 0.65);
+          const corrIsRight = Boolean(floorCorr && floorCorr.cx > sw.cx + 0.25 && Math.abs(floorCorr.cz - sw.cz) < Math.max(sw.depth, floorCorr.depth) * 0.65);
+          const corrIsFront = Boolean(floorCorr && floorCorr.cz > sw.cz + 0.25 && Math.abs(floorCorr.cx - sw.cx) < Math.max(sw.width, floorCorr.width) * 0.65);
+          const corrIsBack = Boolean(floorCorr && floorCorr.cz < sw.cz - 0.25 && Math.abs(floorCorr.cx - sw.cx) < Math.max(sw.width, floorCorr.width) * 0.65);
+
+          // Determine unobstructed exit direction (+Z local of arrivalGroup): prioritize real corridor, else open interior center of floor!
+          let exitRotY = 0; // +Z (front)
+          let isHorizontal = false;
+          if (corrIsLeft) {
+            exitRotY = -Math.PI / 2;
+            isHorizontal = true;
+          } else if (corrIsRight) {
+            exitRotY = Math.PI / 2;
+            isHorizontal = true;
+          } else if (corrIsFront) {
+            exitRotY = 0;
+            isHorizontal = false;
+          } else if (corrIsBack) {
+            exitRotY = Math.PI;
+            isHorizontal = false;
           } else if (sw.orientation === 'center-band') {
-            arrivalGroup.rotation.y = sw.cx > fCx ? -Math.PI / 2 : Math.PI / 2;
+            exitRotY = sw.cx > fCx ? -Math.PI / 2 : Math.PI / 2;
+            isHorizontal = true;
+          } else if (sw.cx < fCx - 0.45) {
+            exitRotY = Math.PI / 2; // Open toward floor interior (+X)
+            isHorizontal = true;
+          } else if (sw.cx > fCx + 0.45) {
+            exitRotY = -Math.PI / 2; // Open toward floor interior (-X)
+            isHorizontal = true;
+          } else {
+            exitRotY = sw.cz < fCz ? 0 : Math.PI;
+            isHorizontal = false;
           }
+
+          // Strictly clamp arrival stairwell box INSIDE sw bounds so it NEVER penetrates adjacent room partition walls!
+          const availW = Math.max(1.05, (isHorizontal ? sw.depth : sw.width) - 0.24);
+          const availD = Math.max(1.25, (isHorizontal ? sw.width : sw.depth) - 0.24);
+          const boxW = Math.min(2.3, availW);
+          const boxD = Math.min(3.1, availD);
+          const entryInset = Math.max(0, (availD - boxD) / 2);
+          const posX =
+            exitRotY === -Math.PI / 2
+              ? sw.cx + entryInset
+              : exitRotY === Math.PI / 2
+              ? sw.cx - entryInset
+              : sw.cx;
+          arrivalGroup.position.set(posX, yBase, sw.cz);
+          arrivalGroup.rotation.y = exitRotY;
 
           const stairMatType = config.stairMaterial || 'wood';
           const treadColor =
@@ -5430,11 +5584,26 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             }
           };
 
-          // Collect ALL real openings on this wall: either punchedWallSet OR any user-placed manual door (`door-single` / `door-double`) snapped onto this wall!
+          // Collect ALL real openings on this wall: punchedWallSet, manual doors, AND automatic stairwell clearance (so NO partition wall can EVER grow between two stair flights!)
           const segStart = (axis === 'x' ? effCx : effCz) - effLen / 2;
           const segEnd = (axis === 'x' ? effCx : effCz) + effLen / 2;
           const segFixed = axis === 'x' ? effCz : effCx;
           const openings: Array<[number, number]> = [];
+
+          if (sw && floors > 1) {
+            const swFixedMin = (axis === 'x' ? sw.cz - sw.depth / 2 : sw.cx - sw.width / 2) + 0.08;
+            const swFixedMax = (axis === 'x' ? sw.cz + sw.depth / 2 : sw.cx + sw.width / 2) - 0.08;
+            const swAlongMin = (axis === 'x' ? sw.cx - sw.width / 2 : sw.cz - sw.depth / 2) - 0.06;
+            const swAlongMax = (axis === 'x' ? sw.cx + sw.width / 2 : sw.cz + sw.depth / 2) + 0.06;
+            // Carve out any wall slicing THROUGH the stairwell interior (between flights!) or blocking top-floor landing exit!
+            if (segFixed > swFixedMin && segFixed < swFixedMax) {
+              const oStart = Math.max(segStart, swAlongMin);
+              const oEnd = Math.min(segEnd, swAlongMax);
+              if (oEnd - oStart >= 0.2) {
+                openings.push([oStart, oEnd]);
+              }
+            }
+          }
 
           if (isPunched) {
             const gap = Math.min(1.2, effLen * 0.42);
@@ -7796,6 +7965,19 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               catGroup.add(pivot);
             }
           } else if (item.kind === 'window-custom') {
+            // Skip orphaned saved `window-custom` items floating on open Tum terraces where no solid enclosure wall exists!
+            const isOrphanedTumWin =
+              isTumTopFloor &&
+              (isFullyOpenRooftop ||
+                tumClosedRects.length === 0 ||
+                !tumClosedRects.some(
+                  (r) =>
+                    item.x >= r.minX - 0.45 &&
+                    item.x <= r.maxX + 0.45 &&
+                    item.z >= r.minZ - 0.45 &&
+                    item.z <= r.maxZ + 0.45
+                ));
+            if (isOrphanedTumWin) return;
             // Custom Added 3D Window (wall-straddling frame, open/close sashes visible from BOTH sides + sky glow!)
             const wW = 1.45 * (item.scaleW || 1);
             const wH = isCutawayTop ? Math.min(wallDisplayH - 0.75, 1.35) : 1.45;

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "test:solver": "esbuild scripts/solver_v2_golden_suite.ts --bundle --platform=node --define:import.meta.env='{}' --outfile=/tmp/solver_v2_golden_suite.cjs && node /tmp/solver_v2_golden_suite.cjs",
     "preview": "vite preview"
   },
   "dependencies": {
