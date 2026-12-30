@@ -6330,6 +6330,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const manualDoorsOnFloor = (interiorCfg.placedItems || []).filter(
           (it) => it.floor === f + 1 && (it.kind === 'door-single' || it.kind === 'door-double')
         );
+        // Single-Wall Shared Boundary Deduplication:
+        // Tracks every interior partition span already claimed on this floor (even when punched/removed/doored!)
+        // so two adjacent rooms NEVER draw 2 overlapping walls on top of each other!
+        const claimedPartitionSpans: Array<{ axis: 'x' | 'z'; fixed: number; start: number; end: number }> = [];
 
         // Helper to render ONE independently selectable/removable/punchable/resizable wall segment (supports tường lửng & lan can!)
         const addPartitionSegment = (
@@ -6340,7 +6344,44 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           length: number,
           roomIdForResize: string
         ) => {
-          if (length < 0.12 || removedWallSet.has(segId)) return;
+          if (length < 0.12) return;
+          const rawStart = (axis === 'x' ? cx : cz) - length / 2;
+          const rawEnd = (axis === 'x' ? cx : cz) + length / 2;
+          const rawFixed = axis === 'x' ? cz : cx;
+
+          // Subtract any co-linear span already claimed by an adjacent room's shared wall
+          let remainingSpans: Array<[number, number]> = [[rawStart, rawEnd]];
+          for (const prev of claimedPartitionSpans) {
+            if (prev.axis !== axis || Math.abs(prev.fixed - rawFixed) > 0.18) continue;
+            const nextRem: Array<[number, number]> = [];
+            for (const [rs, re] of remainingSpans) {
+              if (prev.end <= rs + 0.04 || prev.start >= re - 0.04) {
+                nextRem.push([rs, re]);
+              } else {
+                if (prev.start - rs >= 0.12) nextRem.push([rs, prev.start]);
+                if (re - prev.end >= 0.12) nextRem.push([prev.end, re]);
+              }
+            }
+            remainingSpans = nextRem;
+            if (remainingSpans.length === 0) break;
+          }
+          if (remainingSpans.length === 0) return;
+
+          // Claim these spans immediately (even if removed/punched!) so an adjacent room never draws a duplicate wall behind them
+          for (const [rs, re] of remainingSpans) {
+            claimedPartitionSpans.push({ axis, fixed: rawFixed, start: rs, end: re });
+          }
+          if (removedWallSet.has(segId)) return;
+
+          // If split into multiple non-overlapping sub-spans, render each cleanly
+          if (remainingSpans.length > 1 || Math.abs(remainingSpans[0][0] - rawStart) > 0.02 || Math.abs(remainingSpans[0][1] - rawEnd) > 0.02) {
+            // Adjust cx/cz/length to the primary unclaimed sub-span(s)
+            const [s0, e0] = remainingSpans[0];
+            length = e0 - s0;
+            if (axis === 'x') cx = (s0 + e0) / 2;
+            else cz = (s0 + e0) / 2;
+          }
+          if (length < 0.12) return;
           const wCust = wallCustomsMap[segId];
           const effLen = Math.max(0.25, length * (wCust?.lengthScale ?? 1));
           const align = wCust?.align ?? 'start';
@@ -6982,16 +7023,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 dHandle.userData.doorId = wcSideDoorId;
                 houseGroup.add(intPivot);
               } else if (wcLeftX > fLeftX + 0.45) {
-                const bathLeftWall = addBox(houseGroup, 0.1, partH, rd, wcLeftX, partMid, room.cz, interiorWallMat, undefined, 'interiorWall');
-                bathLeftWall.userData.wallId = wallId;
-                bathLeftWall.userData.wallRoomId = room.id;
-                builtInObstaclesRef.current.push({
-                  floor: f + 1,
-                  minX: wcLeftX - 0.14,
-                  maxX: wcLeftX + 0.14,
-                  minZ: room.cz - rd / 2 + 0.02,
-                  maxZ: room.cz + rd / 2 - 0.02,
-                });
+                addPartitionSegment(`${wallId}-left`, 'z', wcLeftX, room.cz, rd, room.id);
               }
 
               if (wcRightFacesCorr && !isWcSideDoorRemoved) {
@@ -7033,20 +7065,14 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
               if (!isMidBandWc && !isWallRemoved && room.cz + rd / 2 < frontZ - 0.35) {
                 const bathWallW = Math.max(0.3, rw - 0.8);
-                const bathFrontWall = addBox(
-                  houseGroup,
-                  bathWallW,
-                  partH,
-                  0.1,
+                addPartitionSegment(
+                  `${wallId}-front`,
+                  'x',
                   room.cx + rw / 2 - bathWallW / 2,
-                  partMid,
                   room.cz + rd / 2,
-                  interiorWallMat,
-                  undefined,
-                  'interiorWall'
+                  bathWallW,
+                  room.id
                 );
-                bathFrontWall.userData.wallId = wallId;
-                bathFrontWall.userData.wallRoomId = room.id;
                 if (isCutawayTop && onUpdateFloorOverrideRef.current) {
                   const hY = yBase + partH + 0.16;
                   const bh = addBox(
