@@ -1369,10 +1369,6 @@ export default function App() {
     snapshot: PreviousDesignSnapshot,
     customName?: string
   ): Promise<{ ok: boolean; savedName?: string; error?: string }> => {
-    const saveCheck = validateDesignForSave(snapshot.config);
-    if (!saveCheck.canSave) {
-      return { ok: false, error: saveCheck.errors[0] };
-    }
     const finalName =
       (customName || '').trim() ||
       snapshot.name ||
@@ -1424,13 +1420,6 @@ export default function App() {
   };
 
   const handleConfirmSave = async (asNewCopy = false) => {
-    // Hard Save-Gate Validator: block saving if out-of-bounds, lost required rooms, or area partition mismatch!
-    const saveCheck = validateDesignForSave(config);
-    if (!saveCheck.canSave) {
-      setShowSaveModal(false);
-      showToast(`⛔ Không thể lưu thiết kế đang lỗi: ${saveCheck.errors[0]}`);
-      return;
-    }
     const name = saveNameInput.trim() || buildDefaultDesignName(config);
     const rawPreview = compositeImage || viewerRef.current?.captureSnapshot(false) || landPhoto;
     const thumbnail = await createCompactThumbnail(rawPreview, 360);
@@ -6077,13 +6066,16 @@ export default function App() {
       </main>
 
       {/* ================= SAVE DESIGN MODAL ================= */}
-      {showSaveModal && (
+      {showSaveModal && (() => {
+        const saveAdvisory = validateDesignForSave(config);
+        const hasAdvisoryWarnings = !saveAdvisory.canSave && saveAdvisory.errors.length > 0;
+        return (
         <div className="fixed inset-0 z-50 bg-stone-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-stone-200 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-base flex items-center gap-2">
                 <Save className="w-4 h-4 text-amber-600" />
-                Lưu thiết kế vào máy
+                Lưu thiết kế
               </h3>
               <button
                 onClick={() => setShowSaveModal(false)}
@@ -6106,11 +6098,36 @@ export default function App() {
                 className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-stone-900/15"
               />
               <p className="text-[11px] text-stone-400 mt-1.5">
-                Lưu toàn bộ thông số kích thước, kiểu mái, gara/ô tô, mã màu sơn & lịch sử chat vào trình duyệt (localStorage).
+                Lưu toàn bộ thông số kích thước, mặt bằng 2D/3D, kiểu mái, màu sơn &amp; lịch sử trò chuyện.
               </p>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            {hasAdvisoryWarnings && (
+              <div className="rounded-xl bg-amber-50 border border-amber-300 p-3 space-y-1.5 text-xs text-amber-950">
+                <div className="font-extrabold flex items-center gap-1.5 text-amber-900">
+                  <span>⚠️ Khuyến cáo kiến trúc trước khi lưu</span>
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-900 leading-relaxed">
+                  {saveAdvisory.errors.slice(0, 3).map((err, idx) => (
+                    <li key={idx}>{err}</li>
+                  ))}
+                </ul>
+                <p className="text-[11px] text-amber-800 pt-0.5">
+                  Đây chỉ là khuyến cáo tối ưu — bạn vẫn có thể lưu bản thiết kế này để tiếp tục chỉnh sửa sau.
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              {hasAdvisoryWarnings && (
+                <button
+                  type="button"
+                  onClick={() => setShowSaveModal(false)}
+                  className="px-3.5 py-2 rounded-xl border border-stone-300 hover:bg-stone-50 text-stone-700 text-xs font-semibold cursor-pointer"
+                >
+                  Quay lại chỉnh sửa
+                </button>
+              )}
               {(currentDesignId || serverDesignId) && (
                 <button
                   onClick={() => handleConfirmSave(true)}
@@ -6121,14 +6138,23 @@ export default function App() {
               )}
               <button
                 onClick={() => handleConfirmSave(false)}
-                className="px-4 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold cursor-pointer"
+                className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                  hasAdvisoryWarnings
+                    ? 'bg-amber-500 hover:bg-amber-600 text-stone-950'
+                    : 'bg-stone-900 hover:bg-stone-800 text-white'
+                }`}
               >
-                {currentDesignId || serverDesignId ? 'Cập nhật thiết kế này' : 'Lưu ngay'}
+                {hasAdvisoryWarnings
+                  ? 'Vẫn lưu bản thiết kế này'
+                  : currentDesignId || serverDesignId
+                  ? 'Cập nhật thiết kế này'
+                  : 'Lưu ngay'}
               </button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ================= MOBILE FLOATING MESSENGER AI CHAT (FLYOUT DIALOG) ================= */}
       {step === 2 && !isPreviewFullscreen && (
@@ -6707,9 +6733,12 @@ export default function App() {
                       className="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 bg-white text-xs sm:text-sm font-medium text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
                     />
                     {(!oldSaveCheck.canSave || oldDesignSaveError) && (
-                      <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-800 leading-relaxed">
-                        ⛔ <strong>Không thể lưu thiết kế cũ vì đang lỗi cấu trúc:</strong>{' '}
-                        {oldDesignSaveError || oldSaveCheck.errors[0]} — Bạn có thể bấm &ldquo;Xem lại 3D cũ&rdquo; để sửa hoặc chọn bỏ bản cũ để tạo mới.
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-[11px] text-amber-950 leading-relaxed space-y-1">
+                        <div className="font-extrabold text-amber-900">⚠️ Khuyến cáo kiến trúc cho bản thiết kế cũ:</div>
+                        <div>{oldDesignSaveError || oldSaveCheck.errors[0]}</div>
+                        <div className="text-amber-800">
+                          Bạn vẫn có thể bấm <strong>Vẫn lưu thiết kế cũ</strong> để giữ lại chỉnh sửa sau, hoặc bấm &ldquo;Xem lại 3D cũ&rdquo; để tinh chỉnh ngay.
+                        </div>
                       </div>
                     )}
                   </div>
@@ -6721,7 +6750,7 @@ export default function App() {
                     <>
                       <button
                         type="button"
-                        disabled={isSavingOldDesign || !oldSaveCheck.canSave}
+                        disabled={isSavingOldDesign}
                         onClick={handleConfirmSaveOldAndProceed}
                         className="w-full py-3 px-4 rounded-2xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-stone-950 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all cursor-pointer"
                       >
@@ -6733,6 +6762,10 @@ export default function App() {
                         <span>
                           {isSavingOldDesign
                             ? 'Đang lưu thiết kế cũ...'
+                            : !oldSaveCheck.canSave
+                            ? isResetMode
+                              ? 'Vẫn lưu thiết kế cũ & Làm mới trang'
+                              : 'Vẫn lưu thiết kế cũ & Tạo thiết kế mới'
                             : isResetMode
                             ? 'Lưu thiết kế cũ & Làm mới trang'
                             : 'Lưu thiết kế cũ & Tạo thiết kế mới'}
