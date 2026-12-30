@@ -1090,6 +1090,245 @@ export const CompanyProjectDetailView: React.FC<CompanyProjectDetailViewProps> =
           </div>
         </div>
 
+        {/* Cashflow & Projected Profit Status Bar */}
+        {(() => {
+          const fin = project.finance;
+          const effectiveRevenue =
+            fin.adjusted_contract_value > 0
+              ? fin.adjusted_contract_value
+              : Math.max(fin.contract_value, fin.total_income_paid + fin.total_income_planned);
+          const committedExpense = fin.total_expense_paid + fin.total_expense_planned;
+          const isFullyDelivered =
+            project.status === 'completed' ||
+            (project.milestones_total > 0 && project.progress_percent >= 100);
+          const projectedTotalCost =
+            isFullyDelivered && committedExpense > 0
+              ? committedExpense
+              : fin.estimated_cost > 0
+                ? Math.max(fin.estimated_cost, committedExpense)
+                : committedExpense;
+          const projectedProfit = effectiveRevenue - projectedTotalCost;
+          const projectedMarginPct =
+            effectiveRevenue > 0 ? Math.round((projectedProfit / effectiveRevenue) * 1000) / 10 : 0;
+          const isFinalProfit =
+            isFullyDelivered && fin.customer_receivable <= 0 && fin.total_expense_planned <= 0;
+
+          const incomePct =
+            effectiveRevenue > 0
+              ? Math.min(100, Math.round((fin.total_income_paid / effectiveRevenue) * 100))
+              : 0;
+          const denom = Math.max(effectiveRevenue, projectedTotalCost, 1);
+          const spentBarPct = Math.min(100, (fin.total_expense_paid / denom) * 100);
+          const remainingCost = Math.max(0, projectedTotalCost - fin.total_expense_paid);
+          const remainingCostBarPct = Math.min(100 - spentBarPct, (remainingCost / denom) * 100);
+          const profitBarPct =
+            projectedProfit > 0
+              ? Math.max(0, Math.min(100 - spentBarPct - remainingCostBarPct, (projectedProfit / denom) * 100))
+              : 0;
+
+          const healthBadge =
+            projectedProfit < 0
+              ? {
+                  cls: 'bg-red-100 text-red-800 border-red-200',
+                  label: '⚠️ Cảnh báo lỗ dự kiến / Vượt dự chi',
+                }
+              : fin.net_cashflow < 0
+                ? {
+                    cls: 'bg-amber-100 text-amber-900 border-amber-200',
+                    label: '⏳ Đang ứng vốn thi công (Dòng tiền âm tạm thời)',
+                  }
+                : projectedMarginPct >= 12
+                  ? {
+                      cls: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+                      label: `✅ Dòng tiền tốt · Biên lãi ${projectedMarginPct}%`,
+                    }
+                  : {
+                      cls: 'bg-sky-100 text-sky-900 border-sky-200',
+                      label: `📊 Dòng tiền dương · Biên lãi ${projectedMarginPct}%`,
+                    };
+
+          return (
+            <div className="rounded-2xl bg-stone-50 border border-stone-200 p-3.5 space-y-3">
+              {/* Top Row: Title + Health Badge + Shortcut */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-extrabold text-stone-900 text-xs sm:text-sm">
+                    💰 Dòng tiền &amp; {isFinalProfit ? 'Lợi nhuận thực tế' : 'Lợi nhuận dự kiến'}
+                  </span>
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${healthBadge.cls}`}
+                  >
+                    {healthBadge.label}
+                  </span>
+                </div>
+                {innerTab !== 'finance' && (
+                  <button
+                    type="button"
+                    onClick={() => setInnerTab('finance')}
+                    className="text-[11px] font-extrabold text-amber-800 hover:text-amber-950 underline underline-offset-2 cursor-pointer"
+                  >
+                    Xem chi tiết Sổ Thu – Chi →
+                  </button>
+                )}
+              </div>
+
+              {/* Dual Visual Status Bars */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {/* Bar 1: Tiến độ thu tiền khách */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-stone-700">
+                      Tiến độ thu tiền khách ({incomePct}%)
+                    </span>
+                    <span className="font-extrabold text-emerald-800 tabular-nums">
+                      {formatVnd(fin.total_income_paid)} / {formatVnd(effectiveRevenue)}
+                    </span>
+                  </div>
+                  <div className="h-3 w-full rounded-full bg-stone-200 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 transition-all duration-500"
+                      style={{ width: `${incomePct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Bar 2: Cơ cấu Chi phí & Biên lợi nhuận trên Giá trị HĐ */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] gap-2">
+                    <span className="font-bold text-stone-700">
+                      Tỷ trọng Chi phí &amp; Biên lãi dự kiến
+                    </span>
+                    <span
+                      className={`font-extrabold tabular-nums ${
+                        projectedProfit >= 0 ? 'text-emerald-800' : 'text-red-700'
+                      }`}
+                    >
+                      {projectedProfit >= 0 ? '+' : ''}
+                      {formatVnd(projectedProfit)} ({projectedMarginPct}%)
+                    </span>
+                  </div>
+                  <div className="h-3 w-full rounded-full bg-stone-200 overflow-hidden flex">
+                    {spentBarPct > 0 && (
+                      <div
+                        className="h-full bg-rose-500 transition-all duration-500"
+                        style={{ width: `${spentBarPct}%` }}
+                        title={`Đã chi thực tế: ${formatVnd(fin.total_expense_paid)}`}
+                      />
+                    )}
+                    {remainingCostBarPct > 0 && (
+                      <div
+                        className="h-full bg-amber-400 transition-all duration-500"
+                        style={{ width: `${remainingCostBarPct}%` }}
+                        title={`Dự chi còn lại: ${formatVnd(remainingCost)}`}
+                      />
+                    )}
+                    {profitBarPct > 0 && (
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-500"
+                        style={{ width: `${profitBarPct}%` }}
+                        title={`Lợi nhuận dự kiến: ${formatVnd(projectedProfit)}`}
+                      />
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-stone-500">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-full bg-rose-500" />
+                      Đã chi ({formatVnd(fin.total_expense_paid)})
+                    </span>
+                    {remainingCost > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-full bg-amber-400" />
+                        Dự chi thêm ({formatVnd(remainingCost)})
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          projectedProfit >= 0 ? 'bg-emerald-500' : 'bg-red-600'
+                        }`}
+                      />
+                      {projectedProfit >= 0 ? 'Lợi nhuận' : 'Vượt dự chi'} ({formatVnd(Math.abs(projectedProfit))})
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 4 Compact Financial KPI Pills */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-0.5">
+                <div className="rounded-xl bg-white border border-stone-200 px-3 py-2">
+                  <div className="text-[10px] font-bold text-stone-500 uppercase">Đã thu vào</div>
+                  <div className="text-xs sm:text-sm font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                    {formatVnd(fin.total_income_paid)}
+                  </div>
+                  <div className="text-[10px] text-stone-500 mt-0.5 truncate">
+                    {fin.customer_receivable > 0
+                      ? `Còn phải thu: ${formatVnd(fin.customer_receivable)}`
+                      : 'Đã thu đủ 100% HĐ'}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-white border border-stone-200 px-3 py-2">
+                  <div className="text-[10px] font-bold text-stone-500 uppercase">Đã chi ra</div>
+                  <div className="text-xs sm:text-sm font-extrabold text-rose-700 tabular-nums mt-0.5">
+                    {formatVnd(fin.total_expense_paid)}
+                  </div>
+                  <div className="text-[10px] text-stone-500 mt-0.5 truncate">
+                    {fin.estimated_cost > 0
+                      ? `Đạt ${fin.budget_used_percent}% dự chi (${formatVnd(fin.estimated_cost)})`
+                      : fin.total_expense_planned > 0
+                        ? `Chờ chi thêm: ${formatVnd(fin.total_expense_planned)}`
+                        : 'Chưa đặt hạn mức dự chi'}
+                  </div>
+                </div>
+
+                <div
+                  className={`rounded-xl border px-3 py-2 ${
+                    fin.net_cashflow >= 0
+                      ? 'bg-emerald-50/70 border-emerald-200'
+                      : 'bg-red-50/80 border-red-200'
+                  }`}
+                >
+                  <div className="text-[10px] font-bold text-stone-600 uppercase">Dòng tiền thực (Thu − Chi)</div>
+                  <div
+                    className={`text-xs sm:text-sm font-extrabold tabular-nums mt-0.5 ${
+                      fin.net_cashflow >= 0 ? 'text-emerald-800' : 'text-red-700'
+                    }`}
+                  >
+                    {fin.net_cashflow >= 0 ? '+' : ''}
+                    {formatVnd(fin.net_cashflow)}
+                  </div>
+                  <div className="text-[10px] text-stone-600 mt-0.5 truncate">
+                    {fin.net_cashflow >= 0 ? 'Tiền mặt dương tại công trình' : 'Đang tạm ứng tiền nhà thầu'}
+                  </div>
+                </div>
+
+                <div
+                  className={`rounded-xl border px-3 py-2 ${
+                    projectedProfit >= 0
+                      ? 'bg-amber-50/80 border-amber-300'
+                      : 'bg-red-50 border-red-300'
+                  }`}
+                >
+                  <div className="text-[10px] font-bold text-stone-600 uppercase">
+                    {isFinalProfit ? 'Lợi nhuận thực tế' : 'Lợi nhuận dự kiến'}
+                  </div>
+                  <div
+                    className={`text-xs sm:text-sm font-extrabold tabular-nums mt-0.5 ${
+                      projectedProfit >= 0 ? 'text-amber-950' : 'text-red-700'
+                    }`}
+                  >
+                    {projectedProfit >= 0 ? '+' : ''}
+                    {formatVnd(projectedProfit)}
+                  </div>
+                  <div className="text-[10px] text-stone-600 mt-0.5 truncate">
+                    Biên lãi {projectedMarginPct}% · HĐ {formatVnd(effectiveRevenue)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* 4 Big Clear Sub-Tabs */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 pt-1">
           {(
