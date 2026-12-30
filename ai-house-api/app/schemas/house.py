@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from uuid import UUID
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 # ==================== TEMPLATES ====================
@@ -60,7 +60,38 @@ class DesignChatMessageOut(BaseModel):
     content: str
     imageUrl: Optional[str] = None
     appliedChanges: Optional[List[str]] = None
-    timestamp: int
+    timestamp: int = 0
+
+    model_config = {"from_attributes": True}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_orm_message(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if "id" in data and data["id"] is not None and not isinstance(data["id"], str):
+                data = {**data, "id": str(data["id"])}
+            if "timestamp" not in data or data["timestamp"] is None:
+                ts = data.get("timestamp_ms")
+                if ts is None and data.get("created_at") is not None:
+                    ts = int(data["created_at"].timestamp() * 1000)
+                data = {**data, "timestamp": int(ts or 0)}
+            return data
+        # SQLAlchemy ORM DesignChatMessage object
+        if hasattr(data, "design_id") and hasattr(data, "role"):
+            ts_ms = getattr(data, "timestamp_ms", None)
+            if ts_ms is None:
+                ca = getattr(data, "created_at", None)
+                ts_ms = int(ca.timestamp() * 1000) if ca is not None else 0
+            raw_changes = getattr(data, "applied_changes", None)
+            return {
+                "id": str(getattr(data, "client_msg_id", None) or getattr(data, "id", "")),
+                "role": getattr(data, "role", "user") or "user",
+                "content": getattr(data, "content", "") or "",
+                "imageUrl": getattr(data, "image_url", None),
+                "appliedChanges": list(raw_changes) if raw_changes else None,
+                "timestamp": int(ts_ms or 0),
+            }
+        return data
 
 
 class HouseDesignUpsertRequest(BaseModel):

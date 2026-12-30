@@ -6369,20 +6369,32 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           }
           if (remainingSpans.length === 0) return;
 
-          // Claim these spans immediately (even if removed/punched!) so an adjacent room never draws a duplicate wall behind them
-          for (const [rs, re] of remainingSpans) {
-            claimedPartitionSpans.push({ axis, fixed: rawFixed, start: rs, end: re });
+          // If split into multiple non-overlapping sub-spans, render EVERY unclaimed sub-span cleanly (never drop a tail piece!)
+          if (remainingSpans.length > 1) {
+            for (let si = 0; si < remainingSpans.length; si++) {
+              const [s, e] = remainingSpans[si];
+              const subLen = e - s;
+              const subMid = (s + e) / 2;
+              addPartitionSegment(
+                si === 0 ? segId : `${segId}-p${si}`,
+                axis,
+                axis === 'x' ? subMid : cx,
+                axis === 'x' ? cz : subMid,
+                subLen,
+                roomIdForResize
+              );
+            }
+            return;
           }
+
+          // Claim this span immediately (even if removed/punched!) so an adjacent room never draws a duplicate wall behind it
+          const [s0, e0] = remainingSpans[0];
+          claimedPartitionSpans.push({ axis, fixed: rawFixed, start: s0, end: e0 });
           if (removedWallSet.has(segId)) return;
 
-          // If split into multiple non-overlapping sub-spans, render each cleanly
-          if (remainingSpans.length > 1 || Math.abs(remainingSpans[0][0] - rawStart) > 0.02 || Math.abs(remainingSpans[0][1] - rawEnd) > 0.02) {
-            // Adjust cx/cz/length to the primary unclaimed sub-span(s)
-            const [s0, e0] = remainingSpans[0];
-            length = e0 - s0;
-            if (axis === 'x') cx = (s0 + e0) / 2;
-            else cz = (s0 + e0) / 2;
-          }
+          length = e0 - s0;
+          if (axis === 'x') cx = (s0 + e0) / 2;
+          else cz = (s0 + e0) / 2;
           if (length < 0.12) return;
           const wCust = wallCustomsMap[segId];
           const effLen = Math.max(0.25, length * (wCust?.lengthScale ?? 1));

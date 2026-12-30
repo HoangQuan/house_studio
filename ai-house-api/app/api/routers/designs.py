@@ -202,7 +202,8 @@ def list_designs(
         return []
     if status:
         q = q.filter(HouseDesign.status == status)
-    return q.order_by(HouseDesign.updated_at.desc()).limit(limit).all()
+    rows = q.order_by(HouseDesign.updated_at.desc()).limit(limit).all()
+    return [_serialize_design_out(r, db, include_chat_messages=False) for r in rows]
 
 
 @router.get("/public/leaderboard", response_model=List[HouseDesignOut])
@@ -232,7 +233,7 @@ def list_public_leaderboard(
         .limit(limit)
         .all()
     )
-    return rows
+    return [_serialize_design_out(r, db, include_chat_messages=False) for r in rows]
 
 
 @router.patch("/{design_id}/visibility", response_model=HouseDesignOut)
@@ -439,13 +440,15 @@ def _serialize_chat_messages(rows: List[DesignChatMessage]) -> List[DesignChatMe
     return out
 
 
-def _serialize_design_out(design: HouseDesign, db: Session) -> HouseDesignOut:
+def _serialize_design_out(design: HouseDesign, db: Session, include_chat_messages: bool = True) -> HouseDesignOut:
     msg_rows = (
         db.query(DesignChatMessage)
         .filter(DesignChatMessage.design_id == design.id)
         .order_by(DesignChatMessage.timestamp_ms.asc(), DesignChatMessage.created_at.asc())
         .limit(100)
         .all()
+        if include_chat_messages
+        else []
     )
     return HouseDesignOut(
         id=design.id,
