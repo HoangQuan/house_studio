@@ -888,7 +888,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     cameraModeRef.current = cameraViewMode;
 
     const keysPressedRef = useRef<Set<string>>(new Set());
-    const walkTargetRef = useRef<THREE.Vector3 | null>(null);
+    const walkPathRef = useRef<THREE.Vector3[]>([]);
     const walkCursorRef = useRef<THREE.Mesh | null>(null);
     const walkBoundsRef = useRef<{ minX: number; maxX: number; minZ: number; maxZ: number }>({
       minX: -2,
@@ -896,10 +896,261 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       minZ: -5,
       maxZ: 5,
     });
-    const walkObstaclesRef = useRef<Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>>([]);
-    const builtInObstaclesRef = useRef<Array<{ floor: number; minX: number; maxX: number; minZ: number; maxZ: number }>>([]);
+    const walkObstaclesRef = useRef<Array<{ minX: number; maxX: number; minZ: number; maxZ: number; solid: boolean }>>([]);
+    const builtInObstaclesRef = useRef<Array<{ floor: number; minX: number; maxX: number; minZ: number; maxZ: number; solid: boolean }>>([]);
     const activeInsideFloorRef = useRef<number>(1);
     const insideEyeYRef = useRef<number>(1.95);
+
+    // Lightweight 2D A* pathfinder + string-pulling smoother for 'inside' walkthrough:
+    // routes smoothly AROUND tables, sofas, beds, and through open doorways instead of getting stuck!
+    const planInsideWalkPath = (
+      startX: number,
+      startZ: number,
+      rawTargetX: number,
+      rawTargetZ: number,
+      eyeY: number
+    ): THREE.Vector3[] => {
+      const b = walkBoundsRef.current;
+      const sx = Math.max(b.minX, Math.min(b.maxX, startX));
+      const sz = Math.max(b.minZ, Math.min(b.maxZ, startZ));
+      const tx = Math.max(b.minX, Math.min(b.maxX, rawTargetX));
+      const tz = Math.max(b.minZ, Math.min(b.maxZ, rawTargetZ));
+
+      const curFl = activeInsideFloorRef.current;
+      const allObs = [
+        ...walkObstaclesRef.current,
+        ...builtInObstaclesRef.current.filter((o) => o.floor === curFl),
+      ];
+      const hardObs = allObs.filter((o) => o.solid);
+      const softObs = allObs.filter((o) => !o.solid);
+
+      const hitsAny = (x: number, z: number, list: typeof allObs) => {
+        for (let i = 0; i < list.length; i++) {
+          const o = list[i];
+          if (x > o.minX && x < o.maxX && z > o.minZ && z < o.maxZ) return true;
+        }
+        return false;
+      };
+
+      const segmentClear = (x0: number, z0: number, x1: number, z1: number, checkSoft: boolean) => {
+        const d = Math.hypot(x1 - x0, z1 - z0);
+        const steps = Math.max(2, Math.ceil(d / 0.14));
+        for (let s = 1; s < steps; s++) {
+          const t = s / steps;
+          const px = x0 + (x1 - x0) * t;
+          const pz = z0 + (z1 - z0) * t;
+          if (hitsAny(px, pz, hardObs)) return false;
+          if (checkSoft && hitsAny(px, pz, softObs)) return false;
+        }
+        return true;
+      };
+
+      // Fast path: straight line is completely clear of walls & furniture
+      if (segmentClear(sx, sz, tx, tz, true) && !hitsAny(tx, tz, hardObs)) {
+        return [new THREE.Vector3(tx, eyeY, tz)];
+      }
+
+      const spanX = Math.max(0.5, b.maxX - b.minX);
+      const spanZ = Math.max(0.5, b.maxZ - b.minZ);
+      const cellSize = 0.24;
+      const cols = Math.max(2, Math.min(110, Math.ceil(spanX / cellSize) + 1));
+      const rows = Math.max(2, Math.min(110, Math.ceil(spanZ / cellSize) + 1));
+      const stepX = spanX / (cols - 1);
+      const stepZ = spanZ / (rows - 1);
+      const total = cols * rows;
+
+      // 0 = solid wall/stairwell (blocked), 1 = open floor, 18 = furniture (avoidable soft obstacle)
+      const gridCost = new Uint8Array(total);
+      for (let r = 0; r < rows; r++) {
+        const gz = b.minZ + r * stepZ;
+        for (let c = 0; c < cols; c++) {
+          const gx = b.minX + c * stepX;
+          const idx = r * cols + c;
+          if (hitsAny(gx, gz, hardObs)) {
+            gridCost[idx] = 0;
+          } else if (hitsAny(gx, gz, softObs)) {
+            gridCost[idx] = 18;
+          } else {
+            gridCost[idx] = 1;
+          }
+        }
+      }
+
+      const toCell = (x: number, z: number): [number, number] => [
+        Math.max(0, Math.min(cols - 1, Math.round((x - b.minX) / stepX))),
+        Math.max(0, Math.min(rows - 1, Math.round((z - b.minZ) / stepZ))),
+      ];
+
+      const snapToOpen = (c0: number, r0: number): [number, number] => {
+        if (gridCost[r0 * cols + c0] > 0) return [c0, r0];
+        let bestC = c0;
+        let bestR = r0;
+        let bestD = Infinity;
+        for (let rad = 1; rad <= 5; rad++) {
+          for (let dr = -rad; dr <= rad; dr++) {
+            for (let dc = -rad; dc <= rad; dc++) {
+              const nc = c0 + dc;
+              const nr = r0 + dr;
+              if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+              const cost = gridCost[nr * cols + nc];
+              if (cost === 0) continue;
+              const d = Math.hypot(dc, dr) + (cost > 1 ? 0.5 : 0);
+              if (d < bestD) {
+                bestD = d;
+                bestC = nc;
+                bestR = nr;
+              }
+            }
+          }
+          if (bestD < Infinity) return [bestC, bestR];
+        }
+        return [c0, r0];
+      };
+
+      const [sc, sr] = snapToOpen(...toCell(sx, sz));
+      const [gc, gr] = snapToOpen(...toCell(tx, tz));
+      const startIdx = sr * cols + sc;
+      const goalIdx = gr * cols + gc;
+      if (startIdx === goalIdx) {
+        return [new THREE.Vector3(tx, eyeY, tz)];
+      }
+
+      const gScore = new Float32Array(total);
+      gScore.fill(Infinity);
+      const cameFrom = new Int32Array(total);
+      cameFrom.fill(-1);
+      const closed = new Uint8Array(total);
+
+      // Binary min-heap storing [fScore, nodeIdx]
+      const heapF: number[] = [];
+      const heapN: number[] = [];
+      const pushHeap = (fVal: number, node: number) => {
+        heapF.push(fVal);
+        heapN.push(node);
+        let i = heapF.length - 1;
+        while (i > 0) {
+          const p = (i - 1) >> 1;
+          if (heapF[p] <= heapF[i]) break;
+          const tf = heapF[p]; heapF[p] = heapF[i]; heapF[i] = tf;
+          const tn = heapN[p]; heapN[p] = heapN[i]; heapN[i] = tn;
+          i = p;
+        }
+      };
+      const popHeap = (): number => {
+        const top = heapN[0];
+        const lastF = heapF.pop()!;
+        const lastN = heapN.pop()!;
+        if (heapF.length > 0) {
+          heapF[0] = lastF;
+          heapN[0] = lastN;
+          let i = 0;
+          const len = heapF.length;
+          while (true) {
+            const l = (i << 1) + 1;
+            const r = l + 1;
+            let smallest = i;
+            if (l < len && heapF[l] < heapF[smallest]) smallest = l;
+            if (r < len && heapF[r] < heapF[smallest]) smallest = r;
+            if (smallest === i) break;
+            const tf = heapF[i]; heapF[i] = heapF[smallest]; heapF[smallest] = tf;
+            const tn = heapN[i]; heapN[i] = heapN[smallest]; heapN[smallest] = tn;
+            i = smallest;
+          }
+        }
+        return top;
+      };
+
+      gScore[startIdx] = 0;
+      pushHeap(Math.hypot(gc - sc, gr - sr), startIdx);
+
+      const dirs: ReadonlyArray<[number, number, number]> = [
+        [1, 0, 1],
+        [-1, 0, 1],
+        [0, 1, 1],
+        [0, -1, 1],
+        [1, 1, 1.4142],
+        [1, -1, 1.4142],
+        [-1, 1, 1.4142],
+        [-1, -1, 1.4142],
+      ];
+
+      let found = false;
+      let iter = 0;
+      while (heapF.length > 0 && iter < 12000) {
+        iter++;
+        const cur = popHeap();
+        if (closed[cur]) continue;
+        closed[cur] = 1;
+        if (cur === goalIdx) {
+          found = true;
+          break;
+        }
+        const cc = cur % cols;
+        const cr = (cur - cc) / cols;
+        const curG = gScore[cur];
+
+        for (let d = 0; d < dirs.length; d++) {
+          const [dc, dr, baseCost] = dirs[d];
+          const nc = cc + dc;
+          const nr = cr + dr;
+          if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+          const nIdx = nr * cols + nc;
+          if (closed[nIdx]) continue;
+          const cellW = gridCost[nIdx];
+          if (cellW === 0) continue;
+          // Prevent diagonal corner-cutting across solid walls
+          if (dc !== 0 && dr !== 0) {
+            if (gridCost[cr * cols + nc] === 0 || gridCost[nr * cols + cc] === 0) continue;
+          }
+          const tentativeG = curG + baseCost * cellW;
+          if (tentativeG < gScore[nIdx]) {
+            cameFrom[nIdx] = cur;
+            gScore[nIdx] = tentativeG;
+            pushHeap(tentativeG + Math.hypot(gc - nc, gr - nr), nIdx);
+          }
+        }
+      }
+
+      if (!found) {
+        return [new THREE.Vector3(tx, eyeY, tz)];
+      }
+
+      // Reconstruct world-space points from start -> goal
+      const rawPts: Array<{ x: number; z: number }> = [];
+      let trace = goalIdx;
+      while (trace !== -1) {
+        const tc = trace % cols;
+        const tr = (trace - tc) / cols;
+        rawPts.push({ x: b.minX + tc * stepX, z: b.minZ + tr * stepZ });
+        trace = cameFrom[trace];
+      }
+      rawPts.reverse();
+      rawPts[0] = { x: sx, z: sz };
+      if (!hitsAny(tx, tz, hardObs)) {
+        rawPts[rawPts.length - 1] = { x: tx, z: tz };
+      }
+
+      // String-pulling smoothing so camera glides in natural arcs around tables/sofas instead of grid zig-zags
+      const smoothed: THREE.Vector3[] = [];
+      let anchor = 0;
+      while (anchor < rawPts.length - 1) {
+        const aPt = rawPts[anchor];
+        const aInSoft = hitsAny(aPt.x, aPt.z, softObs);
+        let nextIdx = anchor + 1;
+        for (let j = rawPts.length - 1; j > anchor + 1; j--) {
+          const jPt = rawPts[j];
+          const checkSoft = !aInSoft && !hitsAny(jPt.x, jPt.z, softObs);
+          if (segmentClear(aPt.x, aPt.z, jPt.x, jPt.z, checkSoft)) {
+            nextIdx = j;
+            break;
+          }
+        }
+        smoothed.push(new THREE.Vector3(rawPts[nextIdx].x, eyeY, rawPts[nextIdx].z));
+        anchor = nextIdx;
+      }
+
+      return smoothed.length > 0 ? smoothed : [new THREE.Vector3(tx, eyeY, tz)];
+    };
     const configRef = useRef(config);
     configRef.current = config;
 
@@ -1130,30 +1381,50 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               maxZ: roomObj.cz + roomObj.depth / 2 - floorPad,
             };
 
-        // Collect solid obstacle AABBs on this floor (stairwell + placed furniture including TV/plants) with safe stop margin so camera NEVER near-clips into objects!
-        const obs: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+        // Collect floor obstacles: stairwell is hard-solid; floor furniture is soft-avoidable (A* routes cleanly around it);
+        // lamps, ceiling lights, wall-mounted items, mirrors, curtains & small plants NEVER block walking!
+        const obs: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; solid: boolean }> = [];
         if (fl?.stairwell && !isMezRoom) {
           const sw = fl.stairwell;
           obs.push({
-            minX: sw.cx - sw.width / 2 - 0.2,
-            maxX: sw.cx + sw.width / 2 + 0.2,
-            minZ: sw.cz - sw.depth / 2 - 0.2,
-            maxZ: sw.cz + sw.depth / 2 + 0.2,
+            minX: sw.cx - sw.width / 2 - 0.14,
+            maxX: sw.cx + sw.width / 2 + 0.14,
+            minZ: sw.cz - sw.depth / 2 - 0.14,
+            maxZ: sw.cz + sw.depth / 2 + 0.14,
+            solid: true,
           });
         }
         (cfg.interior?.placedItems || []).forEach((it) => {
           if (it.floor !== roomObj.floor) return;
-          if (it.kind.startsWith('door-') || it.kind.startsWith('window-') || it.kind.startsWith('curtain-') || it.kind === 'ac-unit') return;
-          const halfW = Math.min(1.25, Math.max(0.38, 0.5 * (it.scaleW || 1))) + 0.35;
-          const halfD = Math.min(1.1, Math.max(0.38, 0.46 * (it.scaleW || 1))) + 0.35;
+          const k = String(it.kind || '').toLowerCase();
+          const lbl = String(it.label || '').toLowerCase();
+          if (
+            k.startsWith('door-') ||
+            k.startsWith('window-') ||
+            k.startsWith('curtain-') ||
+            k.startsWith('railing-') ||
+            k === 'ac-unit' ||
+            k === 'tv-wall' ||
+            k === 'wall-mirror' ||
+            k === 'shower-head' ||
+            k === 'plant-pot' ||
+            /(lamp|light|chandelier|pendant|rug|carpet|painting|mirror|clock|đèn|tranh|thảm|gương)/i.test(k + ' ' + lbl)
+          ) {
+            return;
+          }
+          const isPartition = k.startsWith('partition-') || k === 'wall-custom' || k === 'elevator';
+          const halfW = Math.min(0.95, Math.max(0.26, 0.42 * (it.scaleW || 1))) + (isPartition ? 0.12 : 0.14);
+          const halfD = Math.min(0.85, Math.max(0.26, 0.38 * (it.scaleW || 1))) + (isPartition ? 0.12 : 0.14);
           obs.push({
             minX: it.x - halfW,
             maxX: it.x + halfW,
             minZ: it.z - halfD,
             maxZ: it.z + halfD,
+            solid: isPartition,
           });
         });
         walkObstaclesRef.current = obs;
+        const prevInsideFloor = activeInsideFloorRef.current;
         activeInsideFloorRef.current = roomObj.floor;
 
         const eyeY = isMezRoom ? 0.4 + fH * 0.64 + 0.07 + 1.55 : 0.4 + (roomObj.floor - 1) * fH + 1.55;
@@ -1172,10 +1443,22 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         const lookAtRoom = new THREE.Vector3(roomObj.cx + marginX * 0.35, eyeY - 0.08, roomObj.cz - marginZ * 0.35);
         const dir = lookAtRoom.clone().sub(camPos).normalize();
 
-        camera.position.copy(camPos);
-        controls.target.copy(camPos).add(dir.multiplyScalar(0.45));
-        walkTargetRef.current = null;
-        controls.update();
+        // If already walking inside on the SAME floor (e.g. clicking a doorway ring or adjacent room chip),
+        // glide smoothly to the target room instead of teleporting in 1 frame!
+        const alreadyInsideSameFloor =
+          cameraModeRef.current === 'inside' &&
+          prevInsideFloor === roomObj.floor &&
+          Math.abs(camera.position.y - eyeY) < 0.25 &&
+          camera.position.distanceTo(camPos) < 12;
+
+        if (alreadyInsideSameFloor) {
+          walkPathRef.current = planInsideWalkPath(camera.position.x, camera.position.z, camPos.x, camPos.z, eyeY);
+        } else {
+          camera.position.copy(camPos);
+          controls.target.copy(camPos).add(dir.multiplyScalar(0.45));
+          walkPathRef.current = [];
+          controls.update();
+        }
       }
     };
 
@@ -1793,7 +2076,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const b = walkBoundsRef.current;
             const targetX = Math.max(b.minX, Math.min(b.maxX, firstFloorHit.point.x));
             const targetZ = Math.max(b.minZ, Math.min(b.maxZ, firstFloorHit.point.z));
-            walkTargetRef.current = new THREE.Vector3(targetX, camera.position.y, targetZ);
+            walkPathRef.current = planInsideWalkPath(camera.position.x, camera.position.z, targetX, targetZ, camera.position.y);
             return;
           }
         }
@@ -1846,7 +2129,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             const b = walkBoundsRef.current;
             const targetX = Math.max(b.minX, Math.min(b.maxX, floorHit.point.x));
             const targetZ = Math.max(b.minZ, Math.min(b.maxZ, floorHit.point.z));
-            walkTargetRef.current = new THREE.Vector3(targetX, camera.position.y, targetZ);
+            walkPathRef.current = planInsideWalkPath(camera.position.x, camera.position.z, targetX, targetZ, camera.position.y);
             return;
           }
         }
@@ -1911,11 +2194,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
       // Animation loop
       let animId = 0;
+      let lastFrameTime = performance.now();
+      let walkCurrentSpeed = 0;
+      const keyVelocity = new THREE.Vector3();
       const forward = new THREE.Vector3();
       const right = new THREE.Vector3();
 
       const animate = () => {
         animId = requestAnimationFrame(animate);
+        const nowMs = performance.now();
+        const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameTime) / 1000));
+        lastFrameTime = nowMs;
         controls.autoRotate = autoRotateRef.current && cameraModeRef.current === 'exterior';
         controls.autoRotateSpeed = 0.85;
 
@@ -1931,19 +2220,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           });
         }
 
-        // Helper: clamp an (x, z) point strictly inside active room walls AND outside all stairwell + built-in furniture (TV/sofa/bed) + catalog obstacles!
+        // Helper: clamp an (x, z) point strictly inside floor bounds & outside SOLID walls/stairwell
+        // (furniture is softly routed around by A* so the user NEVER gets trapped on a table or lamp!)
         const clampInsidePos = (rawX: number, rawZ: number): { x: number; z: number; hit: boolean } => {
           const b = walkBoundsRef.current;
           let x = Math.max(b.minX, Math.min(b.maxX, rawX));
           let z = Math.max(b.minZ, Math.min(b.maxZ, rawZ));
           let hit = x !== rawX || z !== rawZ;
           const curFl = activeInsideFloorRef.current;
-          const allObs = [
-            ...walkObstaclesRef.current,
-            ...builtInObstaclesRef.current.filter((o) => o.floor === curFl),
+          const solidObs = [
+            ...walkObstaclesRef.current.filter((o) => o.solid),
+            ...builtInObstaclesRef.current.filter((o) => o.floor === curFl && o.solid),
           ];
           for (let pass = 0; pass < 2; pass++) {
-            for (const ob of allObs) {
+            for (const ob of solidObs) {
               if (x > ob.minX && x < ob.maxX && z > ob.minZ && z < ob.maxZ) {
                 hit = true;
                 const dLeft = x - ob.minX;
@@ -1985,14 +2275,35 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           return direct;
         };
 
-        // Smooth click-to-walk glide animation in 'inside' mode (slides smoothly through open doorways, stops at solid walls & TV/furniture!)
-        if (cameraModeRef.current === 'inside' && walkTargetRef.current) {
-          const delta = walkTargetRef.current.clone().sub(camera.position);
+        // Smooth frame-rate-independent click-to-walk waypoint glide in 'inside' mode
+        // (follows A* smoothed path around tables/sofas/walls with ease-in & final-leg ease-out!)
+        if (cameraModeRef.current === 'inside' && walkPathRef.current.length > 0) {
+          const path = walkPathRef.current;
+          let wp = path[0];
+          let delta = wp.clone().sub(camera.position);
           delta.y = 0;
-          if (delta.length() < 0.04) {
-            walkTargetRef.current = null;
+          let distToWp = delta.length();
+          // Advance seamlessly past intermediate waypoints without stopping
+          while (path.length > 1 && distToWp < 0.22) {
+            path.shift();
+            wp = path[0];
+            delta = wp.clone().sub(camera.position);
+            delta.y = 0;
+            distToWp = delta.length();
+          }
+          if (path.length === 1 && distToWp < 0.04) {
+            walkPathRef.current = [];
+            walkCurrentSpeed = 0;
           } else {
-            const step = delta.multiplyScalar(0.14);
+            let totalRem = distToWp;
+            for (let i = 0; i < path.length - 1; i++) {
+              totalRem += Math.hypot(path[i + 1].x - path[i].x, path[i + 1].z - path[i].z);
+            }
+            // Smooth ease-in up to 2.8 m/s, decelerate smoothly only on the final 0.85m
+            const desiredSpeed = Math.min(2.8, Math.max(0.35, totalRem * 3.1));
+            walkCurrentSpeed += (desiredSpeed - walkCurrentSpeed) * Math.min(1, dt * 8.5);
+            const stepLen = Math.min(distToWp, walkCurrentSpeed * dt);
+            const step = delta.normalize().multiplyScalar(stepLen);
             const res = slideInsideMove(camera.position.x, camera.position.z, step.x, step.z);
             const dx = res.x - camera.position.x;
             const dz = res.z - camera.position.z;
@@ -2000,35 +2311,54 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             camera.position.z = res.z;
             controls.target.x += dx;
             controls.target.z += dz;
-            if (Math.hypot(dx, dz) < 0.002) walkTargetRef.current = null;
+            if (Math.hypot(dx, dz) < 0.0008 && walkCurrentSpeed > 0.25) {
+              walkPathRef.current = [];
+              walkCurrentSpeed = 0;
+            }
           }
+        } else {
+          walkCurrentSpeed = 0;
         }
 
-        // Smooth keyboard & on-screen D-pad walking in 'inside' mode (slides smoothly through open doorways, stops at walls, TV & furniture!)
-        if (cameraModeRef.current === 'inside' && keysPressedRef.current.size > 0) {
-          walkTargetRef.current = null;
-          const speed = 0.095;
-          camera.getWorldDirection(forward);
-          forward.y = 0;
-          forward.normalize();
-          right.crossVectors(forward, camera.up).normalize();
+        // Smooth keyboard & on-screen D-pad walking in 'inside' mode (interpolated velocity for silky start & stop!)
+        if (cameraModeRef.current === 'inside') {
+          const desiredVel = new THREE.Vector3();
+          if (keysPressedRef.current.size > 0) {
+            walkPathRef.current = [];
+            const maxKeySpeed = 2.8;
+            camera.getWorldDirection(forward);
+            forward.y = 0;
+            forward.normalize();
+            right.crossVectors(forward, camera.up).normalize();
 
-          const move = new THREE.Vector3();
-          if (keysPressedRef.current.has('w') || keysPressedRef.current.has('arrowup')) move.add(forward);
-          if (keysPressedRef.current.has('s') || keysPressedRef.current.has('arrowdown')) move.sub(forward);
-          if (keysPressedRef.current.has('d') || keysPressedRef.current.has('arrowright')) move.add(right);
-          if (keysPressedRef.current.has('a') || keysPressedRef.current.has('arrowleft')) move.sub(right);
+            if (keysPressedRef.current.has('w') || keysPressedRef.current.has('arrowup')) desiredVel.add(forward);
+            if (keysPressedRef.current.has('s') || keysPressedRef.current.has('arrowdown')) desiredVel.sub(forward);
+            if (keysPressedRef.current.has('d') || keysPressedRef.current.has('arrowright')) desiredVel.add(right);
+            if (keysPressedRef.current.has('a') || keysPressedRef.current.has('arrowleft')) desiredVel.sub(right);
 
-          if (move.lengthSq() > 0) {
-            move.normalize().multiplyScalar(speed);
-            const res = slideInsideMove(camera.position.x, camera.position.z, move.x, move.z);
+            if (desiredVel.lengthSq() > 0) {
+              desiredVel.normalize().multiplyScalar(maxKeySpeed);
+            }
+          }
+          keyVelocity.lerp(desiredVel, Math.min(1, dt * 11));
+          if (keyVelocity.lengthSq() > 0.0004) {
+            const res = slideInsideMove(
+              camera.position.x,
+              camera.position.z,
+              keyVelocity.x * dt,
+              keyVelocity.z * dt
+            );
             const appliedX = res.x - camera.position.x;
             const appliedZ = res.z - camera.position.z;
             camera.position.x = res.x;
             camera.position.z = res.z;
             controls.target.x += appliedX;
             controls.target.z += appliedZ;
+          } else {
+            keyVelocity.set(0, 0, 0);
           }
+        } else {
+          keyVelocity.set(0, 0, 0);
         }
 
         controls.update();
@@ -2340,6 +2670,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         metalness: 0.42,
       });
 
+      const doorGlassMat = new THREE.MeshPhysicalMaterial({
+        color: '#9FD3EE',
+        transparent: true,
+        opacity: 0.42,
+        roughness: 0.08,
+        metalness: 0.22,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+      });
+      const xingfaAluMat = new THREE.MeshStandardMaterial({
+        color: '#1E242B',
+        roughness: 0.32,
+        metalness: 0.68,
+      });
       const makeDoorMatByType = (matType: DoorMaterial) =>
         matType === 'wood-oak'
           ? new THREE.MeshStandardMaterial({ color: '#C4915E', roughness: 0.65, metalness: 0.05 })
@@ -2347,7 +2691,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           ? new THREE.MeshStandardMaterial({ color: '#5A3A28', roughness: 0.58, metalness: 0.08 })
           : matType === 'steel-black'
           ? new THREE.MeshStandardMaterial({ color: '#272A2E', roughness: 0.38, metalness: 0.72 })
-          : glassMat;
+          : doorGlassMat;
       const doorPanelMat = makeDoorMatByType(interiorCfg.doorMaterial);
       const getDoorState = (doorId: string) => {
         const dc = interiorCfg.doorCustoms?.[doorId];
@@ -2367,6 +2711,53 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         };
       };
       const doorHandleMat = new THREE.MeshStandardMaterial({ color: '#D4AF37', roughness: 0.25, metalness: 0.85 });
+
+      // Renders a sleek interior door leaf (and crisp Xingfa dark aluminum perimeter + mid-transom frame when glass-alu so open/closed state is unmistakable!)
+      const populateInteriorDoorLeaf = (
+        pivot: THREE.Group,
+        axis: 'x' | 'z',
+        doorW: number,
+        doorH: number,
+        doorId: string,
+        doorSt: { material: DoorMaterial; panelMat: THREE.Material }
+      ) => {
+        const leafW = doorW - 0.04;
+        const leafT = doorSt.material === 'glass-alu' ? 0.024 : 0.045;
+        const frameT = 0.052;
+        const stileW = 0.045;
+        const mid = doorW / 2;
+        const dLeaf =
+          axis === 'x'
+            ? addBox(pivot, leafW, doorH, leafT, mid, 0, 0, doorSt.panelMat, undefined, 'door')
+            : addBox(pivot, leafT, doorH, leafW, 0, 0, mid, doorSt.panelMat, undefined, 'door');
+        dLeaf.userData.doorId = doorId;
+
+        if (doorSt.material === 'glass-alu') {
+          const bars: THREE.Mesh[] =
+            axis === 'x'
+              ? [
+                  addBox(pivot, stileW, doorH, frameT, 0.02 + stileW / 2, 0, 0, xingfaAluMat, undefined, 'door'),
+                  addBox(pivot, stileW, doorH, frameT, doorW - 0.02 - stileW / 2, 0, 0, xingfaAluMat, undefined, 'door'),
+                  addBox(pivot, leafW, stileW, frameT, mid, doorH / 2 - stileW / 2, 0, xingfaAluMat, undefined, 'door'),
+                  addBox(pivot, leafW, stileW, frameT, mid, -doorH / 2 + stileW / 2, 0, xingfaAluMat, undefined, 'door'),
+                  addBox(pivot, leafW - stileW, 0.026, frameT * 0.85, mid, -0.18, 0, xingfaAluMat, undefined, 'door'),
+                ]
+              : [
+                  addBox(pivot, frameT, doorH, stileW, 0, 0, 0.02 + stileW / 2, xingfaAluMat, undefined, 'door'),
+                  addBox(pivot, frameT, doorH, stileW, 0, 0, doorW - 0.02 - stileW / 2, xingfaAluMat, undefined, 'door'),
+                  addBox(pivot, frameT, stileW, leafW, 0, doorH / 2 - stileW / 2, mid, xingfaAluMat, undefined, 'door'),
+                  addBox(pivot, frameT, stileW, leafW, 0, -doorH / 2 + stileW / 2, mid, xingfaAluMat, undefined, 'door'),
+                  addBox(pivot, frameT * 0.85, 0.026, leafW - stileW, 0, -0.18, mid, xingfaAluMat, undefined, 'door'),
+                ];
+          bars.forEach((m) => (m.userData.doorId = doorId));
+        }
+
+        const dHandle =
+          axis === 'x'
+            ? addBox(pivot, 0.03, 0.24, 0.1, doorW - 0.13, -0.08, 0, doorHandleMat, undefined, 'door')
+            : addBox(pivot, 0.1, 0.22, 0.03, 0, -0.08, doorW - 0.13, doorHandleMat, undefined, 'door');
+        dHandle.userData.doorId = doorId;
+      };
 
       const tileRealTex = resolveSurfaceTexture([`tile-${interiorCfg.floorTile}`, interiorCfg.floorTile], 1.2);
       const floorRepX = tileRealTex ? houseW / tileRealTex.repeatM : Math.max(2, Math.round(houseW / 1.4));
@@ -3741,25 +4132,48 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 renderWallRailing(segId, axis, wx, wz, sLen, yBase + effH, railTopH, wCust.railing);
               }
 
-              // Matching interior wallpaper liner ONLY on existing (non-removed) segments!
-              // Always render an inner paint/wallpaper liner on the interior face of perimeter walls in cutaway/inside mode
-              // so changing `interiorWallColor` paints ALL walls of the room (not just partition walls)!
+              // Matching interior paint / wallpaper liner ONLY on existing (non-removed) segments!
+              // Respects BOTH per-wall overrides (`wallCustomsMap[segId].color` / `.wallpaper`) AND global `interiorWallMat`!
               if (cameraViewMode !== 'exterior' && effH >= 0.4) {
                 const linerH = Math.max(0.2, effH - 0.14);
                 const linerMid = yBase + 0.1 + linerH / 2;
                 const lOff =
                   sideKey === 'left'
-                    ? wallT / 2 + 0.01
+                    ? wallT / 2 + 0.012
                     : sideKey === 'right'
-                    ? -wallT / 2 - 0.01
+                    ? -wallT / 2 - 0.012
                     : sideKey === 'front'
-                    ? -wallT / 2 - 0.01
-                    : wallT / 2 + 0.01;
-                const lw = axis === 'x' ? sLen : 0.015;
-                const ld = axis === 'x' ? 0.015 : sLen;
+                    ? -wallT / 2 - 0.012
+                    : wallT / 2 + 0.012;
+                const lw = axis === 'x' ? sLen : 0.018;
+                const ld = axis === 'x' ? 0.018 : sLen;
                 const lx = axis === 'x' ? sMid : fixedCoord + lOff;
                 const lz = axis === 'x' ? fixedCoord + lOff : sMid;
-                const linerMesh = addBox(houseGroup, lw, linerH, ld, lx, linerMid, lz, interiorWallMat, undefined, 'interiorWall');
+                let linerMat: THREE.Material = interiorWallMat;
+                if (wCust && (wCust.color || wCust.wallpaper)) {
+                  const segWp = wCust.wallpaper;
+                  const baseHex = wCust.color || config.interiorWallColor || '#F7F4EC';
+                  if (segWp && segWp !== 'none') {
+                    const segWpInfo = resolveSurfaceTexture([`wp-${segWp}`, segWp], 1.2);
+                    const segWpTex = segWpInfo
+                      ? loadRealPhotoTexture(segWpInfo.url, sLen / segWpInfo.repeatM, linerH / segWpInfo.repeatM)
+                      : createWallpaperTexture(segWp, baseHex);
+                    linerMat = new THREE.MeshStandardMaterial({
+                      color: '#FFFFFF',
+                      map: segWpTex || undefined,
+                      bumpMap: segWpInfo ? segWpTex || undefined : undefined,
+                      bumpScale: segWpInfo ? 0.02 : 0,
+                      roughness: segWp === 'vertical-wood' ? 0.65 : 0.84,
+                    });
+                  } else {
+                    linerMat = new THREE.MeshStandardMaterial({
+                      color: baseHex,
+                      roughness: 0.88,
+                      metalness: 0.0,
+                    });
+                  }
+                }
+                const linerMesh = addBox(houseGroup, lw, linerH, ld, lx, linerMid, lz, linerMat, undefined, 'interiorWall');
                 linerMesh.userData.wallId = segId;
               }
             });
@@ -6420,6 +6834,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 maxX: scx + halfX,
                 minZ: scz - halfZ,
                 maxZ: scz + halfZ,
+                solid: true,
               });
             }
             const segMatType = wCust?.material || 'default';
@@ -6764,10 +7179,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   if (roomDoorSt.mechanism === 'swing' && roomDoorSt.open) {
                     intPivot.rotation.y = -1.35;
                   }
-                  const dLeaf = addBox(intPivot, doorGapW - 0.04, intDoorH, 0.06, doorGapW / 2, 0, 0, roomDoorSt.panelMat, undefined, 'door');
-                  dLeaf.userData.doorId = roomDoorId;
-                  const dHandle = addBox(intPivot, 0.04, 0.24, 0.12, doorGapW - 0.14, -0.08, 0, doorHandleMat, undefined, 'door');
-                  dHandle.userData.doorId = roomDoorId;
+                  populateInteriorDoorLeaf(intPivot, 'x', doorGapW, intDoorH, roomDoorId, roomDoorSt);
                   houseGroup.add(intPivot);
                 }
               }
@@ -6829,10 +7241,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   if (backDoorSt.mechanism === 'swing' && backDoorSt.open) {
                     intPivot.rotation.y = 1.35;
                   }
-                  const dLeaf = addBox(intPivot, doorGapW - 0.04, intDoorH, 0.06, doorGapW / 2, 0, 0, backDoorSt.panelMat, undefined, 'door');
-                  dLeaf.userData.doorId = backDoorId;
-                  const dHandle = addBox(intPivot, 0.04, 0.24, 0.12, doorGapW - 0.14, -0.08, 0, doorHandleMat, undefined, 'door');
-                  dHandle.userData.doorId = backDoorId;
+                  populateInteriorDoorLeaf(intPivot, 'x', doorGapW, intDoorH, backDoorId, backDoorSt);
                   houseGroup.add(intPivot);
                 } else {
                   const segStart = room.cx - rw / 2;
@@ -6894,10 +7303,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   if (sideDoorStL.mechanism === 'swing' && sideDoorStL.open) {
                     intPivot.rotation.y = 1.3;
                   }
-                  const dLeaf = addBox(intPivot, 0.06, intDoorH, sideDoorW - 0.04, 0, 0, sideDoorW / 2, sideDoorStL.panelMat, undefined, 'door');
-                  dLeaf.userData.doorId = sideDoorId;
-                  const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, sideDoorW - 0.14, doorHandleMat, undefined, 'door');
-                  dHandle.userData.doorId = sideDoorId;
+                  populateInteriorDoorLeaf(intPivot, 'z', sideDoorW, intDoorH, sideDoorId, sideDoorStL);
                   houseGroup.add(intPivot);
                 }
               }
@@ -6931,10 +7337,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     if (sideDoorStR.mechanism === 'swing' && sideDoorStR.open) {
                       intPivot.rotation.y = -1.3;
                     }
-                    const dLeaf = addBox(intPivot, 0.06, intDoorH, sideDoorW - 0.04, 0, 0, sideDoorW / 2, sideDoorStR.panelMat, undefined, 'door');
-                    dLeaf.userData.doorId = sideDoorId;
-                    const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, sideDoorW - 0.14, doorHandleMat, undefined, 'door');
-                    dHandle.userData.doorId = sideDoorId;
+                    populateInteriorDoorLeaf(intPivot, 'z', sideDoorW, intDoorH, sideDoorId, sideDoorStR);
                     houseGroup.add(intPivot);
                   }
                 } else {
@@ -7031,10 +7434,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 if (wcDoorSt.mechanism === 'swing' && wcDoorSt.open) {
                   intPivot.rotation.y = 1.3;
                 }
-                const dLeaf = addBox(intPivot, 0.06, intDoorH, wcDoorW - 0.04, 0, 0, wcDoorW / 2, wcDoorSt.panelMat, undefined, 'door');
-                dLeaf.userData.doorId = wcSideDoorId;
-                const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, wcDoorW - 0.14, doorHandleMat, undefined, 'door');
-                dHandle.userData.doorId = wcSideDoorId;
+                populateInteriorDoorLeaf(intPivot, 'z', wcDoorW, intDoorH, wcSideDoorId, wcDoorSt);
                 houseGroup.add(intPivot);
               } else if (wcLeftX > fLeftX + 0.45) {
                 addPartitionSegment(`${wallId}-left`, 'z', wcLeftX, room.cz, rd, room.id);
@@ -7057,10 +7457,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 if (wcDoorSt.mechanism === 'swing' && wcDoorSt.open) {
                   intPivot.rotation.y = -1.3;
                 }
-                const dLeaf = addBox(intPivot, 0.06, intDoorH, wcDoorW - 0.04, 0, 0, wcDoorW / 2, wcDoorSt.panelMat, undefined, 'door');
-                dLeaf.userData.doorId = wcSideDoorId;
-                const dHandle = addBox(intPivot, 0.12, 0.22, 0.04, 0, -0.08, wcDoorW - 0.14, doorHandleMat, undefined, 'door');
-                dHandle.userData.doorId = wcSideDoorId;
+                populateInteriorDoorLeaf(intPivot, 'z', wcDoorW, intDoorH, wcSideDoorId, wcDoorSt);
                 houseGroup.add(intPivot);
               }
 
@@ -7136,26 +7533,26 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               g.userData.floorY = yBase + 0.1;
               houseGroup.add(g);
 
-              // Record built-in furniture obstacle AABB (with safe 0.42m stop margin) so 'inside' camera NEVER clips through TV, sofa, bed, table or plants!
+              // Record built-in furniture as SOFT avoidable obstacles (compact 0.14m margin) so A* walks cleanly AROUND tables/sofas/beds without ever trapping the user!
               const halfSizes: Partial<Record<InteriorObjectType, [number, number]>> = {
-                tv: [0.42, 0.98],
-                sofa: [0.58, 1.15],
-                bed: [0.95, 1.05],
-                dining: [0.85, 0.55],
-                kitchen: [0.45, 1.1],
-                wardrobe: [0.42, 0.85],
-                altar: [0.48, 0.8],
-                plant: [0.34, 0.34],
+                tv: [0.32, 0.82],
+                sofa: [0.48, 0.98],
+                bed: [0.85, 0.95],
+                dining: [0.72, 0.48],
+                kitchen: [0.38, 0.95],
+                wardrobe: [0.36, 0.75],
+                altar: [0.4, 0.68],
               };
               const hs = halfSizes[key];
               if (hs) {
-                const pad = 0.42;
+                const pad = 0.14;
                 builtInObstaclesRef.current.push({
                   floor: f + 1,
                   minX: gx - hs[0] - pad,
                   maxX: gx + hs[0] + pad,
                   minZ: gz - hs[1] - pad,
                   maxZ: gz + hs[1] + pad,
+                  solid: false,
                 });
               }
               return g;
@@ -9065,44 +9462,61 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               : Boolean(item.powerOn);
             const mech = item.doorMechanism || 'swing';
             const dMatType = item.doorMaterial;
-            // Sleek architectural door casing (slim 5.5cm trim, barely 2cm proud of wall — no chunky black box!)
-            const frameDepth = wallT + 0.04;
-            const leafZ = frameDepth / 2 - 0.01;
+            // Sleek architectural door casing matched to actual wall thickness (interior partition = 10cm, exterior wall = wallT)
+            const isOnExteriorWall =
+              Math.abs(safeX - fLeftX) <= wallT + 0.25 ||
+              Math.abs(safeX - fRightX) <= wallT + 0.25 ||
+              Math.abs(safeZ - fBackZ) <= wallT + 0.25 ||
+              Math.abs(safeZ - fFrontZ) <= wallT + 0.25;
+            const frameDepth = isOnExteriorWall ? wallT + 0.02 : 0.116;
+            const jambW = 0.032;
+            const leafT = 0.042;
+            const leafZ = frameDepth / 2 - 0.008;
+            const defaultMatHex =
+              dMatType === 'wood-oak'
+                ? '#C4915E'
+                : dMatType === 'wood-walnut'
+                ? '#5A3A28'
+                : dMatType === 'steel-black'
+                ? '#272A2E'
+                : dMatType === 'glass-alu'
+                ? '#1E242B'
+                : '#9C663B';
+            const effDoorColor = item.color || defaultMatHex;
+            const customAluFrameMat =
+              dMatType === 'glass-alu'
+                ? new THREE.MeshStandardMaterial({ color: effDoorColor, roughness: 0.32, metalness: 0.65 })
+                : xingfaAluMat;
             const placedDoorLeafMat =
               dMatType === 'glass-alu'
-                ? glassMat
+                ? doorGlassMat
                 : dMatType === 'wood-oak'
-                ? new THREE.MeshStandardMaterial({ color: '#C4915E', roughness: 0.65, metalness: 0.05 })
+                ? new THREE.MeshStandardMaterial({ color: effDoorColor, roughness: 0.65, metalness: 0.05 })
                 : dMatType === 'wood-walnut'
-                ? new THREE.MeshStandardMaterial({ color: '#5A3A28', roughness: 0.58, metalness: 0.08 })
+                ? new THREE.MeshStandardMaterial({ color: effDoorColor, roughness: 0.58, metalness: 0.08 })
                 : dMatType === 'steel-black'
-                ? new THREE.MeshStandardMaterial({ color: '#272A2E', roughness: 0.38, metalness: 0.72 })
+                ? new THREE.MeshStandardMaterial({ color: effDoorColor, roughness: 0.38, metalness: 0.72 })
                 : itemColorMat;
             const casingMat =
-              dMatType === 'glass-alu' || dMatType === 'steel-black'
-                ? frameMat
+              dMatType === 'glass-alu'
+                ? customAluFrameMat
                 : new THREE.MeshStandardMaterial({
-                    color:
-                      dMatType === 'wood-oak'
-                        ? '#B07D4B'
-                        : dMatType === 'wood-walnut'
-                        ? '#4A2E1E'
-                        : item.color || '#7C4D2B',
-                    roughness: 0.6,
-                    metalness: 0.08,
+                    color: effDoorColor,
+                    roughness: dMatType === 'steel-black' ? 0.38 : 0.6,
+                    metalness: dMatType === 'steel-black' ? 0.72 : 0.08,
                   });
 
-            // Slim outer casing (left jamb, right jamb, top lintel) — NO opaque backing panel so opening the door reveals the real 3D cutout!
-            addCatBox(0.055, dH + 0.055, frameDepth, -dW / 2 - 0.028, 0.1 + dH / 2, 0, casingMat);
-            addCatBox(0.055, dH + 0.055, frameDepth, dW / 2 + 0.028, 0.1 + dH / 2, 0, casingMat);
-            addCatBox(dW + 0.11, 0.06, frameDepth, 0, 0.1 + dH + 0.028, 0, casingMat);
+            // Slim outer casing (3.2cm jambs & lintel, flush with 10cm interior wall) — NO opaque backing panel so opening the door reveals the real 3D cutout!
+            addCatBox(jambW, dH + jambW, frameDepth, -dW / 2 - jambW / 2, 0.1 + dH / 2, 0, casingMat);
+            addCatBox(jambW, dH + jambW, frameDepth, dW / 2 + jambW / 2, 0.1 + dH / 2, 0, casingMat);
+            addCatBox(dW + jambW * 2, jambW, frameDepth, 0, 0.1 + dH + jambW / 2, 0, casingMat);
 
             if (mech === 'sliding') {
-              addCatBox(dW * 1.85, 0.045, 0.06, 0, 0.1 + dH + 0.075, leafZ + 0.02, frameMat);
+              addCatBox(dW * 1.85, 0.036, 0.045, 0, 0.1 + dH + 0.055, leafZ + 0.016, dMatType === 'glass-alu' ? customAluFrameMat : frameMat);
             }
 
             if (isDouble) {
-              const leafW = dW / 2 - 0.025;
+              const leafW = dW / 2 - 0.02;
               ([-1, 1] as const).forEach((side) => {
                 const pivot = new THREE.Group();
                 const hingeX = side * (dW / 2);
@@ -9110,16 +9524,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 pivot.position.set(hingeX + slideShift, 0.1 + dH / 2, mech === 'sliding' ? leafZ : 0);
                 if (mech === 'swing' && isOpen) pivot.rotation.y = side * 1.3;
                 const localX = -side * (leafW / 2);
-                const leaf = addBox(pivot, leafW, dH - 0.04, 0.06, localX, 0, 0, placedDoorLeafMat, undefined, 'catalogItem');
+                const leaf = addBox(pivot, leafW, dH - 0.03, leafT, localX, 0, 0, placedDoorLeafMat, undefined, 'catalogItem');
                 leaf.userData.catalogItemId = item.id;
                 if (dMatType === 'glass-alu') {
-                  const s1 = addBox(pivot, 0.045, dH - 0.04, 0.075, localX - leafW / 2 + 0.025, 0, 0, frameMat, undefined, 'catalogItem');
-                  const s2 = addBox(pivot, 0.045, dH - 0.04, 0.075, localX + leafW / 2 - 0.025, 0, 0, frameMat, undefined, 'catalogItem');
-                  const s3 = addBox(pivot, leafW, 0.045, 0.075, localX, dH / 2 - 0.04, 0, frameMat, undefined, 'catalogItem');
-                  const s4 = addBox(pivot, leafW, 0.045, 0.075, localX, -dH / 2 + 0.04, 0, frameMat, undefined, 'catalogItem');
-                  [s1, s2, s3, s4].forEach((m) => (m.userData.catalogItemId = item.id));
+                  const s1 = addBox(pivot, 0.042, dH - 0.03, leafT + 0.014, localX - leafW / 2 + 0.022, 0, 0, customAluFrameMat, undefined, 'catalogItem');
+                  const s2 = addBox(pivot, 0.042, dH - 0.03, leafT + 0.014, localX + leafW / 2 - 0.022, 0, 0, customAluFrameMat, undefined, 'catalogItem');
+                  const s3 = addBox(pivot, leafW, 0.042, leafT + 0.014, localX, dH / 2 - 0.035, 0, customAluFrameMat, undefined, 'catalogItem');
+                  const s4 = addBox(pivot, leafW, 0.042, leafT + 0.014, localX, -dH / 2 + 0.035, 0, customAluFrameMat, undefined, 'catalogItem');
+                  const sMid = addBox(pivot, leafW - 0.04, 0.026, leafT + 0.01, localX, -0.18, 0, customAluFrameMat, undefined, 'catalogItem');
+                  [s1, s2, s3, s4, sMid].forEach((m) => (m.userData.catalogItemId = item.id));
                 }
-                const handle = addBox(pivot, 0.035, 0.34, 0.12, localX - side * (leafW * 0.36), -0.08, 0, doorHandleMat, undefined, 'catalogItem');
+                const handle = addBox(pivot, 0.026, 0.28, 0.095, localX - side * (leafW * 0.36), -0.08, 0, doorHandleMat, undefined, 'catalogItem');
                 handle.userData.catalogItemId = item.id;
                 catGroup.add(pivot);
               });
@@ -9128,16 +9543,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               const slideShift = mech === 'sliding' && isOpen ? -dW * 0.85 : 0;
               pivot.position.set(-dW / 2 + slideShift, 0.1 + dH / 2, mech === 'sliding' ? leafZ : 0);
               if (mech === 'swing' && isOpen) pivot.rotation.y = -1.3;
-              const leaf = addBox(pivot, dW - 0.04, dH - 0.04, 0.06, dW / 2, 0, 0, placedDoorLeafMat, undefined, 'catalogItem');
+              const leaf = addBox(pivot, dW - 0.03, dH - 0.03, leafT, dW / 2, 0, 0, placedDoorLeafMat, undefined, 'catalogItem');
               leaf.userData.catalogItemId = item.id;
               if (dMatType === 'glass-alu') {
-                const s1 = addBox(pivot, 0.045, dH - 0.04, 0.075, 0.04, 0, 0, frameMat, undefined, 'catalogItem');
-                const s2 = addBox(pivot, 0.045, dH - 0.04, 0.075, dW - 0.04, 0, 0, frameMat, undefined, 'catalogItem');
-                const s3 = addBox(pivot, dW - 0.04, 0.045, 0.075, dW / 2, dH / 2 - 0.04, 0, frameMat, undefined, 'catalogItem');
-                const s4 = addBox(pivot, dW - 0.04, 0.045, 0.075, dW / 2, -dH / 2 + 0.04, 0, frameMat, undefined, 'catalogItem');
-                [s1, s2, s3, s4].forEach((m) => (m.userData.catalogItemId = item.id));
+                const s1 = addBox(pivot, 0.042, dH - 0.03, leafT + 0.014, 0.035, 0, 0, customAluFrameMat, undefined, 'catalogItem');
+                const s2 = addBox(pivot, 0.042, dH - 0.03, leafT + 0.014, dW - 0.035, 0, 0, customAluFrameMat, undefined, 'catalogItem');
+                const s3 = addBox(pivot, dW - 0.03, 0.042, leafT + 0.014, dW / 2, dH / 2 - 0.035, 0, customAluFrameMat, undefined, 'catalogItem');
+                const s4 = addBox(pivot, dW - 0.03, 0.042, leafT + 0.014, dW / 2, -dH / 2 + 0.035, 0, customAluFrameMat, undefined, 'catalogItem');
+                const sMid = addBox(pivot, dW - 0.08, 0.026, leafT + 0.01, dW / 2, -0.18, 0, customAluFrameMat, undefined, 'catalogItem');
+                [s1, s2, s3, s4, sMid].forEach((m) => (m.userData.catalogItemId = item.id));
               }
-              const handle = addBox(pivot, 0.035, 0.28, 0.12, dW - 0.14, -0.08, 0, doorHandleMat, undefined, 'catalogItem');
+              const handle = addBox(pivot, 0.026, 0.24, 0.095, dW - 0.13, -0.08, 0, doorHandleMat, undefined, 'catalogItem');
               handle.userData.catalogItemId = item.id;
               catGroup.add(pivot);
             }
@@ -9155,11 +9571,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     item.z <= r.maxZ + 0.45
                 ));
             if (isOrphanedTumWin) return;
-            // Custom Added 3D Window (wall-straddling frame, open/close sashes visible from BOTH sides + sky glow!)
+            // Custom Added 3D Window (slim architectural frame matched to interior vs exterior wall thickness!)
             const wW = 1.45 * (item.scaleW || 1);
             const wH = isCutawayTop ? Math.min(wallDisplayH - 0.75, 1.35) : 1.45;
             const wY = isCutawayTop ? Math.min(wallDisplayH * 0.52, 1.35) : 1.62;
-            const frameDepth = wallT + 0.14;
+            const isWinExterior =
+              Math.abs(safeX - fLeftX) <= wallT + 0.25 ||
+              Math.abs(safeX - fRightX) <= wallT + 0.25 ||
+              Math.abs(safeZ - fBackZ) <= wallT + 0.25 ||
+              Math.abs(safeZ - fFrontZ) <= wallT + 0.25;
+            const frameDepth = isWinExterior ? wallT + 0.03 : 0.12;
+            const wTrim = 0.042;
             const isOpen = readOnly
               ? item.id in tourDoorOverrides
                 ? tourDoorOverrides[item.id]
@@ -9168,10 +9590,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 : Boolean(item.powerOn)
               : Boolean(item.powerOn);
 
-            addCatBox(wW + 0.1, 0.065, frameDepth, 0, wY + wH / 2, 0, itemColorMat);
-            addCatBox(wW + 0.1, 0.065, frameDepth, 0, wY - wH / 2, 0, itemColorMat);
-            addCatBox(0.065, wH, frameDepth, -wW / 2, wY, 0, itemColorMat);
-            addCatBox(0.065, wH, frameDepth, wW / 2, wY, 0, itemColorMat);
+            addCatBox(wW + wTrim * 2, wTrim, frameDepth, 0, wY + wH / 2, 0, itemColorMat);
+            addCatBox(wW + wTrim * 2, wTrim, frameDepth, 0, wY - wH / 2, 0, itemColorMat);
+            addCatBox(wTrim, wH, frameDepth, -wW / 2, wY, 0, itemColorMat);
+            addCatBox(wTrim, wH, frameDepth, wW / 2, wY, 0, itemColorMat);
             const skyBgHex = config.lighting === 'night' ? '#1E293B' : config.lighting === 'sunset' ? '#FFD59E' : '#D6F0FF';
             const openBackingMat = new THREE.MeshStandardMaterial({
               color: isOpen ? skyBgHex : '#334155',
@@ -12948,7 +13370,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                             ).map(([mat, lbl]) => (
                               <button
                                 key={mat}
-                                onClick={() => updateSelectedPlacedItem({ doorMaterial: mat })}
+                                onClick={() => {
+                                  const matDefaultColor: Record<DoorMaterial, string> = {
+                                    'glass-alu': '#1E242B',
+                                    'wood-oak': '#C4915E',
+                                    'wood-walnut': '#5A3A28',
+                                    'steel-black': '#272A2E',
+                                  };
+                                  updateSelectedPlacedItem({ doorMaterial: mat, color: matDefaultColor[mat] });
+                                }}
                                 className={`py-1.5 px-2 rounded-lg text-[10px] font-semibold cursor-pointer ${
                                   selectedPlacedItem.doorMaterial === mat
                                     ? 'bg-amber-500 text-white'
