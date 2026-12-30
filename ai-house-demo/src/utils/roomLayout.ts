@@ -1726,11 +1726,130 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
     const stairScale = Math.max(0.75, Math.min(1.35, config.interior?.stairWidthScale ?? 1.0));
     let stairwell: FloorLayout['stairwell'] = undefined;
 
+    // ================= SPECIAL CASE: FULL-LOT GROUND FLOOR INDOOR GARAGE (Tầng 1 làm hết đất gara + thang bộ + thang máy) =================
+    if (f === 0 && mainRooms.length === 1 && mainRooms[0].type === 'garage-room' && bathrooms.length === 0) {
+      const gSpec = mainRooms[0];
+      if (hasStairs) {
+        // Place compact staircase (+ elevator beside/behind it) tucked cleanly at the rear corner,
+        // matching upper-floor shaft orientation so Tầng 1 & Tầng 2+ staircases ALWAYS face the exact same direction!
+        const isWideLot = innerW >= 7.5;
+        const stairCoreD = isWideLot
+          ? round1(Math.min(3.6 * stairScale, innerD * 0.3))
+          : Math.min(3.0, Math.max(2.3, innerD * 0.22 * stairScale));
+        const stairCoreW = isWideLot
+          ? Math.min(2.5, Math.max(2.0, innerW * 0.22 * stairScale))
+          : Math.min(innerW * 0.44, Math.max(2.0, (config.hasElevator ? 3.2 : 2.2) * stairScale));
+        const stairCx =
+          stairPos === 'right'
+            ? innerRight - stairCoreW / 2
+            : stairPos === 'center'
+              ? floorCenterX
+              : innerLeft + stairCoreW / 2;
+        const stairCz = innerBackZ + stairCoreD / 2;
+        stairwell = {
+          cx: stairCx,
+          cz: stairCz,
+          width: round1(stairCoreW),
+          depth: round1(stairCoreD),
+          orientation: isWideLot ? (stairPos === 'right' ? 'right-strip' : 'left-strip') : 'center-band',
+        };
+        const garageD = Math.max(4.0, innerD - stairCoreD);
+        rooms.push({
+          id: gSpec.id,
+          floor: floorNum,
+          type: gSpec.type,
+          label: gSpec.label,
+          cx: floorCenterX,
+          cz: innerBackZ + stairCoreD + garageD / 2,
+          width: round1(innerW),
+          depth: round1(garageD),
+          areaM2: round1(innerW * garageD),
+        });
+      } else {
+        rooms.push({
+          id: gSpec.id,
+          floor: floorNum,
+          type: gSpec.type,
+          label: gSpec.label,
+          cx: floorCenterX,
+          cz: floorCenterZ,
+          width: round1(innerW),
+          depth: round1(innerD),
+          areaM2: round1(innerW * innerD),
+        });
+      }
+
+      const { doors, windows, graphValidation } = buildFloorDoorsWindowsAndValidate(
+        config,
+        floorNum,
+        {
+          minX,
+          maxX,
+          minZ,
+          maxZ,
+          width: round1(floorOuterW),
+          depth: round1(floorOuterD),
+        },
+        rooms,
+        undefined,
+        stairwell
+      );
+      layouts.push({
+        floor: floorNum,
+        floorName: 'Tầng 1 (Gara ô tô & Thang)',
+        bounds: {
+          minX,
+          maxX,
+          minZ,
+          maxZ,
+          width: round1(floorOuterW),
+          depth: round1(floorOuterD),
+        },
+        rooms,
+        stairwell,
+        doors,
+        windows,
+        graphValidation,
+        totalAreaM2: round1(floorOuterW * floorOuterD),
+        rearSetback: round1(Math.max(0, minZ - -D / 2)),
+      });
+      continue;
+    }
+
     // ================= CASE A: WIDE VILLA / BIỆT THỰ 2D ARCHITECTURAL GRID (innerW >= 7.5m) =================
     // Area-budgeted layout: Living <= ~30-32% floor area, Corridor 1.2-1.4m, WC aspect ratio <= 2.5,
-    // EVERY bedroom & WC opens directly onto Central Corridor (NEVER WC1 through WC2!).
+    // EVERY bedroom & WC opens directly onto Central Corridor (NEVER WC1 through WC2!),
+    // Front balconies are packed as true full-width horizontal front strips (NEVER skinny vertical side rooms!),
+    // and bedrooms NEVER get squished into bowling-alley strips (< 2.5m wide).
     if (innerW >= 7.5) {
       const hasWc = bathrooms.length > 0;
+
+      // Extract any explicit front balcony room (e.g. "Ban công đua 1,2m ra đường") so it renders as a TRUE horizontal
+      // full-width strip along the street edge (`innerFrontZ`) instead of eating half the Front Wing vertically!
+      const explicitFrontBalcony = f > 0 ? mainRooms.find((r) => r.type === 'balcony') : undefined;
+      const habitableMainRooms = explicitFrontBalcony
+        ? mainRooms.filter((r) => r !== explicitFrontBalcony)
+        : mainRooms;
+
+      const balconyStripD = explicitFrontBalcony
+        ? Math.max(1.2, Math.min(2.2, ov.frontDelta >= 0.8 ? ov.frontDelta : 1.4))
+        : 0;
+      const habitableFrontZ = innerFrontZ - balconyStripD;
+      const habitableInnerD = Math.max(4.5, innerD - balconyStripD);
+
+      if (explicitFrontBalcony && balconyStripD > 0) {
+        rooms.push({
+          id: explicitFrontBalcony.id,
+          floor: floorNum,
+          type: explicitFrontBalcony.type,
+          label: explicitFrontBalcony.label,
+          cx: floorCenterX,
+          cz: innerFrontZ - balconyStripD / 2,
+          width: round1(innerW),
+          depth: round1(balconyStripD),
+          areaM2: round1(innerW * balconyStripD),
+        });
+      }
 
       // Smart room assignment to Front Wing vs Back Wing
       const frontRooms: ExplicitRoomSpec[] = [];
@@ -1740,10 +1859,10 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         // Floor 1: Balance Front Wing so Living NEVER swallows 48-55% of the whole floor!
         // Put Living + Kitchen (or Altar) side-by-side in Front Wing when there are >= 3 main rooms,
         // so Living stays ~26-30% and Back Wing bedrooms each get >= 2.8m width!
-        const livingSpec = mainRooms.find((r) => r.type === 'living');
-        const altarSpec = mainRooms.find((r) => r.type === 'altar');
-        const kitchenSpec = mainRooms.find((r) => r.type === 'kitchen');
-        const others = mainRooms.filter((r) => r !== livingSpec && r !== altarSpec && r !== kitchenSpec);
+        const livingSpec = habitableMainRooms.find((r) => r.type === 'living');
+        const altarSpec = habitableMainRooms.find((r) => r.type === 'altar');
+        const kitchenSpec = habitableMainRooms.find((r) => r.type === 'kitchen');
+        const others = habitableMainRooms.filter((r) => r !== livingSpec && r !== altarSpec && r !== kitchenSpec);
 
         if (livingSpec) frontRooms.push(livingSpec);
         if (altarSpec) {
@@ -1765,9 +1884,16 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
           backRooms.unshift(frontRooms.pop()!);
         }
       } else {
-        // Upper floors: split evenly between Front Wing (facing balcony) and Back Wing
-        const frontCount = Math.ceil(mainRooms.length / 2);
-        mainRooms.forEach((rm, idx) => {
+        // Upper floors: Front Wing has full unobstructed width (`innerW`), while Back Wing shares width with Stairs & WC!
+        // Therefore:
+        // - 1 room -> Front: 1, Back: 0
+        // - 2 rooms -> Front: 1, Back: 1 (e.g. Floor 2: Pool in Front, Gym in Back)
+        // - 3 rooms -> Front: 2, Back: 1 (e.g. Floor 3: Master + PN2 in Front, PN3 in Back — EVERY bedroom >= 3.2m wide!)
+        // - 4+ rooms -> Front gets ceil((n+1)/2) (up to 3) so Back Wing NEVER gets crushed into skinny strips!
+        const nHab = habitableMainRooms.length;
+        const frontCount =
+          nHab <= 1 ? nHab : nHab === 2 ? 1 : Math.min(3, Math.ceil((nHab + 1) / 2));
+        habitableMainRooms.forEach((rm, idx) => {
           if (idx < frontCount) frontRooms.push(rm);
           else backRooms.push(rm);
         });
@@ -1777,18 +1903,18 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
       // Enabled on upper floors AND on 1-story multi-room/multi-WC villas (e.g. garden-villa-1f) so EVERY bedroom & WC has direct corridor access!
       const needsCorridor =
         (f > 0 || backRooms.length >= 2 || bathrooms.length >= 2 || (f === 0 && backRooms.length >= 1 && hasWc)) &&
-        innerD >= 6.8 &&
+        habitableInnerD >= 6.4 &&
         frontRooms.length > 0 &&
         (backRooms.length > 0 || hasWc || hasStairs);
       const corridorD = needsCorridor ? (W >= 8.0 ? 1.35 : 1.2) : 0;
-      const usableD = innerD - corridorD;
+      const usableD = habitableInnerD - corridorD;
 
       // Area budget: if Front Wing has only 1 room (e.g. solo Living or Master), cap frontRowD to 35% of usableD so Living stays <= 32% of floor!
       const defaultFrontRatio = frontRooms.length === 1 && f === 0 ? 0.35 : frontRooms.length === 1 ? 0.44 : 0.48;
       const frontRowD = Math.max(2.7, Math.min(usableD - 2.7, usableD * defaultFrontRatio + shift * 0.35));
       const backRowD = Math.max(2.7, usableD - frontRowD);
       const backRowCz = innerBackZ + backRowD / 2;
-      const frontRowCz = innerFrontZ - frontRowD / 2;
+      const frontRowCz = habitableFrontZ - frontRowD / 2;
       const corridor = needsCorridor
         ? {
             cx: floorCenterX,
@@ -1822,20 +1948,24 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
 
       // Pack BACK WING:
       // Expert architectural sizing:
-      // - Keep WC compact & well-proportioned (1.45–1.85m wide when 2+ back rooms share the wing, so Bedroom stays >= 2.5m wide!)
+      // - Keep WC compact & well-proportioned; if 2 WCs and backRowD >= 4.4m, stack the 2 WCs neatly along Z in ONE compact column
+      //   so there is ZERO empty dead void behind the WCs AND back bedrooms stay spacious (>= 3.0m wide)!
       // - Lock stairwell horizontal slot to match untouched Parametric Engine v2 floors (vertical shaft alignment across floors!)
       const denseBackWing = backRooms.length >= 2 && hasStairs && hasWc;
+      const stackTwoWcsVertically = bathrooms.length >= 2 && backRowD >= 4.4;
       const maxWcWeight = bathrooms.reduce((m, b) => Math.max(m, b.weight ?? 1.0), 1.0);
-      const minWcWForRatio = denseBackWing ? 1.45 : Math.max(1.5, backRowD / 2.35);
+      const minWcWForRatio = denseBackWing ? 1.45 : Math.max(1.5, backRowD / 2.6);
       const baseSingleWcW = denseBackWing
         ? Math.min(1.65, Math.max(1.42, config.interior?.wcWidth ?? 1.5))
-        : Math.min(2.25, Math.max(minWcWForRatio, innerW * 0.18));
+        : Math.min(2.15, Math.max(minWcWForRatio, innerW * 0.2));
       const singleWcW =
         maxWcWeight > 1.15
           ? Math.min(innerW * 0.34, Math.max(baseSingleWcW, baseSingleWcW * maxWcWeight))
           : baseSingleWcW;
       const wcTotalW = hasWc
-        ? Math.min(innerW * 0.36, bathrooms.length >= 2 ? Math.max(2.8, bathrooms.length * 1.45) : singleWcW)
+        ? stackTwoWcsVertically
+          ? Math.min(innerW * 0.26, Math.max(1.75, singleWcW))
+          : Math.min(innerW * 0.36, bathrooms.length >= 2 ? Math.max(2.8, bathrooms.length * 1.45) : singleWcW)
         : 0;
       const stairCoreW = hasStairs
         ? denseBackWing
@@ -1845,15 +1975,23 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
       const backRightLimit = hasWc ? innerRight - wcTotalW : innerRight;
       const backAvailW = Math.max(2.4, backRightLimit - innerLeft);
 
-      // Vertical Shaft Alignment: derive stairwell horizontal slot from baseParametricLayouts if available so Floor 1/2/3 stairs stack straight!
+      // Respect user's explicit `config.stairPosition` ('left' | 'center' | 'right') FIRST so clicking Left/Center/Right ALWAYS moves the staircase!
       const refStair = baseParametricLayouts?.find((fl) => fl.stairwell)?.stairwell;
-      const inferredStairSide: 'left' | 'center' | 'right' = refStair
-        ? refStair.cx < floorCenterX - innerW * 0.16
-          ? 'left'
-          : refStair.cx > floorCenterX + innerW * 0.16
-          ? 'right'
-          : 'center'
-        : config.stairPosition || 'center';
+      const inferredStairSide: 'left' | 'center' | 'right' =
+        config.stairPosition ||
+        (refStair
+          ? refStair.cx < floorCenterX - innerW * 0.16
+            ? 'left'
+            : refStair.cx > floorCenterX + innerW * 0.16
+            ? 'right'
+            : 'center'
+          : 'center');
+
+      // When user places Staircase on the FAR RIGHT, flip WC column to the LEFT side so Staircase truly sits on the far right!
+      const wcOnLeft = hasWc && inferredStairSide === 'right';
+      const backLeftStart = wcOnLeft ? innerLeft + wcTotalW : innerLeft;
+      const backRightEnd = hasWc && !wcOnLeft ? innerRight - wcTotalW : innerRight;
+      const backAvailWActual = Math.max(2.4, backRightEnd - backLeftStart);
 
       // Build ordered horizontal slots in the Back Wing: [leftRooms..., STAIRWELL, rightRooms...]
       const stairSlotIdx =
@@ -1863,22 +2001,39 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
           ? 0
           : inferredStairSide === 'right'
           ? backRooms.length
+          : backRooms.length === 1
+          ? 1
           : Math.floor(backRooms.length / 2);
 
-      const backRoomTotalAreaW = Math.max(1.8, backAvailW - stairCoreW);
-      // Give Bedrooms priority width weight (>= 1.25) so a ground-floor bedroom ALWAYS fits a queen bed comfortably!
+      const backRoomTotalAreaW = Math.max(1.8, backAvailWActual - stairCoreW);
+      // Give Bedrooms priority width weight (>= 1.25) so a bedroom ALWAYS fits a queen bed comfortably!
       const bWeights = backRooms.map((r) => {
         const baseW = Math.max(0.65, Math.min(2.0, r.weight ?? 1.0));
         return r.type === 'bedroom' ? Math.max(1.28, baseW) : r.type === 'storage' ? Math.min(0.75, baseW) : baseW;
       });
       const bTotalWeight = bWeights.reduce((a, b) => a + b, 0) || 1;
 
-      let bx = innerLeft;
+      let bx = backLeftStart;
       for (let slot = 0; slot <= backRooms.length; slot++) {
         if (slot === stairSlotIdx && hasStairs) {
           const stairD = round1(Math.min(backRowD, 3.6 * stairScale));
+          // Vertical shaft alignment: when Floor 1 has no central corridor on a multi-story wide house,
+          // keep stairwell Z aligned with the upper-floor central-corridor shaft so Tầng 1 & Tầng 2+ stack plumb!
+          const estUpperCorrD = W >= 8.0 ? 1.35 : 1.2;
+          const estUpperBackD = Math.max(2.7, (innerD - estUpperCorrD) * 0.56);
+          const idealShaftCz = innerBackZ + estUpperBackD - stairD / 2;
+          const canUseShaftCz =
+            !needsCorridor &&
+            f === 0 &&
+            floors > 1 &&
+            idealShaftCz - stairD / 2 >= innerBackZ + 0.05 &&
+            idealShaftCz + stairD / 2 <= innerBackZ + backRowD - 0.05;
           // Align staircase landing FLUSH against the central corridor so entry from Hành lang chung is 100% open!
-          const stairCz = needsCorridor ? innerBackZ + backRowD - stairD / 2 : backRowCz;
+          const stairCz = needsCorridor
+            ? innerBackZ + backRowD - stairD / 2
+            : canUseShaftCz
+              ? idealShaftCz
+              : backRowCz;
           stairwell = {
             cx: bx + stairCoreW / 2,
             cz: stairCz,
@@ -1906,25 +2061,45 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         }
       }
 
-      // Pack WC(s) SIDE-BY-SIDE along the corridor (NEVER stacked one behind another!)
-      // Clamp WC depth so aspect ratio long/short <= 2.35!
+      // Pack WC(s): either stacked cleanly along Z (front WC opens onto corridor, rear WC en-suite to adjacent bedroom — ZERO dead corner void!)
+      // OR side-by-side when backRowD is shallow (< 4.4m).
       if (hasWc) {
-        const eachWcW = wcTotalW / bathrooms.length;
-        const wcD = Math.min(backRowD, Math.max(1.8, eachWcW * 2.25));
-        const wcCz = needsCorridor ? innerBackZ + backRowD - wcD / 2 : innerBackZ + wcD / 2;
-        bathrooms.forEach((wc, idx) => {
-          rooms.push({
-            id: wc.id,
-            floor: floorNum,
-            type: wc.type,
-            label: wc.label,
-            cx: innerRight - wcTotalW + eachWcW / 2 + idx * eachWcW,
-            cz: wcCz,
-            width: round1(eachWcW),
-            depth: round1(wcD),
-            areaM2: round1(eachWcW * wcD),
+        const wcBaseLeft = wcOnLeft ? innerLeft : innerRight - wcTotalW;
+        if (stackTwoWcsVertically) {
+          const eachWcD = round1(backRowD / bathrooms.length);
+          bathrooms.forEach((wc, idx) => {
+            // idx 0 touches central corridor (front of back-wing), idx 1 fills rear half cleanly
+            const wcCz = innerBackZ + backRowD - eachWcD * (idx + 0.5);
+            rooms.push({
+              id: wc.id,
+              floor: floorNum,
+              type: wc.type,
+              label: wc.label,
+              cx: wcBaseLeft + wcTotalW / 2,
+              cz: wcCz,
+              width: round1(wcTotalW),
+              depth: eachWcD,
+              areaM2: round1(wcTotalW * eachWcD),
+            });
           });
-        });
+        } else {
+          const eachWcW = wcTotalW / bathrooms.length;
+          const wcD = Math.min(backRowD, Math.max(1.8, eachWcW * 2.35));
+          const wcCz = needsCorridor ? innerBackZ + backRowD - wcD / 2 : innerBackZ + wcD / 2;
+          bathrooms.forEach((wc, idx) => {
+            rooms.push({
+              id: wc.id,
+              floor: floorNum,
+              type: wc.type,
+              label: wc.label,
+              cx: wcBaseLeft + eachWcW / 2 + idx * eachWcW,
+              cz: wcCz,
+              width: round1(eachWcW),
+              depth: round1(wcD),
+              areaM2: round1(eachWcW * wcD),
+            });
+          });
+        }
       }
 
       const bounds = {
@@ -2519,6 +2694,37 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
       windows,
       graphValidation,
     });
+  }
+
+  // Vertical Shaft Alignment Guarantee for Full-Lot Floor 1 Garage:
+  // Ensure Floor 1's staircase (+ elevator behind it) stacks 100% plumb with Floor 2's stairwell (exact cx, cz, width, depth, orientation)!
+  if (
+    layouts.length >= 2 &&
+    layouts[0].stairwell &&
+    layouts[1].stairwell &&
+    layouts[0].rooms.length === 1 &&
+    layouts[0].rooms[0].type === 'garage-room'
+  ) {
+    const f1 = layouts[0];
+    const sw2 = layouts[1].stairwell;
+    const f1InnerMinX = f1.bounds.minX + wallT;
+    const f1InnerMaxX = f1.bounds.maxX - wallT;
+    const f1InnerMinZ = f1.bounds.minZ + wallT;
+    const f1InnerMaxZ = f1.bounds.maxZ - wallT;
+    const fitsInF1 =
+      sw2.cx - sw2.width / 2 >= f1InnerMinX - 0.1 &&
+      sw2.cx + sw2.width / 2 <= f1InnerMaxX + 0.1 &&
+      sw2.cz - sw2.depth / 2 >= f1InnerMinZ - 0.1 &&
+      sw2.cz + sw2.depth / 2 <= f1InnerMaxZ - 3.6;
+    if (fitsInF1) {
+      f1.stairwell = { ...sw2 };
+      const gRoom = f1.rooms[0];
+      const swFrontZ = sw2.cz + sw2.depth / 2;
+      const newGarageD = Math.max(4.0, f1InnerMaxZ - swFrontZ);
+      gRoom.cz = swFrontZ + newGarageD / 2;
+      gRoom.depth = round1(newGarageD);
+      gRoom.areaM2 = round1(gRoom.width * newGarageD);
+    }
   }
 
   return applyAnySwaps(layouts);

@@ -327,6 +327,12 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
     if (restPatch.hasElevator !== undefined && restPatch.hasElevator !== prev.hasElevator) {
       realAppliedNotes.push(restPatch.hasElevator ? `Thêm Thang máy gia đình xuyên tầng` : `Bỏ thang máy gia đình`);
     }
+    if (restPatch.dualFrontFacade !== undefined && restPatch.dualFrontFacade !== prev.dualFrontFacade) {
+      realAppliedNotes.push(restPatch.dualFrontFacade ? `Bật kiến trúc 2 mặt tiền trước – sau đối xứng` : `Tắt chế độ 2 mặt tiền`);
+    }
+    if (restPatch.rearSetback !== undefined && restPatch.rearSetback !== prev.rearSetback) {
+      realAppliedNotes.push(restPatch.rearSetback === 0 ? `Xây sát ranh hậu (lùi sau 0m)` : `Đặt khoảng lùi sau ${restPatch.rearSetback}m`);
+    }
     if (restPatch.hasSolarPanels !== undefined && restPatch.hasSolarPanels !== prev.hasSolarPanels) {
       realAppliedNotes.push(restPatch.hasSolarPanels ? `Lắp tấm pin năng lượng mặt trời trên mái` : `Gỡ tấm pin mặt trời`);
     }
@@ -393,6 +399,10 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
     ]);
 
     for (const fa of furnitureActions) {
+      // Prevent duplicate standalone elevator when built-in multi-floor elevator shaft (`hasElevator: true`) is already active!
+      if (fa.action === 'add' && fa.kind === 'elevator' && merged.hasElevator) {
+        continue;
+      }
       const rawFl = fa.floor as unknown;
       const isMezReq =
         rawFl === 1.5 ||
@@ -2141,15 +2151,37 @@ export default function App() {
       let nextConfig = freshBaseConfig;
       let repairNotes: string[] = [];
       if (result.patch && Object.keys(result.patch).length > 0) {
-        // Architectural principle (Layout Engine v2): at Step 1, Gemini picks the house program (dimensions, floors, bedrooms, bathrooms, altarFloor, roofType, tumStyle, style, features),
-        // while Parametric Layout Engine v2 ALWAYS guarantees 0-error staircase, corridor, doors & WC geometry!
-        const { customRoomsByFloor: _ignoredAiRooms, roomActions: _ignoredStep1Actions, ...programPatch } = result.patch;
-        void _ignoredAiRooms;
-        void _ignoredStep1Actions;
-        const applied = applyConfigPatch(freshBaseConfig, programPatch);
-        const validated = validateArchitecturalJson(applied.nextConfig);
-        nextConfig = { ...validated.config, customRoomsByFloor: undefined };
-        repairNotes = validated.repairNotes;
+        // Architectural principle (Layout Engine v2):
+        // - For standard prompts, Parametric Layout Engine v2 guarantees 0-error staircase, corridor, doors & WC geometry.
+        // - When the user EXPLICITLY specifies a custom per-floor room program (e.g. "Tầng 1 làm hết đất gara; Tầng 2 bể bơi + gym; Tầng 4 Khách + bếp; Tầng 5 gian thờ + nhà sàn gỗ"),
+        //   preserve `roomActions` & `customRoomsByFloor` so every requested floor function renders accurately on 2D & 3D!
+        const hasExplicitCustomProgram =
+          Array.isArray(result.patch.roomActions) &&
+          result.patch.roomActions.length > 0 &&
+          (result.patch.roomActions.filter((a) => a.action === 'set_floor_rooms').length >= 2 ||
+            result.patch.roomActions.some(
+              (a) =>
+                (a.action === 'set_floor_rooms' &&
+                  a.rooms.some((r) =>
+                    ['garage-room', 'pool', 'wooden-pavilion', 'gym'].includes(r.type)
+                  )) ||
+                (a.action === 'add' &&
+                  ['garage-room', 'pool', 'wooden-pavilion', 'gym'].includes(a.type))
+            ));
+        if (hasExplicitCustomProgram) {
+          const applied = applyConfigPatch(freshBaseConfig, result.patch);
+          const validated = validateArchitecturalJson(applied.nextConfig);
+          nextConfig = validated.config;
+          repairNotes = validated.repairNotes;
+        } else {
+          const { customRoomsByFloor: _ignoredAiRooms, roomActions: _ignoredStep1Actions, ...programPatch } = result.patch;
+          void _ignoredAiRooms;
+          void _ignoredStep1Actions;
+          const applied = applyConfigPatch(freshBaseConfig, programPatch);
+          const validated = validateArchitecturalJson(applied.nextConfig);
+          nextConfig = { ...validated.config, customRoomsByFloor: undefined };
+          repairNotes = validated.repairNotes;
+        }
       }
       if (asNewDesign) {
         setHistory({ past: [], present: nextConfig, future: [] });
@@ -3199,8 +3231,8 @@ export default function App() {
                   })}
                 </div>
 
-                {/* 3 Dimension Inputs */}
-                <div className="grid grid-cols-3 gap-2">
+                {/* 4 Dimension Inputs (Mặt tiền, Chiều sâu, Sân trước, Lùi sau) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <DimensionInput
                     label="Mặt tiền (m)"
                     value={config.landWidth}
@@ -3223,6 +3255,13 @@ export default function App() {
                     min={0}
                     max={8}
                     onChange={(val) => setConfig((prev) => ({ ...prev, frontSetback: val }))}
+                  />
+                  <DimensionInput
+                    label="Lùi sau (m)"
+                    value={config.rearSetback ?? 1}
+                    min={0}
+                    max={5}
+                    onChange={(val) => setConfig((prev) => ({ ...prev, rearSetback: val }))}
                   />
                 </div>
               </div>
@@ -4460,6 +4499,59 @@ export default function App() {
                     >
                       {config.hasBasement ? '✕ Xóa Bán hầm' : '+ Bán hầm'}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => {
+                          const nextDual = !prev.dualFrontFacade;
+                          return {
+                            ...prev,
+                            dualFrontFacade: nextDual,
+                            ...(nextDual ? { rearSetback: 0 } : {}),
+                          };
+                        })
+                      }
+                      title="Dựng kiến trúc mặt tiền đối xứng cả mặt trước và mặt sau"
+                      className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        config.dualFrontFacade
+                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                          : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
+                      }`}
+                    >
+                      {config.dualFrontFacade ? '✓ 2 mặt tiền trước–sau' : '+ 2 mặt tiền trước–sau'}
+                    </button>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-stone-50 border border-stone-200 text-stone-700">
+                      <span className="text-stone-500">Mặt sau lùi:</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfig((prev) => ({
+                            ...prev,
+                            rearSetback: Math.max(0, Math.round(((prev.rearSetback ?? 1) - 0.5) * 10) / 10),
+                          }))
+                        }
+                        className="w-4 h-4 rounded bg-stone-200 hover:bg-stone-300 text-stone-800 font-bold leading-none cursor-pointer"
+                        title="Giảm khoảng lùi mặt sau (0m = xây sát ranh sau)"
+                      >
+                        −
+                      </button>
+                      <span className="font-bold text-stone-900 tabular-nums min-w-[26px] text-center">
+                        {config.rearSetback ?? 1}m
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfig((prev) => ({
+                            ...prev,
+                            rearSetback: Math.min(5, Math.round(((prev.rearSetback ?? 1) + 0.5) * 10) / 10),
+                          }))
+                        }
+                        className="w-4 h-4 rounded bg-stone-200 hover:bg-stone-300 text-stone-800 font-bold leading-none cursor-pointer"
+                        title="Tăng khoảng lùi mặt sau (tạo sân sau / giếng trời)"
+                      >
+                        +
+                      </button>
+                    </span>
                   </div>
 
                   {(cameraViewMode === 'inside' || cameraViewMode === 'cutaway') && (() => {
@@ -4592,6 +4684,69 @@ export default function App() {
                               </div>
                             );
                           })}
+                          {cameraViewMode === 'cutaway' && (
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                const rt = e.target.value as RoomType;
+                                if (!rt) return;
+                                const labelMap: Record<RoomType, string> = {
+                                  living: 'Phòng khách',
+                                  kitchen: 'Bếp & Phòng ăn',
+                                  bedroom: 'Phòng ngủ mới',
+                                  bathroom: 'WC mới',
+                                  'garage-room': 'Gara ô tô trong nhà',
+                                  pool: 'Khu Bể bơi trong nhà',
+                                  'wooden-pavilion': 'Nhà sàn bằng gỗ',
+                                  altar: 'Phòng thờ',
+                                  gym: 'Phòng Gym / Thể thao',
+                                  study: 'Phòng đọc sách / Làm việc',
+                                  balcony: 'Ban công / Sân thượng',
+                                  laundry: 'Phòng giặt & Sân phơi',
+                                  dressing: 'Phòng thay đồ',
+                                  entertainment: 'Giải trí / Karaoke',
+                                  kids: 'Phòng trẻ em',
+                                  'tea-room': 'Phòng trà / SHC',
+                                  storage: 'Phòng kho',
+                                  skylight: 'Giếng trời tiểu cảnh',
+                                  hallway: 'Hành lang / Sảnh chung',
+                                };
+                                const lbl = labelMap[rt] || 'Phòng mới';
+                                setConfig((prev) => {
+                                  const { nextConfig } = applyRoomActionsWithValidation(prev, [
+                                    { action: 'add', floor: cutawayFloor, type: rt, label: lbl },
+                                  ]);
+                                  return nextConfig;
+                                });
+                                showToast(
+                                  `➕ Đã thêm "${lbl}" vào ${cutawayFloor === 1.5 ? 'Tầng lửng' : `Tầng ${cutawayFloor}`}`
+                                );
+                              }}
+                              title="Thêm nhanh phòng mới vào tầng đang xem"
+                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer transition-colors"
+                            >
+                              <option value="">+ Thêm phòng {cutawayFloor === 1.5 ? 'lửng' : `T${cutawayFloor}`}</option>
+                              <option value="living">🛋️ Phòng khách</option>
+                              <option value="kitchen">🍽️ Bếp &amp; Phòng ăn</option>
+                              <option value="bedroom">🛏️ Phòng ngủ mới</option>
+                              <option value="bathroom">🚿 Nhà vệ sinh (WC)</option>
+                              <option value="garage-room">🚗 Gara ô tô trong nhà</option>
+                              <option value="pool">🏊 Khu Bể bơi trong nhà</option>
+                              <option value="wooden-pavilion">🏯 Nhà sàn bằng gỗ</option>
+                              <option value="altar">🏮 Phòng thờ / Gian thờ</option>
+                              <option value="gym">🏋️ Phòng Gym / Thể thao</option>
+                              <option value="study">📚 Phòng đọc sách / Làm việc</option>
+                              <option value="balcony">🌿 Ban công / Sân thượng</option>
+                              <option value="laundry">🫧 Phòng giặt &amp; Sân phơi</option>
+                              <option value="dressing">👗 Phòng thay đồ (Walk-in)</option>
+                              <option value="entertainment">🎬 Giải trí / Karaoke</option>
+                              <option value="kids">🧸 Phòng trẻ em</option>
+                              <option value="tea-room">🍵 Phòng trà / SHC</option>
+                              <option value="storage">📦 Phòng kho</option>
+                              <option value="skylight">☀️ Giếng trời tiểu cảnh</option>
+                              <option value="hallway">🚪 Hành lang / Sảnh chung</option>
+                            </select>
+                          )}
                         </div>
                         {swappingRoomSource && (
                           <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-300 text-[11px] text-indigo-950">
@@ -4665,9 +4820,12 @@ export default function App() {
                               className="px-2 py-1 rounded-lg bg-white border border-stone-300 text-stone-800 text-[11px] cursor-pointer"
                             >
                               <option value="living">Phòng khách</option>
-                              <option value="kitchen">Bếp & Phòng ăn</option>
+                              <option value="kitchen">Bếp &amp; Phòng ăn</option>
                               <option value="bedroom">Phòng ngủ</option>
                               <option value="bathroom">Nhà vệ sinh / Phòng tắm</option>
+                              <option value="garage-room">Gara ô tô trong nhà</option>
+                              <option value="pool">Khu Bể bơi</option>
+                              <option value="wooden-pavilion">Nhà sàn bằng gỗ</option>
                               <option value="altar">Phòng thờ</option>
                               <option value="study">Phòng làm việc / Đọc sách</option>
                               <option value="storage">Phòng kho</option>
@@ -4678,8 +4836,7 @@ export default function App() {
                               <option value="entertainment">Giải trí / Karaoke</option>
                               <option value="kids">Phòng trẻ em</option>
                               <option value="tea-room">Phòng trà / SHC</option>
-                              <option value="pool">Khu Bể bơi</option>
-                              <option value="wooden-pavilion">Nhà sàn bằng gỗ</option>
+                              <option value="skylight">Giếng trời tiểu cảnh</option>
                               <option value="hallway">Hành lang / Sảnh</option>
                             </select>
                             <button

@@ -633,6 +633,60 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
       );
     }
 
+    if (room.type === 'garage-room') {
+      const carCount = room.width >= 6.4 ? 2 : 1;
+      const carW = Math.min(rw / carCount - 18, 42);
+      const carD = Math.min(rd * 0.56, 86);
+      const offsets = carCount === 2 ? [-rw * 0.22, rw * 0.22] : [0];
+      return (
+        <g opacity={0.88} pointerEvents="none">
+          {offsets.map((ox, idx) => {
+            const cx = rx + rw / 2 + ox;
+            const cy = ry + rd * 0.52;
+            return (
+              <g key={idx}>
+                {/* Parking bay dashed box */}
+                <rect
+                  x={cx - carW / 2 - 5}
+                  y={cy - carD / 2 - 6}
+                  width={carW + 10}
+                  height={carD + 12}
+                  rx={3}
+                  fill="none"
+                  stroke="#94A3B8"
+                  strokeWidth={1.1}
+                  strokeDasharray="4,3"
+                />
+                {/* Top-down car outline */}
+                <rect
+                  x={cx - carW / 2}
+                  y={cy - carD / 2}
+                  width={carW}
+                  height={carD}
+                  rx={8}
+                  fill="#E2E8F0"
+                  stroke="#334155"
+                  strokeWidth={1.3}
+                />
+                {/* Front & rear windshields */}
+                <rect
+                  x={cx - carW * 0.36}
+                  y={cy - carD * 0.24}
+                  width={carW * 0.72}
+                  height={carD * 0.48}
+                  rx={4}
+                  fill="#94A3B8"
+                  fillOpacity={0.5}
+                  stroke="#475569"
+                  strokeWidth={0.9}
+                />
+              </g>
+            );
+          })}
+        </g>
+      );
+    }
+
     if (room.type === 'pool') {
       const padX = Math.max(8, rw * 0.12);
       const padY = Math.max(8, rd * 0.14);
@@ -776,19 +830,32 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 Thêm phòng {effTag}
               </button>
               {showAddMenu && (
-                <div className="absolute right-0 top-9 z-30 w-52 bg-white rounded-xl border border-stone-200 shadow-xl p-1.5 space-y-0.5">
+                <div className="absolute right-0 top-9 z-30 w-60 max-h-80 overflow-y-auto bg-white rounded-xl border border-stone-200 shadow-xl p-1.5 space-y-0.5">
                   {(
                     [
-                      ['hallway', 'Hành lang / Sảnh chung'],
-                      ['bedroom', 'Phòng ngủ mới'],
-                      ['study', 'Phòng đọc sách / Làm việc'],
-                      ['gym', 'Phòng Gym / Tập thể dục'],
-                      ['altar', 'Phòng thờ'],
-                      ['bathroom', 'Nhà vệ sinh (WC)'],
-                      ['balcony', 'Ban công / Sân phơi'],
-                      ['storage', 'Phòng kho'],
+                      ['living', '🛋️ Phòng khách'],
+                      ['kitchen', '🍽️ Bếp & Phòng ăn'],
+                      ['bedroom', '🛏️ Phòng ngủ mới'],
+                      ['bathroom', '🚿 Nhà vệ sinh (WC)'],
+                      ['garage-room', '🚗 Gara ô tô trong nhà'],
+                      ['pool', '🏊 Khu Bể bơi trong nhà'],
+                      ['wooden-pavilion', '🏯 Nhà sàn bằng gỗ'],
+                      ['altar', '🏮 Phòng thờ / Gian thờ'],
+                      ['gym', '🏋️ Phòng Gym / Thể thao'],
+                      ['study', '📚 Phòng đọc sách / Làm việc'],
+                      ['balcony', '🌿 Ban công / Sân thượng'],
+                      ['laundry', '🫧 Phòng giặt & Sân phơi'],
+                      ['dressing', '👗 Phòng thay đồ (Walk-in)'],
+                      ['entertainment', '🎬 Phòng giải trí / Karaoke'],
+                      ['kids', '🧸 Phòng trẻ em'],
+                      ['tea-room', '🍵 Phòng trà / Sinh hoạt chung'],
+                      ['storage', '📦 Phòng kho'],
+                      ['skylight', '☀️ Giếng trời tiểu cảnh'],
+                      ['hallway', '🚪 Hành lang / Sảnh chung'],
                     ] as Array<[RoomType, string]>
-                  ).map(([rt, lbl]) => (
+                  ).map(([rt, displayLbl]) => {
+                    const lbl = displayLbl.replace(/^[^\s]+\s+/, '');
+                    return (
                     <button
                       key={rt}
                       type="button"
@@ -841,9 +908,10 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                       }}
                       className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium text-stone-700 hover:bg-amber-50 hover:text-amber-900 cursor-pointer"
                     >
-                      + {lbl}
+                      {displayLbl}
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </>
@@ -2540,9 +2608,12 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 title="Đổi công năng & đồ nội thất mặc định của phòng"
               >
                 <option value="living">Phòng khách</option>
-                <option value="kitchen">Bếp & Phòng ăn</option>
+                <option value="kitchen">Bếp &amp; Phòng ăn</option>
                 <option value="bedroom">Phòng ngủ</option>
                 <option value="bathroom">Nhà vệ sinh / Phòng tắm</option>
+                <option value="garage-room">Gara ô tô trong nhà</option>
+                <option value="pool">Khu Bể bơi</option>
+                <option value="wooden-pavilion">Nhà sàn bằng gỗ</option>
                 <option value="altar">Phòng thờ</option>
                 <option value="study">Phòng làm việc / Đọc sách</option>
                 <option value="storage">Phòng kho</option>
@@ -2553,8 +2624,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 <option value="entertainment">Giải trí / Karaoke</option>
                 <option value="kids">Phòng trẻ em</option>
                 <option value="tea-room">Phòng trà / SHC</option>
-                <option value="pool">Khu Bể bơi</option>
-                <option value="wooden-pavilion">Nhà sàn bằng gỗ</option>
+                <option value="skylight">Giếng trời tiểu cảnh</option>
                 <option value="hallway">Hành lang / Sảnh</option>
               </select>
               <button

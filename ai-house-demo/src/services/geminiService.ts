@@ -52,7 +52,7 @@ export function applyHardNegationsToPatch(promptText: string, patch: HouseConfig
   return out;
 }
 
-// Helper: load live Roof & Tum catalog items from Admin DB to inject directly into AI prompts!
+// Helper: load live Roof, Tum, Facade & Furniture catalog items from Admin DB to inject directly into AI prompts!
 async function loadDynamicCatalogForAI(): Promise<{
   promptBlock: string;
   furnitures: PublicCatalogAssetRow[];
@@ -61,19 +61,26 @@ async function loadDynamicCatalogForAI(): Promise<{
     const assets = await fetchPublicCatalogAssets();
     const roofs = assets.filter((a) => a.asset_type === 'roof' && a.kind);
     const tums = assets.filter((a) => a.asset_type === 'tum' && a.kind);
+    const facades = assets.filter((a) => a.asset_type === 'facade' && a.kind);
     const seenFurn = new Set<string>();
     const furnitures = assets.filter((a) => {
       if (a.asset_type !== 'furniture' || !a.kind || seenFurn.has(a.kind)) return false;
       seenFurn.add(a.kind);
       return true;
     });
-    if (roofs.length === 0 && tums.length === 0 && furnitures.length === 0) {
+    if (roofs.length === 0 && tums.length === 0 && facades.length === 0 && furnitures.length === 0) {
       return { promptBlock: '', furnitures: [] };
     }
 
     const lines: string[] = [
-      '\nDANH SÁCH MÁI NHÀ, TẦNG TUM & ĐỒ NỘI THẤT TRỰC TIẾP TỪ CƠ SỞ DỮ LIỆU ADMIN (LUÔN DÙNG ĐÚNG MÃ "kind" TỪ DANH SÁCH NÀY):',
+      '\nDANH SÁCH MẶT TIỀN, MÁI NHÀ, TẦNG TUM & ĐỒ NỘI THẤT TRỰC TIẾP TỪ CƠ SỞ DỮ LIỆU ADMIN (LUÔN CHỌN ĐÚNG MÃ "kind" PHÙ HỢP NHẤT TỪ DANH SÁCH NÀY):',
     ];
+    if (facades.length > 0) {
+      lines.push('- Kiểu Mặt tiền (trường "facadeStyle"):');
+      facades.forEach((fc) => {
+        lines.push(`  • "${fc.kind}": ${fc.name}${fc.description ? ` — ${fc.description}` : ''}`);
+      });
+    }
     if (roofs.length > 0) {
       lines.push('- Loại Mái nhà (trường "roofType"):');
       roofs.forEach((r) => {
@@ -88,9 +95,10 @@ async function loadDynamicCatalogForAI(): Promise<{
       });
     }
     if (furnitures.length > 0) {
-      lines.push('- Đồ nội thất & Vật phẩm 3D (dùng trong mảng "furnitureActions" -> trường "kind"):');
+      lines.push('- Đồ nội thất, Bể bơi & Vật phẩm 3D (dùng trong mảng "furnitureActions" -> trường "kind"):');
       furnitures.forEach((f) => {
-        lines.push(`  • "${f.kind}": ${f.name} [${f.category}]`);
+        const shortDesc = f.description ? ` — ${f.description.slice(0, 95)}` : '';
+        lines.push(`  • "${f.kind}": ${f.name} [${f.category}]${shortDesc}`);
       });
     }
     return { promptBlock: lines.join('\n'), furnitures };
@@ -1057,6 +1065,7 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
     // stairMaterial ("concrete"|"wood"|"stone"|"glass"|"steel" — mặc định ưu tiên "concrete" cầu thang bê tông đúc sẵn áp tường trừ khi chủ nhà chọn loại khác),
     // stairRailing ("glass"|"wood"|"metal"|"none"),
     // floorOverrides: { "2": { frontDelta: 1.2, backDelta: 0, leftDelta: 0, rightDelta: 0 } },
+    // furnitureActions: [{ action: "add", kind: "<mã kind từ DANH SÁCH VẬT PHẨM ADMIN bên dưới>", floor: 2, roomMatch: "bể bơi", label: "..." }] — dùng khi chủ nhà nêu rõ vật phẩm cụ thể từ Catalog (VD: bể bơi vách kính tràn viền "pool-glass-infinity", bể sục jacuzzi "pool-jacuzzi-spa", nhà sàn gỗ "wooden-pavilion-unit", bồn tắm nằm "bathtub"...). LƯU Ý: KHÔNG thêm kind "elevator" vào furnitureActions khi đã đặt hasElevator: true (tránh trùng 2 thang máy!).
     // windowStyle ("large"|"classic"|"minimal"), sideWindowCount (0-4, BẮT BUỘC = 0 nếu kẹp giữa 2 nhà!), frontExtraWindows (boolean),
     // interiorWallColor ("#F7F4EC" hoặc tông sáng ấm),
     // paint: { mainWall?: "#HEX", accentWall?: "#HEX", trim?: "#HEX", roof?: "#HEX", gate?: "#HEX" }
@@ -1071,6 +1080,38 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
   if (photoMatch) {
     reqParts.push({ inlineData: { mimeType: photoMatch[1], data: photoMatch[2] } });
   }
+
+  const mergeInitialPatches = (aiPatch: HouseConfigPatch | undefined): HouseConfigPatch => {
+    const gp = aiPatch || {};
+    const mergedFloorOverrides =
+      localParsed.patch.floorOverrides || gp.floorOverrides
+        ? {
+            ...(gp.floorOverrides || {}),
+            ...(localParsed.patch.floorOverrides || {}),
+          }
+        : undefined;
+    const rawCombined: HouseConfigPatch = {
+      ...localParsed.patch,
+      ...gp,
+      ...(mergedFloorOverrides ? { floorOverrides: mergedFloorOverrides } : {}),
+      // Hard-lock explicit deterministic structural requirements from user's prompt so AI cannot revert them!
+      ...(localParsed.patch.dualFrontFacade ? { dualFrontFacade: true } : {}),
+      ...(localParsed.patch.frontSetback === 0 ? { frontSetback: 0, hasGate: false } : {}),
+      ...(localParsed.patch.rearSetback === 0 ? { rearSetback: 0 } : {}),
+      ...(localParsed.patch.hasElevator ? { hasElevator: true } : {}),
+      ...(localParsed.patch.hasPool === false ? { hasPool: false } : {}),
+      ...(localParsed.patch.hasGarage === false && localParsed.patch.frontSetback === 0
+        ? { hasGarage: false, hasCar: false }
+        : {}),
+      // When user explicitly wrote a multi-floor program ("Tầng 1: ...; Tầng 2: ...; Tầng 3: ..."),
+      // ALWAYS lock deterministic per-floor roomActions so AI cannot replace Floor 1 Garage with Living or drop Pool / Wooden Pavilion!
+      ...(localParsed.patch.roomActions &&
+      localParsed.patch.roomActions.filter((a) => a.action === 'set_floor_rooms').length >= 2
+        ? { roomActions: localParsed.patch.roomActions }
+        : {}),
+    };
+    return applyHardNegationsToPatch(config.userNotes || '', rawCombined);
+  };
 
   // 1. Ưu tiên gọi Backend Python (ai-house-api: Muse AI + Gemini server-side + lưu ai_call_logs vào PostgreSQL)
   const backendRes = await callBackendAIAnalyze({
@@ -1093,7 +1134,7 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
         };
       };
       return {
-        patch: applyHardNegationsToPatch(prompt, { ...localParsed.patch, ...(parsed.patch || {}) }),
+        patch: mergeInitialPatches(parsed.patch),
         appliedChanges:
           Array.isArray(parsed.appliedChanges) && parsed.appliedChanges.length > 0
             ? parsed.appliedChanges
@@ -1204,32 +1245,7 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
       };
     }>(rawText);
 
-    // Merge local deterministic parsing (so explicit counts, dualFrontFacade, full-lot 0m setbacks, per-floor cantilevers & explicit per-floor room specs are NEVER lost!)
-    const geminiPatch = parsed.patch || {};
-    const mergedFloorOverrides =
-      localParsed.patch.floorOverrides || geminiPatch.floorOverrides
-        ? {
-            ...(geminiPatch.floorOverrides || {}),
-            ...(localParsed.patch.floorOverrides || {}),
-          }
-        : undefined;
-    const combinedPatch: HouseConfigPatch = {
-      ...localParsed.patch,
-      ...geminiPatch,
-      ...(mergedFloorOverrides ? { floorOverrides: mergedFloorOverrides } : {}),
-      // Hard-lock explicit deterministic structural requirements from prompt so Gemini cannot revert them!
-      ...(localParsed.patch.dualFrontFacade ? { dualFrontFacade: true } : {}),
-      ...(localParsed.patch.frontSetback === 0 ? { frontSetback: 0, hasGate: false } : {}),
-      ...(localParsed.patch.rearSetback === 0 ? { rearSetback: 0 } : {}),
-      ...(localParsed.patch.hasElevator ? { hasElevator: true } : {}),
-      ...(localParsed.patch.hasPool === false ? { hasPool: false } : {}),
-      ...(localParsed.patch.hasGarage === false && localParsed.patch.frontSetback === 0
-        ? { hasGarage: false, hasCar: false }
-        : {}),
-      ...(localParsed.patch.roomActions && localParsed.patch.roomActions.length >= 2 && (!geminiPatch.roomActions || geminiPatch.roomActions.length < localParsed.patch.roomActions.length)
-        ? { roomActions: localParsed.patch.roomActions }
-        : {}),
-    };
+    const combinedPatch = mergeInitialPatches(parsed.patch);
 
     return {
       patch: combinedPatch,
@@ -1473,8 +1489,12 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
       [/phòng khách/, 'phòng khách'],
       [/phòng ngủ\s*(\d+)/, 'phòng ngủ'],
       [/phòng ngủ|master/, 'phòng ngủ'],
-      [/phòng thờ/, 'phòng thờ'],
+      [/phòng thờ|gian thờ/, 'phòng thờ'],
       [/phòng làm việc|đọc sách|học tập/, 'làm việc'],
+      [/bể bơi|hồ bơi/, 'bể bơi'],
+      [/phòng tập|thể thao|gym|yoga/, 'tập'],
+      [/nhà sàn|nhà gỗ|chòi gỗ/, 'nhà sàn'],
+      [/gara|để xe/, 'gara'],
       [/nhà vệ sinh|phòng tắm|\bwc\b/, 'wc'],
       [/sân thượng|sân phơi|ban công/, 'sân thượng'],
       [/phòng kho|để đồ/, 'kho'],

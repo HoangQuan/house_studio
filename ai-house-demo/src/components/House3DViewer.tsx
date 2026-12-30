@@ -4833,9 +4833,33 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             });
           }
 
-          // Interactive Main Entrance Door (Movable Left/Right, Removable, Swing/Sliding, Open/Closed, Material & Custom Width/Height!)
+          // Interactive Main Entrance Door (or Wide Rolling Garage Shutter Door when Floor 1 is a Full-Lot Indoor Garage!)
+          const floor1HasIndoorGarage =
+            f === 0 && Boolean(buildingLayouts[0]?.rooms.some((r) => r.type === 'garage-room'));
           const openingW = houseW * 0.56;
-          if (f === 0 && !isMainDoorRemoved) {
+          if (f === 0 && floor1HasIndoorGarage && !isMainDoorRemoved) {
+            // Vietnamese Townhouse Motorized Rolling Garage Door (Cửa cuốn gara rộng + khe thoáng)
+            const gDoorW = Math.min(fW - 0.8, Math.max(2.8, fW * 0.68));
+            const gDoorH = Math.min(2.85, fH - 0.48);
+            const shutterBoxMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.4, metalness: 0.5 });
+            const shutterSlatMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.45, metalness: 0.45 });
+            const shutterGrooveMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.55, metalness: 0.4 });
+            // Outer guide rails & top roller box
+            addBox(houseGroup, 0.14, gDoorH + 0.1, 0.2, fCx - gDoorW / 2 - 0.07, yBase + gDoorH / 2, frontZ + 0.02, shutterBoxMat);
+            addBox(houseGroup, 0.14, gDoorH + 0.1, 0.2, fCx + gDoorW / 2 + 0.07, yBase + gDoorH / 2, frontZ + 0.02, shutterBoxMat);
+            addBox(houseGroup, gDoorW + 0.28, 0.28, 0.26, fCx, yBase + gDoorH + 0.14, frontZ + 0.06, shutterBoxMat);
+            // Horizontal aluminum rolling slats (with top ventilation slits)
+            const slatCount = 12;
+            const slatH = gDoorH / slatCount;
+            for (let si = 0; si < slatCount; si++) {
+              const sy = yBase + 0.05 + (si + 0.5) * slatH;
+              addBox(houseGroup, gDoorW - 0.02, slatH - 0.025, 0.06, fCx, sy, frontZ + 0.01, shutterSlatMat);
+              if (si >= slatCount - 3) {
+                // Upper ventilation glass/slit strip
+                addBox(houseGroup, gDoorW - 0.24, 0.03, 0.07, fCx, sy, frontZ + 0.015, shutterGrooveMat);
+              }
+            }
+          } else if (f === 0 && !isMainDoorRemoved) {
             const doorW = mainDoorW;
             const doorH = mainDoorH;
             const leafW = doorW / 2 - 0.03;
@@ -5591,10 +5615,20 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         if (floors > 1 && sw && f < floors - 1) {
           const stairGroup = new THREE.Group();
           // Determine entry direction so Flight 1 ALWAYS opens directly onto the corridor/hallway (never into a solid wall!)
+          // A side corridor sits strictly to the LEFT or RIGHT of the stairwell (overlapping its Z span, e.g. narrow townhouse spine).
+          // A wide horizontal central corridor running IN FRONT of the stairwell (+Z, e.g. 8m+ villa) keeps rotation.y = 0 (facing +Z straight into the corridor!)
+          // so Floor 1 and Upper Floors ALWAYS face the exact same direction!
+          const corrIsBesideStairX = Boolean(
+            floorCorr &&
+              floorCorr.depth >= floorCorr.width * 0.85 &&
+              Math.abs(floorCorr.cz - sw.cz) <= (sw.depth + floorCorr.depth) * 0.52 &&
+              (floorCorr.cx + floorCorr.width / 2 <= sw.cx - sw.width / 2 + 0.35 ||
+                floorCorr.cx - floorCorr.width / 2 >= sw.cx + sw.width / 2 - 0.35)
+          );
           const opensToLeftCorridor =
-            sw.orientation === 'right-strip' && floorCorr && floorCorr.cx < sw.cx;
+            corrIsBesideStairX && sw.orientation === 'right-strip' && floorCorr!.cx < sw.cx;
           const opensToRightCorridor =
-            sw.orientation === 'left-strip' && floorCorr && floorCorr.cx > sw.cx;
+            corrIsBesideStairX && sw.orientation === 'left-strip' && floorCorr!.cx > sw.cx;
           const isHorizontal =
             sw.orientation === 'center-band' || opensToLeftCorridor || opensToRightCorridor;
 
@@ -6180,12 +6214,55 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           const elevW = 1.28;
           const elevD = 1.28;
           const elevH = isCutawayTop ? wallDisplayH : fH;
-          // Position elevator cleanly beside the stairwell core without blocking rooms
-          const elevX =
-            sw.cx < fCx
-              ? Math.min(fRightX - elevW / 2 - 0.25, sw.cx + sw.width / 2 + elevW / 2 + 0.06)
-              : Math.max(fLeftX + elevW / 2 + 0.25, sw.cx - sw.width / 2 - elevW / 2 - 0.06);
-          const elevZ = sw.cz;
+          // Collision-free elevator placement:
+          // Prefer placing the elevator directly behind the staircase (same X shaft column, zero room intrusion!),
+          // or test left/right of stairwell and pick the candidate with ZERO overlap against any enclosed room!
+          const floorRooms = floorLayout?.rooms || [];
+          const overlapsAnyRoom = (cx: number, cz: number): boolean => {
+            const eMinX = cx - elevW / 2 + 0.08;
+            const eMaxX = cx + elevW / 2 - 0.08;
+            const eMinZ = cz - elevD / 2 + 0.08;
+            const eMaxZ = cz + elevD / 2 - 0.08;
+            return floorRooms.some((rm) => {
+              if (rm.type === 'hallway' || rm.type === 'garage-room') return false;
+              const rMinX = rm.cx - rm.width / 2;
+              const rMaxX = rm.cx + rm.width / 2;
+              const rMinZ = rm.cz - rm.depth / 2;
+              const rMaxZ = rm.cz + rm.depth / 2;
+              return eMinX < rMaxX && eMaxX > rMinX && eMinZ < rMaxZ && eMaxZ > rMinZ;
+            });
+          };
+          const inFloorBounds = (cx: number, cz: number): boolean =>
+            cx - elevW / 2 >= fLeftX + wallT + 0.04 &&
+            cx + elevW / 2 <= fRightX - wallT - 0.04 &&
+            cz - elevD / 2 >= fBackZ + wallT + 0.04 &&
+            cz + elevD / 2 <= fFrontZ - wallT - 0.04;
+
+          const candidates: Array<[number, number]> = [
+            // 1. Directly behind stairwell along the exact same vertical shaft column (ideal for wide villas!)
+            [sw.cx, sw.cz - sw.depth / 2 - elevD / 2 - 0.08],
+            // 2. Directly in front of stairwell (when stairwell is tucked at rear wall, e.g. Floor 1 garage)
+            [sw.cx, sw.cz + sw.depth / 2 + elevD / 2 + 0.08],
+            // 3. Beside stairwell toward center
+            [
+              sw.cx < fCx
+                ? Math.min(fRightX - elevW / 2 - 0.25, sw.cx + sw.width / 2 + elevW / 2 + 0.06)
+                : Math.max(fLeftX + elevW / 2 + 0.25, sw.cx - sw.width / 2 - elevW / 2 - 0.06),
+              sw.cz,
+            ],
+            // 4. Opposite side of stairwell
+            [
+              sw.cx < fCx
+                ? Math.max(fLeftX + elevW / 2 + 0.25, sw.cx - sw.width / 2 - elevW / 2 - 0.06)
+                : Math.min(fRightX - elevW / 2 - 0.25, sw.cx + sw.width / 2 + elevW / 2 + 0.06),
+              sw.cz,
+            ],
+          ];
+          const chosenPos =
+            candidates.find(([cx, cz]) => inFloorBounds(cx, cz) && !overlapsAnyRoom(cx, cz)) ||
+            candidates.find(([cx, cz]) => inFloorBounds(cx, cz)) ||
+            candidates[2];
+          const [elevX, elevZ] = chosenPos;
           const elevGroup = new THREE.Group();
           elevGroup.position.set(elevX, yBase, elevZ);
 
@@ -7703,10 +7780,63 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               addBox(houseGroup, 1.05, 0.18, 1.78, room.cx - rw * 0.18, yBase + 1.43, room.cz, kidBlanket);
               addBox(houseGroup, 1.05, 0.72, 0.55, room.cx + rw * 0.25, yBase + 0.46, room.cz - rd * 0.2, lightWoodMat);
             } else if (room.type === 'garage-room') {
-              // Indoor Ground-Floor Garage: Textured rubber pad + parked car silhouette
-              addBox(houseGroup, rw * 0.85, 0.02, rd * 0.82, room.cx, yBase + 0.12, room.cz, concreteMat);
-              addBox(houseGroup, Math.min(1.75, rw * 0.55), 0.62, Math.min(3.4, rd * 0.68), room.cx, yBase + 0.46, room.cz, whiteCeramicMat);
-              addBox(houseGroup, Math.min(1.48, rw * 0.46), 0.48, Math.min(1.85, rd * 0.38), room.cx, yBase + 0.96, room.cz - 0.1, frameMat);
+              // Indoor Full-Lot Ground-Floor Garage: Epoxy floor + parking bay stripes + detailed 3D SUV(s) + wall storage rack!
+              const epoxyMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.52, metalness: 0.08 });
+              const stripeMat = new THREE.MeshStandardMaterial({ color: '#FACC15', roughness: 0.6 });
+              const carBodyMat = new THREE.MeshStandardMaterial({ color: '#F1F5F9', roughness: 0.22, metalness: 0.55 });
+              const carBodyMat2 = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.25, metalness: 0.6 });
+              const carGlassMat = new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.1, metalness: 0.72 });
+              const tireMatG = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.88 });
+              const rimMatG = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.22, metalness: 0.82 });
+              const headMatG = new THREE.MeshStandardMaterial({ color: '#FEF08A', emissive: '#FDE047', emissiveIntensity: 0.5 });
+              const tailMatG = new THREE.MeshStandardMaterial({ color: '#DC2626', emissive: '#EF4444', emissiveIntensity: 0.45 });
+
+              // Epoxy floor pad
+              addBox(houseGroup, rw - 0.12, 0.025, rd - 0.12, room.cx, yBase + 0.115, room.cz, epoxyMat);
+              // Parking bay yellow guide stripes
+              const carCount = rw >= 6.4 ? 2 : 1;
+              const carOffsetsX = carCount === 2 ? [-rw * 0.23, rw * 0.23] : [0];
+              carOffsetsX.forEach((ox, cIdx) => {
+                const bayW = Math.min(2.35, rw / carCount - 0.45);
+                const bayD = Math.min(4.6, rd - 0.65);
+                const cxC = room.cx + ox;
+                const czC = room.cz + Math.min(0.4, (rd - bayD) * 0.15);
+                addBox(houseGroup, 0.07, 0.01, bayD, cxC - bayW / 2, yBase + 0.132, czC, stripeMat);
+                addBox(houseGroup, 0.07, 0.01, bayD, cxC + bayW / 2, yBase + 0.132, czC, stripeMat);
+                addBox(houseGroup, bayW, 0.01, 0.07, cxC, yBase + 0.132, czC - bayD / 2, stripeMat);
+
+                // Detailed 3D SUV parked inside indoor garage
+                const cLen = Math.min(4.0, bayD - 0.35);
+                const cWid = Math.min(1.78, bayW - 0.3);
+                const bMat = cIdx === 0 ? carBodyMat : carBodyMat2;
+                addBox(houseGroup, cWid, 0.56, cLen, cxC, yBase + 0.56, czC, bMat);
+                addBox(houseGroup, cWid * 0.86, 0.48, cLen * 0.56, cxC, yBase + 1.04, czC - cLen * 0.04, bMat);
+                addBox(houseGroup, cWid * 0.89, 0.36, cLen * 0.5, cxC, yBase + 1.02, czC - cLen * 0.04, carGlassMat);
+                // Headlights (+Z facing street) & taillights (-Z)
+                addBox(houseGroup, 0.3, 0.13, 0.06, cxC - cWid * 0.34, yBase + 0.64, czC + cLen / 2 + 0.01, headMatG);
+                addBox(houseGroup, 0.3, 0.13, 0.06, cxC + cWid * 0.34, yBase + 0.64, czC + cLen / 2 + 0.01, headMatG);
+                addBox(houseGroup, 0.32, 0.13, 0.06, cxC - cWid * 0.34, yBase + 0.66, czC - cLen / 2 - 0.01, tailMatG);
+                addBox(houseGroup, 0.32, 0.13, 0.06, cxC + cWid * 0.34, yBase + 0.66, czC - cLen / 2 - 0.01, tailMatG);
+                // 4 Wheels
+                const wOffX = cWid * 0.48;
+                const wOffZ = cLen * 0.31;
+                [
+                  [-wOffX, wOffZ],
+                  [wOffX, wOffZ],
+                  [-wOffX, -wOffZ],
+                  [wOffX, -wOffZ],
+                ].forEach(([wx, wz]) => {
+                  const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 16), tireMatG);
+                  wh.rotation.z = Math.PI / 2;
+                  wh.position.set(cxC + wx, yBase + 0.38, czC + wz);
+                  wh.castShadow = true;
+                  houseGroup.add(wh);
+                  const rm = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.24, 12), rimMatG);
+                  rm.rotation.z = Math.PI / 2;
+                  rm.position.set(cxC + wx, yBase + 0.38, czC + wz);
+                  houseGroup.add(rm);
+                });
+              });
             } else if (room.type === 'skylight') {
               // Indoor Zen Skylight Atrium (Giếng trời thông tầng + tiểu cảnh cây xanh!)
               addBox(houseGroup, rw * 0.78, 0.08, rd * 0.78, room.cx, yBase + 0.15, room.cz, concreteMat);
@@ -7735,28 +7865,38 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               });
             } else if (room.type === 'pool') {
               // Indoor / Upper-Floor Swimming Pool Room (Khu bể bơi trên tầng / trong nhà)
+              // If user/AI already placed a custom catalog pool item (`pool-*`) inside this room, render waterproof deck only (no double pool!)
+              const hasCustomPoolItem = (interiorCfg.placedItems || []).some(
+                (it) =>
+                  it.floor === f + 1 &&
+                  it.kind.startsWith('pool-') &&
+                  Math.abs(it.x - room.cx) <= rw / 2 + 0.5 &&
+                  Math.abs(it.z - room.cz) <= rd / 2 + 0.5
+              );
               const poolW = Math.max(1.4, rw * 0.72);
               const poolD = Math.max(1.8, rd * 0.72);
               const copingMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.62 });
-              const mosaicMat = new THREE.MeshStandardMaterial({ color: '#0284C7', roughness: 0.32, metalness: 0.12 });
-              const waterMat = new THREE.MeshStandardMaterial({
-                color: '#38BDF8',
-                roughness: 0.08,
-                metalness: 0.24,
-                transparent: true,
-                opacity: 0.82,
-              });
-              const inoxMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.18, metalness: 0.92 });
-              // Raised waterproof perimeter coping deck
-              addBox(houseGroup, poolW + 0.32, 0.46, poolD + 0.32, room.cx, yBase + 0.33, room.cz, copingMat);
-              // Sunken mosaic basin + glowing turquoise water surface
-              addBox(houseGroup, poolW, 0.4, poolD, room.cx, yBase + 0.34, room.cz, mosaicMat);
-              addBox(houseGroup, poolW - 0.06, 0.05, poolD - 0.06, room.cx, yBase + 0.54, room.cz, waterMat);
-              // Ceramic corner entry steps + stainless handrail
-              addBox(houseGroup, Math.min(0.85, poolW * 0.32), 0.34, 0.32, room.cx - poolW * 0.28, yBase + 0.38, room.cz + poolD / 2 - 0.2, copingMat);
-              addBox(houseGroup, 0.035, 0.65, 0.035, room.cx - poolW * 0.28, yBase + 0.68, room.cz + poolD / 2 + 0.05, inoxMat);
-              addBox(houseGroup, 0.035, 0.65, 0.035, room.cx - poolW * 0.28 + 0.38, yBase + 0.68, room.cz + poolD / 2 + 0.05, inoxMat);
-              addBox(houseGroup, 0.42, 0.035, 0.035, room.cx - poolW * 0.28 + 0.19, yBase + 0.98, room.cz + poolD / 2 + 0.05, inoxMat);
+              if (!hasCustomPoolItem) {
+                const mosaicMat = new THREE.MeshStandardMaterial({ color: '#0284C7', roughness: 0.32, metalness: 0.12 });
+                const waterMat = new THREE.MeshStandardMaterial({
+                  color: '#38BDF8',
+                  roughness: 0.08,
+                  metalness: 0.24,
+                  transparent: true,
+                  opacity: 0.82,
+                });
+                const inoxMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.18, metalness: 0.92 });
+                // Raised waterproof perimeter coping deck
+                addBox(houseGroup, poolW + 0.32, 0.46, poolD + 0.32, room.cx, yBase + 0.33, room.cz, copingMat);
+                // Sunken mosaic basin + glowing turquoise water surface
+                addBox(houseGroup, poolW, 0.4, poolD, room.cx, yBase + 0.34, room.cz, mosaicMat);
+                addBox(houseGroup, poolW - 0.06, 0.05, poolD - 0.06, room.cx, yBase + 0.54, room.cz, waterMat);
+                // Ceramic corner entry steps + stainless handrail
+                addBox(houseGroup, Math.min(0.85, poolW * 0.32), 0.34, 0.32, room.cx - poolW * 0.28, yBase + 0.38, room.cz + poolD / 2 - 0.2, copingMat);
+                addBox(houseGroup, 0.035, 0.65, 0.035, room.cx - poolW * 0.28, yBase + 0.68, room.cz + poolD / 2 + 0.05, inoxMat);
+                addBox(houseGroup, 0.035, 0.65, 0.035, room.cx - poolW * 0.28 + 0.38, yBase + 0.68, room.cz + poolD / 2 + 0.05, inoxMat);
+                addBox(houseGroup, 0.42, 0.035, 0.035, room.cx - poolW * 0.28 + 0.19, yBase + 0.98, room.cz + poolD / 2 + 0.05, inoxMat);
+              }
             } else if (room.type === 'wooden-pavilion') {
               // Traditional Vietnamese Wooden Stilt House / Pavilion Room (Nhà sàn bằng gỗ)
               const stiltW = Math.max(1.8, rw * 0.82);
