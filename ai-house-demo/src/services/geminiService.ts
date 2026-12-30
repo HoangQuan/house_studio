@@ -1612,24 +1612,24 @@ async function composite3DOntoLandLocally(
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
 
-  // Ground contact shadow ellipse
+  // Ground contact shadow ellipse positioned strictly inside the grassy plot (behind the sidewalk curb)
   ctx.save();
-  const shadowGrad = ctx.createRadialGradient(512, 495, 40, 512, 495, 290);
-  shadowGrad.addColorStop(0, 'rgba(15, 15, 15, 0.42)');
+  const shadowGrad = ctx.createRadialGradient(512, 466, 36, 512, 466, 265);
+  shadowGrad.addColorStop(0, 'rgba(15, 15, 15, 0.38)');
   shadowGrad.addColorStop(1, 'rgba(15, 15, 15, 0)');
   ctx.fillStyle = shadowGrad;
   ctx.beginPath();
-  ctx.ellipse(512, 495, 290, 48, 0, 0, Math.PI * 2);
+  ctx.ellipse(512, 466, 265, 36, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
-  // Draw transparent 3D house snapshot positioned cleanly on the land plot
-  const maxBoxW = includeWatermark ? 760 : 720;
-  const maxBoxH = includeWatermark ? 500 : 475;
+  // Draw transparent 3D house snapshot seated cleanly INSIDE the grassy plot behind the curb (y=474, never on the asphalt road!)
+  const maxBoxW = includeWatermark ? 700 : 660;
+  const maxBoxH = includeWatermark ? 445 : 425;
   const houseScale = Math.min(maxBoxW / houseImg.width, maxBoxH / houseImg.height);
   const hw = houseImg.width * houseScale;
   const hh = houseImg.height * houseScale;
-  ctx.drawImage(houseImg, (canvas.width - hw) / 2, 520 - hh, hw, hh);
+  ctx.drawImage(houseImg, (canvas.width - hw) / 2, 474 - hh, hw, hh);
 
   if (includeWatermark) {
     // Clean architectural info watermark (for local demo preview only — omitted when sent as AI conditioning input!)
@@ -1654,11 +1654,30 @@ async function composite3DOntoLandLocally(
 /**
  * Builds a strict, contradiction-free architectural compositing prompt synchronized with the exact 3D model.
  */
+export type CompositeAngleMode = 'front' | 'three-quarter-right' | 'three-quarter-left';
+
+function describePaintForAI(
+  swatch: { name?: string; hex?: string; brand?: string; code?: string; tone?: string } | undefined,
+  fallbackName: string,
+  fallbackHex: string
+): string {
+  const hex = (swatch?.hex || fallbackHex).trim().toUpperCase();
+  const rawName = (swatch?.name || fallbackName).trim();
+  const engMatch = rawName.match(/\(([^)]+)\)/);
+  const readableName = engMatch ? `${engMatch[1]} / ${rawName}` : rawName;
+  const toneStr = swatch?.tone ? `${swatch.tone} tone` : '';
+  const meta = [toneStr, swatch?.brand && swatch?.code ? `${swatch.brand} ${swatch.code}` : '', `hex ${hex}`]
+    .filter(Boolean)
+    .join(', ');
+  return `${readableName} (${meta})`;
+}
+
 export function buildCompositePrompt(
   config: HouseConfig,
   has3DRef: boolean,
   hasPreComposite: boolean,
-  customPromptNote?: string
+  customPromptNote?: string,
+  angleMode: CompositeAngleMode = 'front'
 ): string {
   const carSideDesc = config.landWidth >= 6 ? 'strictly on the LEFT side of the front yard' : 'centered in the front yard';
   const poolSideDesc = config.hasCar || config.hasGarage ? 'on the RIGHT side of the front yard' : 'centered in the front yard';
@@ -1701,30 +1720,64 @@ export function buildCompositePrompt(
     railingMap[config.interior?.balconyRailingStyle || 'glass'] ||
     'modern tempered glass railing with slim black metal frame';
 
+  const isOblique34 = angleMode === 'three-quarter-right' || angleMode === 'three-quarter-left';
+  const obliqueDirLabel =
+    angleMode === 'three-quarter-left'
+      ? '3/4 front-left oblique hero perspective (~32° off-axis, revealing the front facade AND left side depth of the house)'
+      : '3/4 front-right oblique hero perspective (~32° off-axis, revealing the front facade AND right side depth of the house)';
+
+  const mainWallColorDesc = describePaintForAI(config.paint?.mainWall, 'White Lily / off-white', '#F4F3EE');
+  const accentWallColorDesc = describePaintForAI(config.paint?.accentWall, 'Sandstone / warm beige', '#DDD0B8');
+  const trimColorDesc = describePaintForAI(config.paint?.trim, 'Classic White', '#F7F7F5');
+  const roofColorDesc = describePaintForAI(config.paint?.roof, 'St. Pauls Blue / dark slate grey', '#546873');
+  const gateColorDesc = describePaintForAI(config.paint?.gate, 'Warm Taupe / dark bronze-grey', '#8F8275');
+
+  const roofMaterialDesc =
+    config.roofType === 'thai'
+      ? `sloped Thai pitched roof covered with realistic architectural roof tiles strictly colored in ${roofColorDesc}`
+      : config.roofType === 'japanese'
+      ? `low-pitched Japanese hip roof covered with realistic matte roof tiles strictly colored in ${roofColorDesc}`
+      : `flat roof parapet cap & roof edge strictly colored in ${roofColorDesc}`;
+
   const imageRolesBlock = hasPreComposite
-    ? `- IMAGE 1 is the EXACT TARGET COMPOSITION showing the homeowner's LATEST 3D house model already placed in position on the real Vietnamese land photograph!
-- Your job is STRICT IMAGE-TO-IMAGE PHOTOREALISTIC ENHANCEMENT: keep 100% of the 3D house's EXACT silhouette, exact floor count, exact recessed Tum & open terrace, exact flat/sloped roof, exact columns, exact door & window positions/shapes, exact railing, exact front gate/fence, and exact surrounding street/trees/neighboring houses from IMAGE 1 — ONLY upgrade the 3D surfaces into a real DSLR photograph (realistic plaster, glass reflections, natural daylight/shadows, lush foliage, grounded pavement).`
+    ? `- IMAGE 1 is a rough 3D-on-land placement guide showing the homeowner's target house massing, floor count, facade elements, and 5-zone color scheme on the real Vietnamese land plot (${isOblique34 ? obliqueDirLabel : 'straight-on street elevation'}).
+- YOUR JOB IS FULL IMAGE-TO-IMAGE PHOTOREALISTIC ENHANCEMENT & ARCHITECTURAL RE-RENDERING (NOT a CGI/3D overlay!): COMPLETELY transform the rough 3D model into a 100% authentic, real-life architectural photograph shot on a full-frame DSLR (24mm tilt-shift lens, natural Vietnamese sunlight). STRICTLY ELIMINATE every trace of flat 3D/CGI/SketchUp/plastic texture or pasted-cutout edges — render real matte lime-plaster wall grain, recessed window reveals with realistic interior depth and natural sky/tree reflections in glass, real architectural railings, real wood grain on timber louvers, lush real tropical plants, and physically grounded daylight shadows!`
     : has3DRef
     ? `- IMAGE 1 is the real uploaded photograph of an empty plot of land in Vietnam.
-- IMAGE 2 is the EXACT LATEST 3D architectural model designed by the homeowner. You MUST use IMAGE 2 as the strict structural, geometric, color, and layout blueprint!`
+- IMAGE 2 is the homeowner's 3D architectural design blueprint (${isOblique34 ? obliqueDirLabel : 'front elevation'}). Completely re-render this exact house design as a real-life built home photographed on IMAGE 1 (NEVER look like a 3D CGI model!).`
     : `- IMAGE 1 is the real uploaded photograph of an empty plot of land in Vietnam.`;
 
-  return `STRICT ARCHITECTURAL COMPOSITING TASK:
+  return `ULTRA-PHOTOREALISTIC ARCHITECTURAL PHOTOGRAPHY COMPOSITING TASK:
 ${imageRolesBlock}
 
-CRITICAL GEOMETRY-LOCK RULES (HIGHEST PRIORITY):
-1. STRICTLY PRESERVE the exact real-world background: sky, street, sidewalk, trees, power poles, and BOTH neighboring houses on the left and right. DO NOT encroach onto, overlap, or alter the neighboring houses.
-2. ${
-    hasPreComposite || has3DRef
-      ? 'STRICT 3D MODEL FIDELITY (DO NOT HALLUCINATE): Match the 3D house model PIXEL-FOR-PIXEL in architectural massing: EXACT number of floors, EXACT roof/Tum terrace silhouette, EXACT front columns, EXACT main door & window count/positions/sizes/black-or-matching frames, EXACT balcony/terrace railing, EXACT front gate/fence layout, and EXACT paint colors. DO NOT invent extra floors, DO NOT replace the clean 3D facade with ornate curved balconies/arches/classical stone balustrades, and DO NOT add windows/doors that are not in the 3D model!'
-      : 'Fit the house cleanly inside the empty plot matching exact camera perspective and natural lighting.'
+CRITICAL REALISM, GEOMETRY & COLOR-LOCK RULES (HIGHEST PRIORITY):
+1. REAL-WORLD DSLR PHOTOGRAPHY (ZERO 3D/CGI/PASTED LOOK): The finished image MUST look indistinguishable from a real architectural magazine photograph of a newly built Vietnamese house on this exact plot — real stucco plaster micro-texture, real shadowed recesses under eaves/balconies/window sills, natural sunlit highlights, authentic sky & foliage reflections on glass, real concrete/stone driveway paving, and soft ambient occlusion where walls meet the grass and sidewalk.
+2. STRICTLY PRESERVE the real-world neighborhood environment from the land photo (sky, trees, street, sidewalk, and any existing neighboring houses). Do NOT encroach onto neighboring houses or onto the asphalt road.
+3. ARCHITECTURAL FIDELITY (KEEP THE DESIGN, UPGRADE THE REALISM): Preserve the exact floor count, exact roof/Tum terrace layout, exact facade silhouette, balcony/window arrangement, railing type, and front gate layout from the 3D design — DO NOT invent extra floors or replace the design with unrelated classical arches/ornaments, while rendering every surface with 100% real-world construction detail and material depth.
+4. STRICT 5-ZONE PAINT & MATERIAL COLOR LOCK (REALISTIC PAINT FINISH, DO NOT RE-TINT):
+   - Main exterior walls (Tường chính): realistic matte exterior architectural paint in ${mainWallColorDesc}.
+   - Accent walls / protruding facade volumes / columns (Tường nhấn & vách điểm nhấn): realistic exterior paint/finish in ${accentWallColorDesc}.
+   - Architectural trim, cornices, balcony edges & moldings (Viền & Phào chỉ): crisp painted architectural trim in ${trimColorDesc}.
+   - Roof & roof tiles (Mái ngói / viền mái): ${roofMaterialDesc}.
+   - Front gate, gate pillars & perimeter fence wall (Cổng chào & Hàng rào): ${
+     config.hasGate
+       ? `realistic built masonry pillars, plastered fence wall, and steel/timber gate panels colored in ${gateColorDesc}.`
+       : 'Open frontage without front gate.'
+   }
+   - Window/door frames: real anodized/powder-coated aluminum in ${config.interior?.windowFrameColor || '#26292E'}; front entry door material: ${config.interior?.doorMaterial || 'glass-aluminum'}${
+     config.hasWoodSlats ? '; realistic warm natural teak/cedar vertical timber wood louvers with visible wood grain' : ''
+   }.
+5. NATURAL GROUNDING & PERSPECTIVE ALIGNMENT (NEVER ON THE ROAD): ${
+    isOblique34
+      ? `Re-render cleanly from a natural street-level human eye-height (~1.7m) ${obliqueDirLabel} whose vanishing point and horizon line seamlessly match the real land photo. Seat 100% of the building, front gate, and side fences firmly INSIDE the grassy land plot BEHIND the concrete sidewalk curb — NEVER overlapping or jutting out onto the asphalt street! Connect the front gate smoothly to the existing sidewalk with a natural paved concrete/stone apron and let real green grass meet the side fence naturally (NO artificial pasted grass rectangle on asphalt!).`
+      : 'Re-render cleanly from a natural street-level human eye-height (~1.7m) straight-on perspective aligned squarely and parallel with the existing sidewalk curb and road. Seat 100% of the house, front gate, and fence firmly INSIDE the grassy land plot BEHIND the sidewalk curb (NEVER on the asphalt street), with a natural paved driveway ramp meeting the curb and realistic sunlight shadows across the yard and sidewalk.'
   }
-3. ${
-    isEnclosedTownhouse
+6. ${
+    isEnclosedTownhouse && !isOblique34
       ? 'FULL-WIDTH WALL-TO-WALL TOWNHOUSE RULE: The new house MUST fill 100% of the horizontal width of the empty plot — flush wall-to-wall with left and right neighbors, ZERO side gaps and ZERO side windows.'
-      : 'Fit the house naturally inside the plot with clean side setbacks matching the 3D model.'
+      : 'Fit the house naturally inside the plot with clean side setbacks and realistic ground contact.'
   }
-4. FORBIDDEN EXTRAS: ${negativeConstraints || 'Do not invent extra structures, extra floors, or ornaments not present in the 3D model.'}
+7. FORBIDDEN EXTRAS: ${negativeConstraints || 'Do not invent extra structures, extra floors, or ornaments not present in the 3D model.'} Never leave any floating 3D edges, fake grass strips on asphalt, or CGI plastic sheen.
 
 Exact Synchronized House Specifications (matching the latest 3D model):
 - Plot: ${config.landWidth}m wide × ${config.landDepth}m deep, front yard setback ${config.frontSetback}m
@@ -1733,12 +1786,11 @@ Exact Synchronized House Specifications (matching the latest 3D model):
 - Railing & Openings: ${railingDesc}; frame color ${config.interior?.windowFrameColor || '#26292E'}; ${
     isEnclosedTownhouse ? 'ZERO side windows' : `${config.sideWindowCount} side window(s) per enclosed floor`
   }${config.frontExtraWindows ? `; ${config.frontExtraWindows} front side window(s)` : ''}.
-- Exterior paint colors: main wall ${config.paint?.mainWall?.hex || '#F4F1EA'}, accent wall ${config.paint?.accentWall?.hex || '#C8C2B8'}, trim ${config.paint?.trim?.hex || '#FFFFFF'}, roof ${config.paint?.roof?.hex || '#4B5563'}.
 - Yard & Gate elements: ${[
     config.hasGarage ? `covered glass carport ${carSideDesc}` : '',
     config.hasCar ? `white SUV parked ${carSideDesc}` : '',
     config.hasPool ? `small courtyard pool ${poolSideDesc}` : '',
-    config.hasGate ? 'front gate & fence matching the exact 3D gate layout' : 'open frontage without gate',
+    config.hasGate ? `front gate & fence strictly in ${gateColorDesc} matching the 3D gate layout` : 'open frontage without gate',
     config.hasGarden ? 'modest greenery matching the 3D yard' : '',
   ]
     .filter(Boolean)
@@ -1757,7 +1809,8 @@ export async function generateLandComposite(
   config: HouseConfig,
   apiKey = ENV_API_KEY,
   forceLocal3DOverlay = false,
-  customPromptNote?: string
+  customPromptNote?: string,
+  angleMode: CompositeAngleMode = 'front'
 ): Promise<CompositeResult> {
   const effectiveKey = apiKey.trim() || ENV_API_KEY;
   const resolvedLandPhoto = (await ensureImageDataUrl(landPhotoUrl)) || landPhotoUrl;
@@ -1784,7 +1837,7 @@ export async function generateLandComposite(
       const preCompMatch = preCompositeUrl?.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
       const hasPreComposite = Boolean(preCompMatch);
 
-      const prompt = buildCompositePrompt(config, has3DRef, hasPreComposite, customPromptNote);
+      const prompt = buildCompositePrompt(config, has3DRef, hasPreComposite, customPromptNote, angleMode);
 
       const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [{ text: prompt }];
       if (preCompMatch) {

@@ -101,28 +101,23 @@ export const DEFAULT_PAINT_CONFIG: PaintConfig = PAINT_PRESETS[0].paint;
  * Generates a realistic-looking sample empty land plot photo (data URL)
  * so users can test the full workflow in 1 click without uploading a file.
  */
-export type LandPhotoPreset = 'townhouse' | 'villa' | 'garden';
+export type LandPhotoPreset = 'open' | 'townhouse' | 'villa' | 'garden';
 
 export const REAL_LAND_PHOTOS: Record<LandPhotoPreset, { url: string; label: string }> = {
+  open: { url: '/static/lands/land-open.jpg', label: 'Đất trống đẹp' },
   townhouse: { url: '/static/lands/land-townhouse.jpg', label: 'Đất nhà phố' },
   villa: { url: '/static/lands/land-villa.jpg', label: 'Đất biệt thự' },
   garden: { url: '/static/lands/land-garden.jpg', label: 'Đất nhà vườn' },
 };
 
-export function getRecommendedLandPreset(cfg: {
+export function getRecommendedLandPreset(_cfg?: {
   landWidth: number;
   floors: number;
   houseShape?: string;
 }): LandPhotoPreset {
-  if ((cfg.floors === 1 && cfg.landWidth >= 9) || cfg.landWidth >= 11.5) {
-    return 'garden';
-  }
-  if (cfg.landWidth >= 7.5 || cfg.houseShape === 'l-shape') {
-    return 'villa';
-  }
-  return 'townhouse';
+  return 'open';
 }
 
-export function createSampleLandPhotoDataUrl(preset: LandPhotoPreset = 'townhouse'): string {
+export function createSampleLandPhotoDataUrl(preset: LandPhotoPreset = 'open'): string {
   return REAL_LAND_PHOTOS[preset].url;
 }

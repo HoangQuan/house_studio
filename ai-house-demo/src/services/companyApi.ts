@@ -70,6 +70,25 @@ export function formatDateVN(isoDate: string | null | undefined): string {
   return isoDate;
 }
 
+export function formatPricingValue(value: number | null | undefined, unit: string | null | undefined): string {
+  const n = Number(value || 0);
+  if (/vnđ|vnd|đ/i.test(unit || '')) {
+    return formatVnd(n);
+  }
+  const rounded = Math.round(n * 100) / 100;
+  return rounded.toLocaleString('vi-VN', { maximumFractionDigits: 2 });
+}
+
+export function formatPlanExpiryLabel(endDate?: string | null): string | null {
+  if (!endDate) return null;
+  const end = new Date(endDate);
+  if (Number.isNaN(end.getTime())) return null;
+  const diffDays = Math.ceil((end.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+  const dateStr = formatDateVN(endDate);
+  if (diffDays <= 0) return `Hết hạn ${dateStr}`;
+  return `Còn ${diffDays} ngày (đến ${dateStr})`;
+}
+
 export const CONTRACT_TYPE_LABELS: Record<string, { label: string; desc: string; icon: string }> = {
   turnkey: { label: 'Xây nhà trọn gói', desc: 'Chìa khóa trao tay từ móng đến bàn giao', icon: '🏠' },
   rough_only: { label: 'Thi công phần thô', desc: 'Móng, khung sàn, xây tô, điện nước âm', icon: '🧱' },

@@ -45,6 +45,24 @@ class CatalogAssetOut(BaseModel):
 
 
 # ==================== DESIGNS & REVISIONS (DRAFTS) ====================
+class DesignChatMessageIn(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=80)
+    role: str = Field(default="user")  # user | assistant
+    content: str = ""
+    imageUrl: Optional[str] = None
+    appliedChanges: Optional[List[str]] = None
+    timestamp: Optional[int] = None
+
+
+class DesignChatMessageOut(BaseModel):
+    id: str
+    role: str
+    content: str
+    imageUrl: Optional[str] = None
+    appliedChanges: Optional[List[str]] = None
+    timestamp: int
+
+
 class HouseDesignUpsertRequest(BaseModel):
     design_id: Optional[UUID] = None
     user_id: Optional[str] = None
@@ -60,7 +78,9 @@ class HouseDesignUpsertRequest(BaseModel):
     concept_json: Optional[Dict[str, Any]] = None
     land_photo_url: Optional[str] = None
     composite_image_url: Optional[str] = None
+    composite_gallery: Optional[List[Dict[str, Any]]] = None
     thumbnail_url: Optional[str] = None
+    chat_messages: Optional[List[DesignChatMessageIn]] = None
     create_revision: bool = True
 
 
@@ -92,9 +112,11 @@ class HouseDesignOut(BaseModel):
     concept_json: Optional[Dict[str, Any]] = None
     land_photo_url: Optional[str] = None
     composite_image_url: Optional[str] = None
+    composite_gallery: List[Dict[str, Any]] = []
     thumbnail_url: Optional[str] = None
     view_count: int = 0
     like_count: int = 0
+    chat_messages: List[DesignChatMessageOut] = []
     created_at: datetime
     updated_at: datetime
 

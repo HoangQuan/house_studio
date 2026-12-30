@@ -1059,12 +1059,17 @@ export const CompanyProjectDetailView: React.FC<CompanyProjectDetailViewProps> =
         {/* Big Clear Progress Bar */}
         <div className="rounded-2xl bg-stone-50 border border-stone-200 p-3.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
-            <span className="font-bold text-stone-800">
-              Tiến độ thi công: <span className="text-emerald-700 text-base font-extrabold">{project.progress_percent}%</span>{' '}
-              <span className="text-stone-500 font-medium">
-                (Đã xong {project.milestones_completed}/{project.milestones_total} mốc)
+            <div className="space-y-0.5">
+              <span className="font-bold text-stone-800">
+                Tiến độ khối lượng: <span className="text-emerald-700 text-base font-extrabold">{project.progress_percent}%</span>{' '}
+                <span className="text-stone-600 font-semibold">
+                  (Đã xong {project.milestones_completed}/{project.milestones_total} mốc)
+                </span>
               </span>
-            </span>
+              <div className="text-[11px] text-stone-500">
+                Tính theo tổng tỷ trọng % khối lượng công việc của các mốc đã hoàn thành (VD: mốc Ký HĐ chiếm 3%, Đổ móng 13%, Đổ mái 8%...).
+              </div>
+            </div>
             {project.delayed_milestones_count > 0 ? (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-100 text-red-800 font-bold text-xs">
                 <AlertTriangle className="w-3.5 h-3.5" />
@@ -1361,6 +1366,14 @@ export const CompanyProjectDetailView: React.FC<CompanyProjectDetailViewProps> =
                         <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${phaseInfo.color}`}>
                           {phaseInfo.label}
                         </span>
+                        {m.weight_percent > 0 && (
+                          <span
+                            title="Tỷ trọng khối lượng công việc của mốc này trong tổng tiến độ 100% công trình"
+                            className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-stone-100 text-stone-700 border border-stone-200"
+                          >
+                            ⚖️ {m.weight_percent}% khối lượng
+                          </span>
+                        )}
                         {/* Trạng thái thi công riêng */}
                         {isDone && (
                           <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white">

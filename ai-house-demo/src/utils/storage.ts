@@ -11,6 +11,7 @@ export interface SavedDesign {
 
 const DESIGNS_KEY = 'ai_home_saved_designs_v1';
 const DRAFT_KEY = 'ai_home_auto_draft_v1';
+const DRAFT_MESSAGES_KEY = 'ai_home_auto_draft_messages_v1';
 
 /**
  * Downscale a dataURL image to a lightweight JPEG thumbnail so localStorage stays well under quota
@@ -95,6 +96,33 @@ export function loadAutoDraft(): HouseConfig | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed?.config || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAutoDraftMessages(messages: ChatMessage[]): void {
+  try {
+    const compact = messages.slice(-40).map((m) => ({
+      ...m,
+      // Avoid blowing up localStorage quota with raw multi-MB base64 images; keep compact /static/ URLs & smaller data URLs
+      imageUrl:
+        m.imageUrl && m.imageUrl.startsWith('data:image/') && m.imageUrl.length > 180_000
+          ? undefined
+          : m.imageUrl,
+    }));
+    localStorage.setItem(DRAFT_MESSAGES_KEY, JSON.stringify({ messages: compact, updatedAt: Date.now() }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadAutoDraftMessages(): ChatMessage[] | null {
+  try {
+    const raw = localStorage.getItem(DRAFT_MESSAGES_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed?.messages) && parsed.messages.length > 0 ? parsed.messages : null;
   } catch {
     return null;
   }

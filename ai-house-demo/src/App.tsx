@@ -76,9 +76,15 @@ import {
   REAL_LAND_PHOTOS,
 } from './data/paintPalettes';
 import { FACADE_STYLE_LABELS, getFacadeStyleInfo, HOUSE_TEMPLATES, HouseTemplate } from './data/houseTemplates';
-import { analyzeInitialDesignPrompt, chatAndPatchHouse, generateLandComposite } from './services/geminiService';
+import {
+  analyzeInitialDesignPrompt,
+  chatAndPatchHouse,
+  CompositeAngleMode,
+  generateLandComposite,
+} from './services/geminiService';
 import { isChatCompositeImageIntent } from './utils/chatIntent';
 import {
+  CompositeGalleryItem,
   fetchDesignFromBackend,
   fetchPublicCatalogAssets,
   fetchPublicPricingMaterials,
@@ -131,7 +137,9 @@ import {
   exportDesignAsJson,
   listSavedDesigns,
   loadAutoDraft,
+  loadAutoDraftMessages,
   saveAutoDraft,
+  saveAutoDraftMessages,
   SavedDesign,
   upsertSavedDesign,
 } from './utils/storage';
@@ -776,10 +784,14 @@ export default function App() {
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [facadeAccessModal, setFacadeAccessModal] = useState<{ tier: 'login' | 'paid'; label: string } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [landPhoto, setLandPhoto] = useState<string>(() => createSampleLandPhotoDataUrl('townhouse'));
+  const [landPhoto, setLandPhoto] = useState<string>(() => createSampleLandPhotoDataUrl('open'));
   const [hasCustomLandPhoto, setHasCustomLandPhoto] = useState<boolean>(false);
   const [compositeImage, setCompositeImage] = useState<string>('');
+  const [compositeGallery, setCompositeGallery] = useState<CompositeGalleryItem[]>([]);
   const [compositeNote, setCompositeNote] = useState<string>('');
+  const [compositeAngle, setCompositeAngle] = useState<CompositeAngleMode>('front');
+  const [savingChatCompositeUrl, setSavingChatCompositeUrl] = useState<string | null>(null);
+  const [savedChatCompositeUrls, setSavedChatCompositeUrls] = useState<Record<string, boolean>>({});
   const [viewMode, setViewMode] = useState<'3d' | '2d' | 'composite'>(() => {
     try {
       const raw = sessionStorage.getItem('ai-house-demo:studio-ui-v1');
@@ -943,15 +955,19 @@ export default function App() {
   const [isGeneratingComposite, setIsGeneratingComposite] = useState(false);
 
   // Chat states
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      content:
-        'Xin chào! Mình là trợ lý kiến trúc AI. Bạn cứ nhập yêu cầu tự nhiên như "đổi sang mái Nhật", "tăng lên 3 tầng", "sơn màu kem ấm" hoặc "phối màu hợp mệnh Mộc" — mô hình 3D sẽ cập nhật ngay lập tức!',
-      timestamp: Date.now(),
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const cached = loadAutoDraftMessages();
+    if (cached && cached.length > 0) return cached;
+    return [
+      {
+        id: 'welcome',
+        role: 'assistant',
+        content:
+          'Xin chào! Mình là trợ lý kiến trúc AI. Bạn cứ nhập yêu cầu tự nhiên như "đổi sang mái Nhật", "tăng lên 3 tầng", "sơn màu kem ấm" hoặc "phối màu hợp mệnh Mộc" — mô hình 3D sẽ cập nhật ngay lập tức!',
+        timestamp: Date.now(),
+      },
+    ];
+  });
   const [chatInput, setChatInput] = useState('');
   const [isChatLoading, setIsChatLoading] = useState(false);
   const [isChatGeneratingImage, setIsChatGeneratingImage] = useState(false);
@@ -1094,10 +1110,38 @@ export default function App() {
   // Auto-save current draft to localStorage + debounced sync to PostgreSQL backend (ai-house-api)
   const [serverDesignId, setServerDesignId] = useState<string | null>(() => getSavedServerDesignId());
   const [isPublicDesign, setIsPublicDesign] = useState<boolean>(false);
+  // Hydrate chat history & composite image from server on F5 reload if an active serverDesignId exists
+  useEffect(() => {
+    if (!serverDesignId) return;
+    let cancelled = false;
+    fetchDesignFromBackend(serverDesignId).then((fetched) => {
+      if (cancelled || !fetched) return;
+      if (fetched.composite_image_url) {
+        setCompositeImage((prev) => prev || fetched.composite_image_url || '');
+      }
+      if (Array.isArray(fetched.composite_gallery) && fetched.composite_gallery.length > 0) {
+        setCompositeGallery(fetched.composite_gallery);
+      }
+      if (Array.isArray(fetched.chat_messages) && fetched.chat_messages.length > 0) {
+        setMessages((prev) => {
+          // Only hydrate if local state only has the initial welcome message or fewer messages than cloud
+          if (prev.length <= 1 || fetched.chat_messages!.length > prev.length) {
+            return fetched.chat_messages!;
+          }
+          return prev;
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [serverDesignId]);
+
   useEffect(() => {
     // Never overwrite the saved draft or serverDesignId while user is editing Step 1 with a frozen previous design!
     if (step === 1 && previousDesignSnapshot !== null) return;
     saveAutoDraft(config);
+    saveAutoDraftMessages(messages);
     const timer = setTimeout(() => {
       syncDesignToBackend({
         designId: serverDesignId,
@@ -1110,15 +1154,20 @@ export default function App() {
         templateSlug: activeTemplateId,
         config,
         concept,
+        compositeImageUrl: compositeImage || undefined,
+        chatMessages: messages,
         createRevision: false,
       }).then((saved) => {
         if (saved?.id && saved.id !== serverDesignId) {
           setServerDesignId(saved.id);
         }
+        if (saved?.composite_image_url && compositeImage.startsWith('data:image/')) {
+          setCompositeImage(saved.composite_image_url);
+        }
       });
-    }, 2500);
+    }, 1800);
     return () => clearTimeout(timer);
-  }, [step, previousDesignSnapshot, config, concept, activeTemplateId, serverDesignId, isPublicDesign, currentUser]);
+  }, [step, previousDesignSnapshot, config, concept, messages, compositeImage, activeTemplateId, serverDesignId, isPublicDesign, currentUser]);
 
   // Allow exiting fullscreen preview with Escape key
   useEffect(() => {
@@ -1407,11 +1456,17 @@ export default function App() {
         config,
         concept,
         thumbnailUrl: thumbnail || undefined,
+        compositeImageUrl: compositeImage || undefined,
+        landPhotoUrl: landPhoto || undefined,
+        chatMessages: messages,
         createRevision: true,
       });
       if (synced?.id) {
         finalServerId = synced.id;
         setServerDesignId(synced.id);
+        if (synced.composite_image_url) {
+          setCompositeImage(synced.composite_image_url);
+        }
       }
     } catch {
       // Local save already succeeded
@@ -1469,6 +1524,9 @@ export default function App() {
     let name = preloaded?.title || '';
     let pub = preloaded?.isPublic;
 
+    let fetchedComposite = '';
+    let fetchedMessages: ChatMessage[] | null = null;
+
     if (!cfg) {
       const fetched = await fetchDesignFromBackend(designId);
       if (!fetched) {
@@ -1479,8 +1537,24 @@ export default function App() {
       cnc = fetched.concept_json || null;
       name = fetched.name;
       pub = Boolean(fetched.is_public);
+      fetchedComposite = fetched.composite_image_url || '';
+      if (Array.isArray(fetched.composite_gallery)) {
+        setCompositeGallery(fetched.composite_gallery);
+      }
+      if (Array.isArray(fetched.chat_messages) && fetched.chat_messages.length > 0) {
+        fetchedMessages = fetched.chat_messages;
+      }
     } else {
       cfg = sanitizeOrphanedTumWindows(cfg);
+      // Still fetch cloud chat history & composite image in background
+      fetchDesignFromBackend(designId).then((fetched) => {
+        if (!fetched) return;
+        if (fetched.composite_image_url) setCompositeImage(fetched.composite_image_url);
+        if (Array.isArray(fetched.composite_gallery)) setCompositeGallery(fetched.composite_gallery);
+        if (Array.isArray(fetched.chat_messages) && fetched.chat_messages.length > 0) {
+          setMessages(fetched.chat_messages);
+        }
+      });
     }
 
     setAdminEditingTemplate(null);
@@ -1490,7 +1564,11 @@ export default function App() {
     setServerDesignId(designId);
     setSaveNameInput(name);
     if (pub !== undefined) setIsPublicDesign(pub);
-    setCompositeImage('');
+    setCompositeImage(fetchedComposite);
+    if (fetchedMessages) {
+      setMessages(fetchedMessages);
+      saveAutoDraftMessages(fetchedMessages);
+    }
     setStep(2);
     setViewMode('3d');
     setCameraViewMode('cutaway');
@@ -1730,7 +1808,9 @@ export default function App() {
     loadLandPhotoFile(file);
   };
 
-  const captureFreshExterior3DSnapshot = async (): Promise<string | null> => {
+  const captureFreshExterior3DSnapshot = async (
+    angleMode: CompositeAngleMode = compositeAngle
+  ): Promise<string | null> => {
     const prevCameraMode = cameraViewMode;
     if (prevCameraMode !== 'exterior') {
       setCameraViewMode('exterior');
@@ -1741,9 +1821,9 @@ export default function App() {
       await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
     }
     const snapshot =
-      viewerRef.current?.captureSnapshot(true, true) ||
-      viewerRef.current?.captureSnapshot(true, false) ||
-      viewerRef.current?.captureSnapshot(false, true) ||
+      viewerRef.current?.captureSnapshot(true, true, angleMode) ||
+      viewerRef.current?.captureSnapshot(true, false, angleMode) ||
+      viewerRef.current?.captureSnapshot(false, true, angleMode) ||
       null;
     if (prevCameraMode !== 'exterior') {
       setCameraViewMode(prevCameraMode);
@@ -1751,13 +1831,26 @@ export default function App() {
     return snapshot;
   };
 
-  const handleGenerateComposite = async (switchToCompositeTab = true, forceLocal3DOverlay = false) => {
+  const handleGenerateComposite = async (
+    switchToCompositeTab = true,
+    forceLocal3DOverlay = false,
+    overrideAngle?: CompositeAngleMode
+  ) => {
     const effectiveLandPhoto = landPhoto || createSampleLandPhotoDataUrl(getRecommendedLandPreset(config));
     if (!effectiveLandPhoto) return;
+    const activeAngle = overrideAngle || compositeAngle;
     setIsGeneratingComposite(true);
     try {
-      const snapshot = await captureFreshExterior3DSnapshot();
-      const result = await generateLandComposite(effectiveLandPhoto, snapshot, config, apiKey, forceLocal3DOverlay);
+      const snapshot = await captureFreshExterior3DSnapshot(activeAngle);
+      const result = await generateLandComposite(
+        effectiveLandPhoto,
+        snapshot,
+        config,
+        apiKey,
+        forceLocal3DOverlay,
+        undefined,
+        activeAngle
+      );
       if (result.errorNotice) {
         setAiErrorBanner(result.errorNotice);
       } else if (result.usedRealAI) {
@@ -1770,9 +1863,103 @@ export default function App() {
           setViewMode('composite');
           setShowBeforeLand(false);
         }
+        // Tự động lưu & nén nhẹ ảnh phối cảnh lên server để hiển thị ngay trên trang /design/:id
+        const designTitle = saveNameInput.trim() || buildDefaultDesignName(config, concept?.title);
+        syncDesignToBackend({
+          designId: serverDesignId,
+          userId: currentUser?.id || null,
+          authorName: currentUser?.full_name || getOwnerDisplayLabel(),
+          name: designTitle,
+          status: serverDesignId ? 'saved' : 'draft',
+          isPublic: isPublicDesign,
+          source: 'ai_chat',
+          revisionNote: 'Cập nhật ảnh phối cảnh ghép trên đất',
+          templateSlug: activeTemplateId,
+          config,
+          concept,
+          compositeImageUrl: result.imageUrl,
+          landPhotoUrl: effectiveLandPhoto,
+          createRevision: false,
+        }).then((synced) => {
+          if (synced?.id) {
+            setServerDesignId(synced.id);
+            if (synced.composite_image_url) {
+              setCompositeImage(synced.composite_image_url);
+            }
+            if (synced.composite_gallery) {
+              setCompositeGallery(synced.composite_gallery);
+            }
+          }
+        });
       }
     } finally {
       setIsGeneratingComposite(false);
+    }
+  };
+
+  const handleSaveChatCompositeToLibrary = async (imgUrl: string) => {
+    if (!imgUrl || savingChatCompositeUrl === imgUrl) return;
+    setSavingChatCompositeUrl(imgUrl);
+    try {
+      setCompositeImage(imgUrl);
+      const nextGallery: CompositeGalleryItem[] = [
+        ...compositeGallery.filter((g) => g.url !== imgUrl),
+        {
+          url: imgUrl,
+          label: `Phối cảnh ${compositeAngle === 'front' ? 'chính diện' : 'góc chéo 3/4'}`,
+          createdAt: Date.now(),
+        },
+      ];
+      setCompositeGallery(nextGallery);
+      const designName = saveNameInput.trim() || buildDefaultDesignName(config, concept?.title);
+      const synced = await syncDesignToBackend({
+        designId: serverDesignId,
+        userId: currentUser?.id || null,
+        authorName: currentUser?.full_name || getOwnerDisplayLabel(),
+        name: designName,
+        status: 'saved',
+        isPublic: isPublicDesign,
+        source: 'ai_chat',
+        revisionNote: 'Lưu ảnh phối cảnh AI từ khung chat vào thư viện',
+        templateSlug: activeTemplateId,
+        config,
+        concept,
+        thumbnailUrl: viewerRef.current?.captureSnapshot() || undefined,
+        compositeImageUrl: imgUrl,
+        compositeGallery: nextGallery,
+        landPhotoUrl: landPhoto || undefined,
+        chatMessages: messages,
+        createRevision: false,
+      });
+      if (synced?.id) {
+        setServerDesignId(synced.id);
+        if (synced.composite_image_url) {
+          setCompositeImage(synced.composite_image_url);
+        }
+        if (synced.composite_gallery) {
+          setCompositeGallery(synced.composite_gallery);
+        }
+      }
+      // Cập nhật cả thư viện local
+      const id = currentDesignId || `design-${Date.now()}`;
+      const existing = savedDesigns.find((d) => d.id === id);
+      const savedEntry: SavedDesign = {
+        id,
+        name: designName,
+        savedAt: Date.now(),
+        config,
+        thumbnail: synced?.composite_image_url || imgUrl || existing?.thumbnail,
+        messages: messages.slice(-20),
+      };
+      setSavedDesigns(upsertSavedDesign(savedEntry));
+      setCurrentDesignId(id);
+      setSaveNameInput(designName);
+      setSavedChatCompositeUrls((prev) => ({ ...prev, [imgUrl]: true }));
+      showToast('✓ Đã lưu ảnh phối cảnh vào thư viện thiết kế!');
+    } catch {
+      showToast('⚠️ Không lưu được ảnh phối cảnh — vui lòng thử lại.');
+    } finally {
+      setSavingChatCompositeUrl(null);
     }
   };
 
@@ -2081,11 +2268,25 @@ export default function App() {
       const wantsCompositeImage = isChatCompositeImageIntent(text);
       if (wantsCompositeImage) {
         setIsChatGeneratingImage(true);
-        // Always capture clean straight-on EXTERIOR 3D facade (never cutaway/interior, zero UI badges!)
-        const snapshot = await captureFreshExterior3DSnapshot();
+        const chatAngle: CompositeAngleMode = /chính diện|mặt tiền thẳng/i.test(text)
+          ? 'front'
+          : /trái/i.test(text) && /chéo|3\/4/i.test(text)
+          ? 'three-quarter-left'
+          : /chéo|3\/4|chiều sâu|nghiêng/i.test(text)
+          ? 'three-quarter-right'
+          : compositeAngle;
+        const snapshot = await captureFreshExterior3DSnapshot(chatAngle);
 
         const effectiveLandPhoto = landPhoto || createSampleLandPhotoDataUrl(getRecommendedLandPreset(config));
-        const comp = await generateLandComposite(effectiveLandPhoto, snapshot, config, apiKey, false, text);
+        const comp = await generateLandComposite(
+          effectiveLandPhoto,
+          snapshot,
+          config,
+          apiKey,
+          false,
+          text,
+          chatAngle
+        );
         if (comp.errorNotice) {
           setAiErrorBanner(comp.errorNotice);
         } else if (comp.usedRealAI) {
@@ -3454,7 +3655,7 @@ export default function App() {
 
                   {step1LeftTab === 'photo' && (
                     <div className="flex flex-wrap items-center gap-1 bg-stone-100 p-0.5 rounded-lg">
-                      {(['townhouse', 'villa', 'garden'] as LandPhotoPreset[]).map((preset) => {
+                      {(['open', 'townhouse', 'villa', 'garden'] as LandPhotoPreset[]).map((preset) => {
                         const active = !hasCustomLandPhoto && landPhoto === REAL_LAND_PHOTOS[preset].url;
                         return (
                           <button
@@ -4039,6 +4240,35 @@ export default function App() {
                         <Icon className="w-3.5 h-3.5" />
                       </button>
                     ))}
+                  </div>
+
+                  {/* Chọn góc ghép ảnh trên đất: Chính diện hoặc Góc chéo 3/4 có chiều sâu */}
+                  <div
+                    className="flex items-center bg-stone-100 p-0.5 rounded-lg border border-stone-200 text-[11px] font-bold"
+                    title="Chọn góc chụp ngôi nhà khi ghép lên đất"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setCompositeAngle('front')}
+                      className={`px-2 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                        compositeAngle === 'front'
+                          ? 'bg-white text-stone-900 shadow-xs'
+                          : 'text-stone-500 hover:text-stone-800'
+                      }`}
+                    >
+                      Chính diện
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCompositeAngle('three-quarter-right')}
+                      className={`px-2 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                        compositeAngle !== 'front'
+                          ? 'bg-white text-amber-700 shadow-xs'
+                          : 'text-stone-500 hover:text-stone-800'
+                      }`}
+                    >
+                      Góc chéo 3/4
+                    </button>
                   </div>
 
                   <button
@@ -4701,6 +4931,66 @@ export default function App() {
                             )}
                           </div>
                         </div>
+                        {/* Thanh chọn nhiều ảnh phối cảnh đã lưu trong thư viện của thiết kế */}
+                        {compositeGallery.length > 1 && (
+                          <div className="absolute top-3 left-3 right-3 flex items-center gap-1.5 overflow-x-auto pb-1">
+                            <span className="px-2 py-1 rounded-lg bg-stone-950/75 text-amber-300 text-[10px] font-extrabold backdrop-blur-xs shrink-0">
+                              🖼️ {compositeGallery.length} ảnh đã lưu
+                            </span>
+                            {compositeGallery.map((item, gIdx) => {
+                              const isCurrent = compositeImage === item.url;
+                              return (
+                                <div
+                                  key={`${item.url}-${gIdx}`}
+                                  className={`relative group shrink-0 w-14 h-10 rounded-lg overflow-hidden border-2 transition-all ${
+                                    isCurrent ? 'border-amber-400 ring-2 ring-amber-400/60' : 'border-white/70 opacity-85 hover:opacity-100'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCompositeImage(item.url);
+                                      setShowBeforeLand(false);
+                                    }}
+                                    title={item.label || `Ảnh phối cảnh #${gIdx + 1}`}
+                                    className="w-full h-full block cursor-pointer"
+                                  >
+                                    <img src={item.url} alt="" className="w-full h-full object-cover" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Gỡ ảnh này khỏi thư viện"
+                                    onClick={() => {
+                                      const filtered = compositeGallery.filter((g) => g.url !== item.url);
+                                      setCompositeGallery(filtered);
+                                      const nextMain = isCurrent ? filtered[filtered.length - 1]?.url || '' : compositeImage;
+                                      setCompositeImage(nextMain);
+                                      if (serverDesignId) {
+                                        void syncDesignToBackend({
+                                          designId: serverDesignId,
+                                          userId: currentUser?.id || null,
+                                          authorName: currentUser?.full_name || getOwnerDisplayLabel(),
+                                          name: saveNameInput.trim() || buildDefaultDesignName(config, concept?.title),
+                                          status: 'saved',
+                                          isPublic: isPublicDesign,
+                                          source: 'manual',
+                                          config,
+                                          concept,
+                                          compositeImageUrl: nextMain || '',
+                                          compositeGallery: filtered,
+                                          createRevision: false,
+                                        });
+                                      }
+                                    }}
+                                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-stone-950/85 hover:bg-red-600 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </>
                     )}
                   </div>
@@ -5008,21 +5298,46 @@ export default function App() {
                             </div>
                           )}
                           {m.imageUrl && (
-                            <button
-                              type="button"
-                              onClick={() => setLightboxImageUrl(m.imageUrl || null)}
-                              title="Nhấn để phóng to ảnh phối cảnh"
-                              className="group relative mt-2 block w-full overflow-hidden rounded-xl border border-stone-200 bg-stone-900 shadow-sm cursor-zoom-in"
-                            >
-                              <img
-                                src={m.imageUrl}
-                                alt="Ảnh phối cảnh AI"
-                                className="w-full max-h-56 object-cover group-hover:scale-[1.02] transition-transform duration-200"
-                              />
-                              <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-stone-950/80 text-white text-[10px] font-bold backdrop-blur-xs">
-                                🔍 Nhấn để phóng to
-                              </span>
-                            </button>
+                            <div className="mt-2 space-y-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setLightboxImageUrl(m.imageUrl || null)}
+                                title="Nhấn để phóng to ảnh phối cảnh"
+                                className="group relative block w-full overflow-hidden rounded-xl border border-stone-200 bg-stone-900 shadow-sm cursor-zoom-in"
+                              >
+                                <img
+                                  src={m.imageUrl}
+                                  alt="Ảnh phối cảnh AI"
+                                  className="w-full max-h-56 object-cover group-hover:scale-[1.02] transition-transform duration-200"
+                                />
+                                <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-stone-950/80 text-white text-[10px] font-bold backdrop-blur-xs">
+                                  🔍 Nhấn để phóng to
+                                </span>
+                              </button>
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingChatCompositeUrl === m.imageUrl}
+                                  onClick={() => m.imageUrl && handleSaveChatCompositeToLibrary(m.imageUrl)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                                    savedChatCompositeUrls[m.imageUrl]
+                                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                      : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300'
+                                  }`}
+                                >
+                                  {savingChatCompositeUrl === m.imageUrl ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : savedChatCompositeUrls[m.imageUrl] ? (
+                                    <Check className="w-3 h-3" />
+                                  ) : (
+                                    <Save className="w-3 h-3" />
+                                  )}
+                                  {savedChatCompositeUrls[m.imageUrl]
+                                    ? 'Đã lưu vào thư viện'
+                                    : 'Lưu vào thư viện'}
+                                </button>
+                              </div>
+                            </div>
                           )}
                         </div>
                         {m.appliedChanges && m.appliedChanges.length > 0 && (
@@ -5737,21 +6052,46 @@ export default function App() {
                         </div>
                       )}
                       {m.imageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setLightboxImageUrl(m.imageUrl || null)}
-                          title="Nhấn để phóng to ảnh phối cảnh"
-                          className="group relative mt-2 block w-full overflow-hidden rounded-xl border border-stone-200 bg-stone-900 shadow-sm cursor-zoom-in"
-                        >
-                          <img
-                            src={m.imageUrl}
-                            alt="Ảnh phối cảnh AI"
-                            className="w-full max-h-48 object-cover"
-                          />
-                          <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-stone-950/80 text-white text-[10px] font-bold">
-                            🔍 Phóng to
-                          </span>
-                        </button>
+                        <div className="mt-2 space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setLightboxImageUrl(m.imageUrl || null)}
+                            title="Nhấn để phóng to ảnh phối cảnh"
+                            className="group relative block w-full overflow-hidden rounded-xl border border-stone-200 bg-stone-900 shadow-sm cursor-zoom-in"
+                          >
+                            <img
+                              src={m.imageUrl}
+                              alt="Ảnh phối cảnh AI"
+                              className="w-full max-h-48 object-cover"
+                            />
+                            <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-full bg-stone-950/80 text-white text-[10px] font-bold">
+                              🔍 Phóng to
+                            </span>
+                          </button>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={savingChatCompositeUrl === m.imageUrl}
+                              onClick={() => m.imageUrl && handleSaveChatCompositeToLibrary(m.imageUrl)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                                savedChatCompositeUrls[m.imageUrl]
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300'
+                              }`}
+                            >
+                              {savingChatCompositeUrl === m.imageUrl ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : savedChatCompositeUrls[m.imageUrl] ? (
+                                <Check className="w-3 h-3" />
+                              ) : (
+                                <Save className="w-3 h-3" />
+                              )}
+                              {savedChatCompositeUrls[m.imageUrl]
+                                ? 'Đã lưu vào thư viện'
+                                : 'Lưu vào thư viện'}
+                            </button>
+                          </div>
+                        </div>
                       )}
                     </div>
                     {m.appliedChanges && m.appliedChanges.length > 0 && (

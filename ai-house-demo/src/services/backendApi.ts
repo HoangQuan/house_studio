@@ -1,4 +1,4 @@
-import { ArchitecturalConcept, HouseConfig } from '../types/house';
+import { ArchitecturalConcept, ChatMessage, HouseConfig } from '../types/house';
 import { HOUSE_TEMPLATES, HouseTemplate } from '../data/houseTemplates';
 import { getStoredToken } from './authApi';
 
@@ -300,6 +300,12 @@ export async function callBackendAIComposite(payload: {
   }
 }
 
+export interface CompositeGalleryItem {
+  url: string;
+  label?: string;
+  createdAt?: number;
+}
+
 export async function syncDesignToBackend(params: {
   designId?: string | null;
   userId?: string | null;
@@ -313,8 +319,19 @@ export async function syncDesignToBackend(params: {
   config: HouseConfig;
   concept?: ArchitecturalConcept | null;
   thumbnailUrl?: string | null;
+  compositeImageUrl?: string | null;
+  compositeGallery?: CompositeGalleryItem[];
+  landPhotoUrl?: string | null;
+  chatMessages?: ChatMessage[];
   createRevision?: boolean;
-}): Promise<{ id: string; current_version: number; is_public: boolean } | null> {
+}): Promise<{
+  id: string;
+  current_version: number;
+  is_public: boolean;
+  composite_image_url?: string | null;
+  composite_gallery?: CompositeGalleryItem[];
+  chat_messages?: ChatMessage[];
+} | null> {
   try {
     const res = await fetch(`${API_BASE}/api/v1/designs/upsert`, {
       method: 'POST',
@@ -333,6 +350,19 @@ export async function syncDesignToBackend(params: {
         config_json: params.config,
         concept_json: params.concept || undefined,
         thumbnail_url: params.thumbnailUrl || undefined,
+        composite_image_url: params.compositeImageUrl || undefined,
+        composite_gallery: params.compositeGallery || undefined,
+        land_photo_url: params.landPhotoUrl || undefined,
+        chat_messages: params.chatMessages
+          ? params.chatMessages.slice(-60).map((m) => ({
+              id: m.id,
+              role: m.role,
+              content: m.content,
+              imageUrl: m.imageUrl || undefined,
+              appliedChanges: m.appliedChanges || undefined,
+              timestamp: m.timestamp,
+            }))
+          : undefined,
         create_revision: params.createRevision ?? true,
       }),
     });
@@ -340,10 +370,32 @@ export async function syncDesignToBackend(params: {
     const data = await res.json();
     if (data?.id) {
       setSavedServerDesignId(String(data.id));
+      let compUrl: string | null = data.composite_image_url || null;
+      if (compUrl && compUrl.startsWith('/static/') && API_BASE) {
+        compUrl = `${API_BASE}${compUrl}`;
+      }
+      const chatMsgs: ChatMessage[] | undefined = Array.isArray(data.chat_messages)
+        ? data.chat_messages.map((m: ChatMessage) => ({
+            ...m,
+            imageUrl:
+              m.imageUrl && m.imageUrl.startsWith('/static/') && API_BASE
+                ? `${API_BASE}${m.imageUrl}`
+                : m.imageUrl,
+          }))
+        : undefined;
+      const gallery: CompositeGalleryItem[] | undefined = Array.isArray(data.composite_gallery)
+        ? data.composite_gallery.map((g: CompositeGalleryItem) => ({
+            ...g,
+            url: g.url && g.url.startsWith('/static/') && API_BASE ? `${API_BASE}${g.url}` : g.url,
+          }))
+        : undefined;
       return {
         id: String(data.id),
         current_version: Number(data.current_version || 1),
         is_public: Boolean(data.is_public),
+        composite_image_url: compUrl,
+        composite_gallery: gallery,
+        chat_messages: chatMsgs,
       };
     }
     return null;
@@ -365,7 +417,9 @@ export interface ServerDesignDetail {
   concept_json?: ArchitecturalConcept | null;
   land_photo_url?: string | null;
   composite_image_url?: string | null;
+  composite_gallery?: CompositeGalleryItem[];
   thumbnail_url?: string | null;
+  chat_messages?: ChatMessage[];
   view_count?: number;
   like_count?: number;
   created_at: string;

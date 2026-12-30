@@ -552,8 +552,14 @@ function createDoorHotspotSprite(label: string, scaleFactor = 1): THREE.Sprite {
   return sprite;
 }
 
+export type SnapshotAngleMode = 'front' | 'three-quarter-right' | 'three-quarter-left';
+
 export interface House3DViewerHandle {
-  captureSnapshot: (transparentBackground?: boolean, cleanFrontElevation?: boolean) => string | null;
+  captureSnapshot: (
+    transparentBackground?: boolean,
+    cleanFrontElevation?: boolean,
+    angleMode?: SnapshotAngleMode
+  ) => string | null;
   resetCamera: () => void;
 }
 
@@ -1163,7 +1169,11 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
     };
 
     useImperativeHandle(ref, () => ({
-      captureSnapshot: (transparentBackground = false, cleanFrontElevation = false) => {
+      captureSnapshot: (
+        transparentBackground = false,
+        cleanFrontElevation = false,
+        angleMode: SnapshotAngleMode = 'front'
+      ) => {
         const renderer = rendererRef.current;
         const scene = sceneRef.current;
         const camera = cameraRef.current;
@@ -1213,8 +1223,25 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
           camera.fov = snapFov;
           camera.up.set(0, 1, 0);
-          camera.position.set(0, eyeY, D / 2 + dist * 0.78);
-          camera.lookAt(0, targetY, 0);
+          if (angleMode === 'three-quarter-right' || angleMode === 'three-quarter-left') {
+            const sign = angleMode === 'three-quarter-left' ? -1 : 1;
+            // Street-level 22° architectural oblique perspective so the ground plane matches real street-level land photos cleanly
+            const azimuthRad = (22 * Math.PI) / 180;
+            const diagW = Math.hypot(W * 0.94, D * 0.42);
+            const distForDiagW = (diagW * 1.28) / (2 * Math.tan(vFovRad / 2) * aspect);
+            const orbitDist = Math.max(distForH * 1.06, distForDiagW, 13.0);
+            const heroEyeY = Math.min(2.15, Math.max(1.65, totalH * 0.18));
+            const lookY = Math.max(1.9, totalH * 0.42);
+            camera.position.set(
+              sign * Math.sin(azimuthRad) * orbitDist,
+              heroEyeY,
+              D * 0.24 + Math.cos(azimuthRad) * orbitDist
+            );
+            camera.lookAt(0, lookY, -D * 0.02);
+          } else {
+            camera.position.set(0, eyeY, D / 2 + dist * 0.78);
+            camera.lookAt(0, targetY, 0);
+          }
           camera.updateProjectionMatrix();
         }
 

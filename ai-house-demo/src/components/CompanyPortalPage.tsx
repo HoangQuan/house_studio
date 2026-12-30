@@ -69,6 +69,8 @@ import {
   fetchDesignPicker,
   fetchProjectDetail,
   formatDateVN,
+  formatPlanExpiryLabel,
+  formatPricingValue,
   formatVnd,
   formatVndHumanWords,
   getDefaultMilestonePreview,
@@ -762,18 +764,29 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                 <HardHat className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <div className="font-extrabold text-sm leading-tight flex items-center gap-1.5 min-w-0">
-                  <span className="truncate">Quản lý Công trình</span>
-                  <span className="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-bold truncate max-w-[160px]">
+                <div className="font-extrabold text-sm leading-tight flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="whitespace-nowrap">Quản lý Công trình</span>
+                  <span className="hidden sm:inline-block text-[11px] px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-bold">
                     {currentUser?.company_name || (currentUser?.role === 'ADMIN' ? 'Quản trị viên' : 'Nhà thầu xây dựng')}
                   </span>
                 </div>
-                <div className="text-[11px] text-amber-300/90 sm:text-stone-400 truncate">
-                  <span className="sm:hidden">
+                <div className="text-[11px] text-amber-300/95 sm:text-stone-400 leading-snug">
+                  <span className="sm:hidden font-semibold">
                     {currentUser?.company_name || (currentUser?.role === 'ADMIN' ? 'Quản trị viên' : 'Nhà thầu xây dựng')}
                   </span>
                   <span className="hidden sm:inline">
-                    Giao diện tối ưu cho Chủ thầu &amp; Kỹ sư công trường
+                    {perms ? (
+                      <>
+                        Gói <strong className="text-amber-300">{perms.plan_name}</strong>
+                        {formatPlanExpiryLabel(perms.end_date) ? (
+                          <span className="text-emerald-300 font-semibold">
+                            {' '}· {formatPlanExpiryLabel(perms.end_date)}
+                          </span>
+                        ) : null}
+                      </>
+                    ) : (
+                      'Giao diện tối ưu cho Chủ thầu & Kỹ sư công trường'
+                    )}
                   </span>
                 </div>
               </div>
@@ -846,8 +859,16 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
 
             {perms && (
               <div className="hidden lg:flex items-center gap-2 text-[11px] bg-stone-900/90 border border-stone-700 px-3 py-1.5 rounded-xl">
-                <Crown className="w-3.5 h-3.5 text-amber-400" />
+                <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span className="font-bold text-amber-300">{perms.plan_name}</span>
+                {formatPlanExpiryLabel(perms.end_date) && (
+                  <>
+                    <span className="text-stone-500">·</span>
+                    <span className="text-emerald-300 font-bold">
+                      {formatPlanExpiryLabel(perms.end_date)}
+                    </span>
+                  </>
+                )}
                 <span className="text-stone-500">|</span>
                 <span className="text-stone-300">
                   Công trình: <strong className="text-white">{formatQuotaChip('max_projects')}</strong>
@@ -864,6 +885,21 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
             )}
           </div>
         </div>
+
+        {/* Mobile Plan & Pro Expiry Strip */}
+        {perms && (
+          <div className="md:hidden bg-stone-800/95 border-t border-stone-700/80 px-3 py-1.5 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+            <div className="inline-flex items-center gap-1.5 min-w-0">
+              <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="font-bold text-amber-300 truncate">{perms.plan_name}</span>
+            </div>
+            {formatPlanExpiryLabel(perms.end_date) && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">
+                {formatPlanExpiryLabel(perms.end_date)}
+              </span>
+            )}
+          </div>
+        )}
       </header>
 
       {/* Main Content */}
@@ -1638,7 +1674,7 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                     <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-stone-100">
                       <div className="min-w-0">
                         <div className="text-base font-extrabold text-stone-900 tabular-nums leading-tight">
-                          {formatVnd(row.unit_price)}
+                          {formatPricingValue(row.unit_price, row.unit)}
                         </div>
                         <div className="text-[11px] font-semibold text-stone-500">{row.unit}</div>
                       </div>
@@ -1700,7 +1736,7 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                           </td>
                           <td className="p-3.5 text-right whitespace-nowrap">
                             <div className="font-extrabold text-stone-900 text-base tabular-nums">
-                              {formatVnd(row.unit_price)}
+                              {formatPricingValue(row.unit_price, row.unit)}
                             </div>
                             <div className="text-[11px] text-stone-500">{row.unit}</div>
                           </td>
@@ -3181,7 +3217,7 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                       {pricingData &&
                         [...pricingData.company_items, ...pricingData.system_defaults].map((pr) => (
                           <option key={pr.id} value={pr.id}>
-                            {pr.name} — {formatVnd(pr.unit_price)}/{pr.unit}
+                            {pr.name} — {formatPricingValue(pr.unit_price, pr.unit)} {pr.unit}
                           </option>
                         ))}
                     </select>

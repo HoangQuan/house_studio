@@ -693,10 +693,11 @@ def list_designs_for_project_picker(
 ):
     """Danh sách bản thiết kế 3D kèm diện tích sàn & dự toán tự tính theo đơn giá hiệu lực của Công ty."""
     owner_id = _owner_scope(current_user)
-    # Cô lập dữ liệu tuyệt đối: Company Admin CHỈ thấy bản thiết kế của chính tài khoản mình
-    query = db.query(HouseDesign)
-    if current_user.role != "ADMIN":
-        query = query.filter(HouseDesign.user_id == owner_id)
+    # Cô lập dữ liệu tuyệt đối: CHỈ hiển thị bản thiết kế đã lưu thuộc chính tài khoản hiện tại (khớp 100% với hạn mức Thiết kế X/Y)
+    query = db.query(HouseDesign).filter(
+        HouseDesign.user_id == owner_id,
+        HouseDesign.status != "draft",
+    )
     if q.strip():
         query = query.filter(HouseDesign.name.ilike(f"%{q.strip()}%"))
     rows = query.order_by(HouseDesign.updated_at.desc()).limit(30).all()

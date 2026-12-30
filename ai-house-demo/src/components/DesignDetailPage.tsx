@@ -36,6 +36,7 @@ import {
   AuthUser,
 } from '../services/authApi';
 import {
+  CompositeGalleryItem,
   deleteDesignCommentApi,
   DesignCommentItem,
   fetchDesignEngagement,
@@ -121,6 +122,7 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
   const [config, setConfig] = useState<HouseConfig>(baseInitialConfig);
   const [concept, setConcept] = useState<ArchitecturalConcept | null>(null);
   const [compositeUrl, setCompositeUrl] = useState<string | null>(null);
+  const [compositeGallery, setCompositeGallery] = useState<CompositeGalleryItem[]>([]);
   const [thumbnailUrl, setThumbnailUrl] = useState<string>('/static/previews/templates/tropical-curved-3f.svg');
 
   const [viewMode, setViewMode] = useState<'3d' | '2d' | 'composite'>('3d');
@@ -367,6 +369,12 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
         setConfig({ ...baseInitialConfig, ...serverDesign.config_json, studioBackdrop: 'garden' });
         setConcept(serverDesign.concept_json || null);
         if (serverDesign.composite_image_url) setCompositeUrl(serverDesign.composite_image_url);
+        if (Array.isArray(serverDesign.composite_gallery) && serverDesign.composite_gallery.length > 0) {
+          setCompositeGallery(serverDesign.composite_gallery);
+          if (!serverDesign.composite_image_url) {
+            setCompositeUrl(serverDesign.composite_gallery[serverDesign.composite_gallery.length - 1].url);
+          }
+        }
         if (serverDesign.thumbnail_url) setThumbnailUrl(serverDesign.thumbnail_url);
         setLoading(false);
         return;
@@ -951,11 +959,14 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setViewMode('composite')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
-                      viewMode === 'composite' ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                      viewMode === 'composite'
+                        ? 'bg-amber-500 text-stone-950 shadow-xs'
+                        : 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
                     }`}
                   >
-                    <ImageIcon className="w-3.5 h-3.5" /> Phối cảnh thật
+                    <ImageIcon className="w-3.5 h-3.5" /> Phối cảnh trên đất
+                    {compositeGallery.length > 1 ? ` (${compositeGallery.length})` : ''}
                   </button>
                 )}
               </div>
@@ -1062,11 +1073,36 @@ export const DesignDetailPage: React.FC<DesignDetailPageProps> = ({
                   />
                 </div>
               ) : (
-                <img
-                  src={compositeUrl || thumbnailUrl}
-                  alt={`Ảnh phối cảnh thực tế ${title}`}
-                  className="w-full h-full object-contain bg-stone-900"
-                />
+                <div className="relative w-full h-full bg-stone-900 flex flex-col">
+                  <div className="flex-1 min-h-0 relative">
+                    <img
+                      src={compositeUrl || thumbnailUrl}
+                      alt={`Ảnh phối cảnh thực tế ${title}`}
+                      className="w-full h-full object-contain bg-stone-900"
+                    />
+                  </div>
+                  {compositeGallery.length > 1 && (
+                    <div className="px-3 py-2 bg-stone-950/90 border-t border-stone-800 flex items-center gap-2 overflow-x-auto">
+                      <span className="text-[11px] font-bold text-amber-300 shrink-0">
+                        Thư viện ({compositeGallery.length} ảnh):
+                      </span>
+                      {compositeGallery.map((item, idx) => (
+                        <button
+                          key={`${item.url}-${idx}`}
+                          type="button"
+                          onClick={() => setCompositeUrl(item.url)}
+                          className={`shrink-0 w-16 h-11 rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
+                            compositeUrl === item.url
+                              ? 'border-amber-400 ring-2 ring-amber-400/50'
+                              : 'border-stone-700 opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          <img src={item.url} alt={item.label || `Phối cảnh ${idx + 1}`} className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
             </div>

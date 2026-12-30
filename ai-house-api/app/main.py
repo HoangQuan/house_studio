@@ -71,6 +71,7 @@ def _ensure_incremental_columns() -> None:
         "ALTER TABLE project_milestones ADD COLUMN IF NOT EXISTS payment_status VARCHAR(24) NOT NULL DEFAULT 'unpaid'",
         "ALTER TABLE construction_projects ADD COLUMN IF NOT EXISTS client_share_token VARCHAR(64)",
         "CREATE UNIQUE INDEX IF NOT EXISTS ix_construction_projects_client_share_token ON construction_projects (client_share_token) WHERE client_share_token IS NOT NULL",
+        "ALTER TABLE house_designs ADD COLUMN IF NOT EXISTS composite_gallery_json JSONB NOT NULL DEFAULT '[]'::jsonb",
     ]
     with engine.begin() as conn:
         for sql in stmts:

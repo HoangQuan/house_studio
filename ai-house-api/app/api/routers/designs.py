@@ -1,6 +1,8 @@
 import base64
 import datetime
+import hashlib
 import html as html_lib
+import io
 from pathlib import Path
 import re
 from typing import List, Optional
@@ -9,17 +11,23 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+try:
+    from PIL import Image as PILImage
+except Exception:
+    PILImage = None
 
 from app.api.deps import get_current_user, get_optional_current_user
 from app.db.session import get_db
 from app.models.design_engagement import DesignComment, DesignLike
-from app.models.house_design import HouseDesign
+from app.models.house_design import DesignChatMessage, HouseDesign
 from app.models.house_revision import HouseRevision
 from app.models.house_template import HouseTemplate
 from app.models.user import User
 from app.services.plan_service import require_quota
 from app.services.telegram_notify import notify_new_design_created
 from app.schemas.house import (
+    DesignChatMessageIn,
+    DesignChatMessageOut,
     DesignCommentCreateRequest,
     DesignCommentOut,
     DesignEngagementOut,
@@ -32,22 +40,57 @@ router = APIRouter(prefix="/designs", tags=["House Designs & Drafts"])
 DESIGN_THUMBS_DIR = Path(__file__).resolve().parents[3] / "static" / "uploads" / "designs"
 
 
-def _persist_data_url_thumbnail(raw_url: Optional[str], design_id: UUID) -> Optional[str]:
-    """Chuyển thumbnail base64 (data:image/...) thành file ảnh thật để Facebook/Zalo đọc được og:image."""
+def _persist_optimized_design_image(
+    raw_url: Optional[str],
+    design_id: UUID,
+    kind: str = "thumb",
+    max_width: int = 1280,
+    quality: int = 80,
+) -> Optional[str]:
+    """
+    Chuyển ảnh base64 (data:image/...) thành file WebP/JPEG đã nén tối ưu dung lượng trên đĩa
+    (giảm ~80–95% dung lượng so với PNG/base64, không phình bảng PostgreSQL).
+    """
     if not raw_url or not raw_url.startswith("data:image/"):
         return raw_url
     m = re.match(r"^data:image/(jpeg|jpg|png|webp);base64,(.+)$", raw_url, re.IGNORECASE | re.DOTALL)
     if not m:
         return raw_url
-    ext = "jpg" if m.group(1).lower() in ("jpeg", "jpg") else m.group(1).lower()
+    orig_ext = "jpg" if m.group(1).lower() in ("jpeg", "jpg") else m.group(1).lower()
     try:
         raw_bytes = base64.b64decode(m.group(2))
         DESIGN_THUMBS_DIR.mkdir(parents=True, exist_ok=True)
-        filename = f"{design_id}.{ext}"
+        suffix = "" if kind == "thumb" else f"_{kind}"
+
+        if PILImage is not None:
+            with PILImage.open(io.BytesIO(raw_bytes)) as im:
+                if im.mode not in ("RGB", "RGBA"):
+                    im = im.convert("RGB")
+                elif im.mode == "RGBA":
+                    bg = PILImage.new("RGB", im.size, (255, 255, 255))
+                    bg.paste(im, mask=im.split()[-1])
+                    im = bg
+                if im.width > max_width:
+                    new_h = max(1, int(im.height * (max_width / im.width)))
+                    im = im.resize((max_width, new_h), PILImage.Resampling.LANCZOS)
+                try:
+                    filename = f"{design_id}{suffix}.webp"
+                    im.save(DESIGN_THUMBS_DIR / filename, format="WEBP", quality=quality, method=4)
+                    return f"/static/uploads/designs/{filename}"
+                except Exception:
+                    filename = f"{design_id}{suffix}.jpg"
+                    im.save(DESIGN_THUMBS_DIR / filename, format="JPEG", quality=quality, optimize=True)
+                    return f"/static/uploads/designs/{filename}"
+
+        filename = f"{design_id}{suffix}.{orig_ext}"
         (DESIGN_THUMBS_DIR / filename).write_bytes(raw_bytes)
         return f"/static/uploads/designs/{filename}"
     except Exception:
         return raw_url
+
+
+def _persist_data_url_thumbnail(raw_url: Optional[str], design_id: UUID) -> Optional[str]:
+    return _persist_optimized_design_image(raw_url, design_id, kind="thumb", max_width=900, quality=80)
 
 
 @router.get("/og-meta/{slug_or_id}", response_class=HTMLResponse)
@@ -379,13 +422,197 @@ def delete_design_comment(
     return {"ok": True}
 
 
+def _serialize_chat_messages(rows: List[DesignChatMessage]) -> List[DesignChatMessageOut]:
+    out: List[DesignChatMessageOut] = []
+    for row in rows:
+        ts = int(row.timestamp_ms) if row.timestamp_ms else int(row.created_at.timestamp() * 1000)
+        out.append(
+            DesignChatMessageOut(
+                id=row.client_msg_id or str(row.id),
+                role=row.role or "user",
+                content=row.content or "",
+                imageUrl=row.image_url,
+                appliedChanges=list(row.applied_changes) if row.applied_changes else None,
+                timestamp=ts,
+            )
+        )
+    return out
+
+
+def _serialize_design_out(design: HouseDesign, db: Session) -> HouseDesignOut:
+    msg_rows = (
+        db.query(DesignChatMessage)
+        .filter(DesignChatMessage.design_id == design.id)
+        .order_by(DesignChatMessage.timestamp_ms.asc(), DesignChatMessage.created_at.asc())
+        .limit(100)
+        .all()
+    )
+    return HouseDesignOut(
+        id=design.id,
+        user_id=design.user_id,
+        guest_session_id=design.guest_session_id,
+        template_slug=design.template_slug,
+        name=design.name,
+        author_name=design.author_name,
+        status=design.status,
+        is_public=bool(design.is_public),
+        current_version=int(design.current_version or 1),
+        config_json=design.config_json or {},
+        concept_json=design.concept_json,
+        land_photo_url=design.land_photo_url,
+        composite_image_url=design.composite_image_url,
+        composite_gallery=list(design.composite_gallery_json or []),
+        thumbnail_url=design.thumbnail_url,
+        view_count=int(design.view_count or 0),
+        like_count=int(design.like_count or 0),
+        chat_messages=_serialize_chat_messages(msg_rows),
+        created_at=design.created_at,
+        updated_at=design.updated_at,
+    )
+
+
+def _sync_design_chat_messages(
+    db: Session,
+    design_id: UUID,
+    incoming: Optional[List[DesignChatMessageIn]],
+) -> None:
+    """Đồng bộ lịch sử hội thoại AI vào bảng `design_chat_messages`, chống trùng theo `client_msg_id` và nén ảnh WebP nhẹ."""
+    if incoming is None:
+        return
+    trimmed = incoming[-80:]
+    existing_rows = (
+        db.query(DesignChatMessage)
+        .filter(DesignChatMessage.design_id == design_id)
+        .all()
+    )
+    existing_by_client_id = {
+        r.client_msg_id: r for r in existing_rows if r.client_msg_id
+    }
+
+    now_ms = int(datetime.datetime.utcnow().timestamp() * 1000)
+    for idx, msg in enumerate(trimmed):
+        cid = (msg.id or "").strip()[:80] or f"msg-{idx}-{msg.timestamp or now_ms}"
+        role = "assistant" if msg.role == "assistant" else "user"
+        content = (msg.content or "").strip()
+        if not content and not msg.imageUrl:
+            continue
+        safe_tag = re.sub(r"[^a-zA-Z0-9_-]", "", cid)[:24] or f"{idx}"
+        persisted_img = (
+            _persist_optimized_design_image(
+                msg.imageUrl,
+                design_id,
+                kind=f"chat_{safe_tag}",
+                max_width=1024,
+                quality=80,
+            )
+            if msg.imageUrl
+            else None
+        )
+        ts_val = int(msg.timestamp) if msg.timestamp else (now_ms + idx)
+        applied = list(msg.appliedChanges) if msg.appliedChanges else []
+
+        prev = existing_by_client_id.get(cid)
+        if prev is not None:
+            if content and prev.content != content:
+                prev.content = content
+            if persisted_img and prev.image_url != persisted_img:
+                prev.image_url = persisted_img
+            if applied and not prev.applied_changes:
+                prev.applied_changes = applied
+        else:
+            row = DesignChatMessage(
+                design_id=design_id,
+                client_msg_id=cid,
+                role=role,
+                content=content,
+                image_url=persisted_img,
+                applied_changes=applied,
+                timestamp_ms=ts_val,
+                created_at=datetime.datetime.utcnow(),
+            )
+            db.add(row)
+            existing_by_client_id[cid] = row
+
+
+def _persist_composite_gallery(
+    design_id: UUID,
+    existing_gallery: Optional[List[dict]],
+    incoming_gallery: Optional[List[dict]],
+    new_primary_url: Optional[str],
+) -> List[dict]:
+    """Lưu & nén WebP tối ưu cho nhiều ảnh phối cảnh trên cùng 1 thiết kế (mỗi ảnh 1 file riêng theo hash, không ghi đè nhau)."""
+    source_list = list(incoming_gallery) if incoming_gallery is not None else list(existing_gallery or [])
+    result: List[dict] = []
+    seen_urls = set()
+
+    def _add_entry(raw_url: Optional[str], label: Optional[str] = None, created_at: Optional[int] = None) -> None:
+        if not raw_url or not isinstance(raw_url, str):
+            return
+        url = raw_url.strip()
+        if not url:
+            return
+        if url.startswith("data:image/"):
+            digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
+            url = _persist_optimized_design_image(
+                url, design_id, kind=f"gal_{digest}", max_width=1280, quality=82
+            ) or url
+        if url in seen_urls:
+            return
+        seen_urls.add(url)
+        result.append(
+            {
+                "url": url,
+                "label": (label or "Phối cảnh trên đất")[:80],
+                "createdAt": int(created_at or int(datetime.datetime.utcnow().timestamp() * 1000)),
+            }
+        )
+
+    for item in source_list:
+        if isinstance(item, dict):
+            _add_entry(item.get("url"), item.get("label"), item.get("createdAt"))
+        elif isinstance(item, str):
+            _add_entry(item)
+
+    if new_primary_url:
+        _add_entry(new_primary_url, "Phối cảnh trên đất")
+
+    return result[-24:]  # Giữ tối đa 24 ảnh phối cảnh chất lượng cao trên mỗi thiết kế
+
+
 @router.get("/{design_id}", response_model=HouseDesignOut)
 def get_design_detail(design_id: UUID, db: Session = Depends(get_db)):
-    """Lấy chi tiết 1 thiết kế nhà để hiển thị trên trang chia sẻ tham quan 3D."""
+    """Lấy chi tiết 1 thiết kế nhà (kèm lịch sử hội thoại AI) để hiển thị trên trang chia sẻ hoặc tiếp tục chỉnh sửa."""
     design = db.query(HouseDesign).filter(HouseDesign.id == design_id).first()
     if not design:
         raise HTTPException(status_code=404, detail="Không tìm thấy thiết kế")
-    return design
+    return _serialize_design_out(design, db)
+
+
+@router.get("/{design_id}/messages", response_model=List[DesignChatMessageOut])
+def list_design_chat_messages(design_id: UUID, db: Session = Depends(get_db)):
+    """Lấy toàn bộ lịch sử chat AI của 1 thiết kế."""
+    design = db.query(HouseDesign).filter(HouseDesign.id == design_id).first()
+    if not design:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết kế")
+    rows = (
+        db.query(DesignChatMessage)
+        .filter(DesignChatMessage.design_id == design_id)
+        .order_by(DesignChatMessage.timestamp_ms.asc(), DesignChatMessage.created_at.asc())
+        .limit(100)
+        .all()
+    )
+    return _serialize_chat_messages(rows)
+
+
+@router.delete("/{design_id}/messages")
+def clear_design_chat_messages(design_id: UUID, db: Session = Depends(get_db)):
+    """Xóa lịch sử chat AI của 1 thiết kế khi người dùng muốn bắt đầu hội thoại mới."""
+    design = db.query(HouseDesign).filter(HouseDesign.id == design_id).first()
+    if not design:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết kế")
+    db.query(DesignChatMessage).filter(DesignChatMessage.design_id == design_id).delete()
+    db.commit()
+    return {"ok": True}
 
 
 def _extract_client_ip(request: Request) -> Optional[str]:
@@ -470,9 +697,21 @@ def upsert_design_and_draft(
         )
         db.add(design)
         db.flush()
-        persisted_thumb = _persist_data_url_thumbnail(payload.thumbnail_url, design.id)
+        persisted_thumb = _persist_optimized_design_image(payload.thumbnail_url, design.id, kind="thumb", max_width=900, quality=80)
+        persisted_composite = _persist_optimized_design_image(payload.composite_image_url, design.id, kind="composite", max_width=1280, quality=82)
+        persisted_land = _persist_optimized_design_image(payload.land_photo_url, design.id, kind="land", max_width=1024, quality=78)
+        persisted_gallery = _persist_composite_gallery(
+            design.id, [], payload.composite_gallery, persisted_composite
+        )
         if persisted_thumb != design.thumbnail_url:
             design.thumbnail_url = persisted_thumb
+        if persisted_composite != design.composite_image_url:
+            design.composite_image_url = persisted_composite
+        design.composite_gallery_json = persisted_gallery
+        if not design.composite_image_url and persisted_gallery:
+            design.composite_image_url = persisted_gallery[-1]["url"]
+        if persisted_land != design.land_photo_url:
+            design.land_photo_url = persisted_land
         db.add(
             HouseRevision(
                 design_id=design.id,
@@ -481,7 +720,7 @@ def upsert_design_and_draft(
                 note=payload.revision_note or "Khởi tạo thiết kế",
                 config_json=payload.config_json,
                 concept_json=payload.concept_json,
-                thumbnail_url=persisted_thumb,
+                thumbnail_url=persisted_composite or persisted_thumb,
                 created_at=now,
             )
         )
@@ -489,17 +728,36 @@ def upsert_design_and_draft(
         design.name = payload.name or design.name
         if payload.author_name is not None:
             design.author_name = payload.author_name
-        design.status = payload.status or design.status
+        # Không bao giờ hạ thiết kế đã lưu ("saved"/"published") ngược về "draft" khi auto-save chạy nền
+        if payload.status and not (design.status in ("saved", "published") and payload.status == "draft"):
+            design.status = payload.status
         if payload.is_public is not None:
             design.is_public = payload.is_public
         design.config_json = payload.config_json
         if payload.concept_json is not None:
             design.concept_json = payload.concept_json
         if payload.land_photo_url is not None:
-            design.land_photo_url = payload.land_photo_url
+            design.land_photo_url = _persist_optimized_design_image(payload.land_photo_url, design.id, kind="land", max_width=1024, quality=78)
+        persisted_composite_new = None
         if payload.composite_image_url is not None:
-            design.composite_image_url = payload.composite_image_url
-        persisted_thumb = _persist_data_url_thumbnail(payload.thumbnail_url, design.id)
+            raw_c = payload.composite_image_url
+            if raw_c.startswith("data:image/"):
+                digest = hashlib.sha1(raw_c.encode("utf-8")).hexdigest()[:10]
+                persisted_composite_new = _persist_optimized_design_image(raw_c, design.id, kind=f"gal_{digest}", max_width=1280, quality=82)
+            else:
+                persisted_composite_new = raw_c
+            design.composite_image_url = persisted_composite_new
+        if payload.composite_gallery is not None or persisted_composite_new:
+            persisted_gallery = _persist_composite_gallery(
+                design.id,
+                design.composite_gallery_json,
+                payload.composite_gallery,
+                persisted_composite_new,
+            )
+            design.composite_gallery_json = persisted_gallery
+            if not design.composite_image_url and persisted_gallery:
+                design.composite_image_url = persisted_gallery[-1]["url"]
+        persisted_thumb = _persist_optimized_design_image(payload.thumbnail_url, design.id, kind="thumb", max_width=900, quality=80)
         if persisted_thumb is not None:
             design.thumbnail_url = persisted_thumb
         if client_ip:
@@ -522,13 +780,20 @@ def upsert_design_and_draft(
                 )
             )
 
+    if payload.chat_messages is not None:
+        _sync_design_chat_messages(db, design.id, payload.chat_messages)
+
     db.commit()
     db.refresh(design)
 
-    # Only notify Telegram ONCE when a real design is saved/published (NEVER spam on auto-save drafts!)
+    # Chỉ bắn Telegram ĐÚNG 1 LẦN khi người dùng bấm Lưu thiết kế chính thức (source == "manual"),
+    # KHÔNG bắn khi auto-save nháp hoặc khi bấm "Lưu vào thư viện" ảnh phối cảnh (source == "ai_chat")!
     should_notify_telegram = (
-        (is_newly_created and design.status in ("saved", "published"))
-        or (prev_status == "draft" and design.status in ("saved", "published"))
+        payload.source == "manual"
+        and (
+            (is_newly_created and design.status in ("saved", "published"))
+            or (prev_status == "draft" and design.status in ("saved", "published"))
+        )
     )
     if should_notify_telegram:
         cfg = design.config_json or {}
@@ -541,7 +806,7 @@ def upsert_design_and_draft(
             is_public=bool(design.is_public),
         )
 
-    return design
+    return _serialize_design_out(design, db)
 
 
 @router.get("/{design_id}/revisions", response_model=List[HouseRevisionOut])
