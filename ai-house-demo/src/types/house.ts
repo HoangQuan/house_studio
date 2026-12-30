@@ -13,7 +13,7 @@ export type BuiltinFacadeStyle =
 export type FacadeStyle = BuiltinFacadeStyle | (string & {});
 export type StudioBackdrop = 'studio' | 'garden';
 export type RoofType = 'flat' | 'japanese' | 'thai' | 'half-terrace' | 'tum-terrace';
-export type TumStyle = 'rear-open' | 'open-stairbox' | 'pergola-garden' | 'japanese-tum' | 'center-split' | 'corner-l' | (string & {});
+export type TumStyle = 'rear-open' | 'open-stairbox' | 'pergola-garden' | 'japanese-tum' | 'center-split' | 'corner-l' | 'wooden-stilt-tum' | 'wooden-tea-pavilion' | (string & {});
 export type LightingMode = 'day' | 'sunset' | 'night';
 export type PaintZone = 'mainWall' | 'accentWall' | 'trim' | 'roof' | 'gate';
 export type PaintBrand = 'Dulux' | 'Jotun' | 'Nippon';
@@ -53,7 +53,9 @@ export type RoomType =
   | 'garage-room'
   | 'skylight'
   | 'tea-room'
-  | 'hallway';
+  | 'hallway'
+  | 'pool'
+  | 'wooden-pavilion';
 
 export interface ExplicitRoomSpec {
   id: string;
@@ -100,6 +102,11 @@ export type CatalogItemKind =
   | 'water-tank'
   | 'drying-rack'
   | 'terrace-table-set'
+  | 'pool-indoor-lap'
+  | 'pool-glass-infinity'
+  | 'pool-jacuzzi-spa'
+  | 'pool-garden-mini'
+  | 'wooden-pavilion-unit'
   | 'plant-pot'
   | 'dining-set'
   | 'stair-compact'
@@ -362,7 +369,9 @@ export interface HouseConfig {
   irregularWedgeOverrides?: Record<string, 'cabinet' | 'storage' | 'planter' | 'open-balcony' | 'wet-kitchen' | 'hidden'>; // per-wedge user role or hide toggle
   floorOverrides?: Record<number, FloorWallOverride>; // per-floor cantilever / setback / wall shift (key: 1..5)
   customRoomsByFloor?: Record<number, ExplicitRoomSpec[]>; // production explicit room list per floor
-  frontSetback: number;   // meters (sân trước, e.g. 3)
+  frontSetback: number;   // meters (sân trước, e.g. 3; 0 = xây sát mặt tiền)
+  rearSetback?: number;   // meters (sân sau / giếng trời, mặc định 1.0; 0 = xây hết đất mặt sau / 2 mặt tiền)
+  dualFrontFacade?: boolean; // nhà 2 mặt tiền trước - sau (dựng kiến trúc mặt tiền đối xứng cả mặt sau)
   floors: number;         // 1 to 5
   floorHeight: number;    // meters (default 3.4)
   hasBasement?: boolean;  // tầng bán hầm / hầm để xe

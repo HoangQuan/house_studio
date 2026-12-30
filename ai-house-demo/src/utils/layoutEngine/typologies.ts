@@ -81,11 +81,19 @@ function makeWin(
 function computeOuterAndInner(program: DesignProgram) {
   const lotW = clamp(program.lotW || 5, 3.6, 18);
   const lotD = clamp(program.lotD || 15, 8.5, 30);
-  const frontYard = clamp(program.frontYard ?? (lotW >= 8.5 ? 4.5 : 2.5), 1.5, Math.max(2, lotD - 6.5));
-  const maxHouseOuterD = lotW >= 8.5 ? 12.8 : lotW >= 6.5 ? 13.4 : 15.0;
-  const rawAvailD = Math.max(6.2, lotD - frontYard - 1.0);
+  const frontYard = clamp(program.frontYard ?? (lotW >= 8.5 ? 4.5 : 2.5), 0, Math.max(2, lotD - 6.5));
+  const minRear = program.rearYard != null ? clamp(program.rearYard, 0, Math.max(0, lotD - frontYard - 6.0)) : 1.0;
+  const maxHouseOuterD =
+    program.rearYard === 0 && frontYard === 0
+      ? lotD
+      : lotW >= 8.5
+        ? 12.8
+        : lotW >= 6.5
+          ? 13.4
+          : 15.0;
+  const rawAvailD = Math.max(6.2, lotD - frontYard - minRear);
   const outerD = r2(Math.min(maxHouseOuterD, rawAvailD));
-  const rearYard = r2(Math.max(1.0, lotD - frontYard - outerD));
+  const rearYard = r2(Math.max(minRear, lotD - frontYard - outerD));
   const outerW = lotW;
   const houseW = r2(Math.max(3.2, outerW - WALL_T * 2));
   const houseD = r2(Math.max(5.8, outerD - WALL_T * 2));

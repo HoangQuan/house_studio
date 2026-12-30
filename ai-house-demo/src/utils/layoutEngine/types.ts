@@ -154,6 +154,7 @@ export interface DesignProgram {
   lotW: number;
   lotD: number;
   frontYard: number;
+  rearYard?: number;
   floors: number;
   bedrooms: number;
   bathrooms: number;

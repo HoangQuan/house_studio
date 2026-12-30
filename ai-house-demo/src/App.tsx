@@ -534,7 +534,7 @@ function DimensionInput({ label, value, min, max, onChange }: DimensionInputProp
     if (raw === '' || /^\d*\.?\d*$/.test(raw)) {
       setText(raw);
       const parsed = parseFloat(raw);
-      if (!Number.isNaN(parsed) && parsed > 0) {
+      if (!Number.isNaN(parsed) && parsed >= min && parsed <= max) {
         onChange(parsed);
       }
     }
@@ -3220,7 +3220,7 @@ export default function App() {
                   <DimensionInput
                     label="Sân trước (m)"
                     value={config.frontSetback}
-                    min={1.5}
+                    min={0}
                     max={8}
                     onChange={(val) => setConfig((prev) => ({ ...prev, frontSetback: val }))}
                   />
@@ -3440,8 +3440,9 @@ export default function App() {
                               ['hasBasement', 'Bán hầm'],
                               ['hasMezzanine', 'Tầng lửng'],
                               ['hasElevator', 'Thang máy'],
-                              ['hasPool', 'Hồ bơi'],
-                              ['hasGarage', 'Gara ô tô'],
+                              ['dualFrontFacade', '2 mặt tiền trước–sau'],
+                              ['hasPool', 'Hồ bơi sân trước'],
+                              ['hasGarage', 'Gara sân trước'],
                             ] as const
                           ).map(([key, label]) => {
                             const active = Boolean(config[key]);
@@ -3455,6 +3456,7 @@ export default function App() {
                                     ...config,
                                     [key]: !active,
                                     ...(key === 'hasGarage' ? { hasCar: !active } : {}),
+                                    ...(key === 'dualFrontFacade' && !active ? { rearSetback: 0 } : {}),
                                   });
                                 }}
                                 className={`py-1.5 px-2.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
@@ -4676,6 +4678,8 @@ export default function App() {
                               <option value="entertainment">Giải trí / Karaoke</option>
                               <option value="kids">Phòng trẻ em</option>
                               <option value="tea-room">Phòng trà / SHC</option>
+                              <option value="pool">Khu Bể bơi</option>
+                              <option value="wooden-pavilion">Nhà sàn bằng gỗ</option>
                               <option value="hallway">Hành lang / Sảnh</option>
                             </select>
                             <button

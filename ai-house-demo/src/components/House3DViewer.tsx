@@ -306,6 +306,11 @@ const DEFAULT_GLB_TARGET_WIDTH: Record<string, number> = {
   'partition-gypsum': 1.8,
   'partition-brick': 1.8,
   elevator: 1.3,
+  'pool-indoor-lap': 3.2,
+  'pool-glass-infinity': 3.4,
+  'pool-jacuzzi-spa': 2.0,
+  'pool-garden-mini': 2.6,
+  'wooden-pavilion-unit': 3.4,
 };
 import {
   AltarStyle,
@@ -415,6 +420,11 @@ const CATALOG_ITEMS: CatalogMeta[] = [
   { kind: 'water-tank', category: 'bathroom', label: 'Bồn nước / Bể nước', emoji: '🛢️', defaultColor: '#CBD5E1', desc: 'Bồn inox hoặc bể nước đặt sân thượng', colorable: true },
   { kind: 'drying-rack', category: 'bathroom', label: 'Giàn phơi inox', emoji: '👕', defaultColor: '#94A3B8', desc: 'Giàn phơi 2 thanh đặt sân thượng / ban công', colorable: true },
   { kind: 'terrace-table-set', category: 'living', label: 'Bộ bàn ghế sân thượng', emoji: '🪑', defaultColor: '#92400E', desc: 'Bàn tròn gỗ ngoài trời + 2 ghế thư giãn sân thượng', colorable: true },
+  { kind: 'pool-indoor-lap', category: 'living', label: 'Bể bơi trong nhà Mosaic', emoji: '🏊', defaultColor: '#0EA5E9', desc: 'Bể bơi chữ nhật ốp gạch mosaic xanh, đặt được trên tầng 2 / sân vườn', colorable: true },
+  { kind: 'pool-glass-infinity', category: 'living', label: 'Bể bơi vách kính tràn viền', emoji: '🏊', defaultColor: '#06B6D4', desc: 'Bể bơi thành kính cường lực trong suốt hiện đại', colorable: true },
+  { kind: 'pool-jacuzzi-spa', category: 'living', label: 'Bể sục Jacuzzi & Spa', emoji: '♨️', defaultColor: '#38BDF8', desc: 'Bồn sục thủy lực viền gỗ ấm áp cho phòng gym / sân thượng', colorable: true },
+  { kind: 'pool-garden-mini', category: 'living', label: 'Bể bơi sân vườn tiểu cảnh', emoji: '🌴', defaultColor: '#14B8A6', desc: 'Hồ bơi mini viền đá kèm chậu cây nhiệt đới', colorable: true },
+  { kind: 'wooden-pavilion-unit', category: 'living', label: 'Nhà sàn gỗ cột lim & sập trà', emoji: '🏯', defaultColor: '#7C4A27', desc: 'Nhà sàn gỗ nâng có bậc bước, cột gỗ, lan can con tiện, mái ngói & sập trà', colorable: true },
   { kind: 'stair-compact', category: 'living', label: 'Cầu thang ướm', emoji: '🪜', defaultColor: '#C99B6B', desc: 'Ướm thử vị trí thang', colorable: true },
   { kind: 'elevator', category: 'living', label: 'Thang máy gia đình', emoji: '🛗', defaultColor: '#334155', desc: 'Lồng kính + cửa inox, đóng/mở', hasPower: true, colorable: true },
 ];
@@ -1040,10 +1050,11 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
       const W = Math.max(3.5, Math.min(18, cfg.landWidth));
       const D = Math.max(8, Math.min(30, cfg.landDepth));
-      const setback = Math.max(1.5, Math.min(D - 6, cfg.frontSetback));
-      const houseD = Math.max(5.5, D - setback - 1.0);
+      const setback = Math.max(0, Math.min(D - 6, cfg.frontSetback));
+      const rearSetback = cfg.rearSetback != null ? Math.max(0, Math.min(5, cfg.rearSetback)) : 1.0;
+      const houseD = Math.max(5.5, D - setback - rearSetback);
       const fH = cfg.floorHeight || 3.4;
-      const houseCenterZ = -D / 2 + 1.0 + houseD / 2;
+      const houseCenterZ = -D / 2 + rearSetback + houseD / 2;
 
       if (mode === 'exterior') {
         const maxDim = Math.max(W, D, cfg.floors * fH);
@@ -2152,15 +2163,16 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       // Dimensions
       const W = Math.max(3.5, Math.min(18, config.landWidth));
       const D = Math.max(8, Math.min(30, config.landDepth));
-      const setback = Math.max(1.5, Math.min(D - 6, config.frontSetback));
+      const setback = Math.max(0, Math.min(D - 6, config.frontSetback));
+      const rearSetback = config.rearSetback != null ? Math.max(0, Math.min(5, config.rearSetback)) : 1.0;
       const houseW = W;
-      const houseD = Math.max(5.5, D - setback - 1.0);
+      const houseD = Math.max(5.5, D - setback - rearSetback);
       const floors = Math.max(1, Math.min(5, Math.round(config.floors)));
       const fH = config.floorHeight || 3.4;
       const totalH = floors * fH;
       const wallT = 0.18;
 
-      const houseCenterZ = -D / 2 + 1.0 + houseD / 2;
+      const houseCenterZ = -D / 2 + rearSetback + houseD / 2;
       const frontZ = houseCenterZ + houseD / 2;
       const backZ = houseCenterZ - houseD / 2;
 
@@ -4139,7 +4151,48 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           // Pergola Wood/Steel Sunshade Beams over Front Terrace when hasPergola === true
           const terraceD = Math.max(1.8, fFrontZ - tumFrontActualZ);
           const terraceCz = tumFrontActualZ + terraceD / 2;
-          if (!isCutawayTop && hasPergola) {
+          const isWoodenStiltTum = activeTumStyle === 'wooden-stilt-tum' || activeTumStyle === 'wooden-tea-pavilion';
+          if (isWoodenStiltTum && terraceD >= 1.9) {
+            // Traditional Vietnamese Wooden Stilt Pavilion (Nhà sàn bằng gỗ) on Top Terrace
+            const pavW = Math.min(fW - 0.8, 4.4);
+            const pavD = Math.min(terraceD - 0.65, 3.6);
+            const pavCx = fCx;
+            const pavCz = terraceCz;
+            const limMat = new THREE.MeshStandardMaterial({ color: '#6B3E20', roughness: 0.62, metalness: 0.04 });
+            const plankMat = new THREE.MeshStandardMaterial({ color: '#9C663B', roughness: 0.68 });
+            const tileMat = new THREE.MeshStandardMaterial({ color: '#8B3A2B', roughness: 0.58 });
+            const deckH = 0.44;
+            // Stilt support legs + raised timber deck
+            [-pavW / 2 + 0.25, pavW / 2 - 0.25].forEach((px) => {
+              [-pavD / 2 + 0.25, pavD / 2 - 0.25].forEach((pz) => {
+                const post = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, deckH + 2.35, 14), limMat);
+                post.position.set(pavCx + px, yBase + 0.1 + (deckH + 2.35) / 2, pavCz + pz);
+                post.castShadow = true;
+                houseGroup.add(post);
+              });
+            });
+            // Raised timber platform + front wooden steps
+            addBox(houseGroup, pavW, 0.12, pavD, pavCx, yBase + 0.1 + deckH, pavCz, plankMat);
+            addBox(houseGroup, 1.0, 0.16, 0.28, pavCx, yBase + 0.18, pavCz + pavD / 2 + 0.14, limMat);
+            addBox(houseGroup, 1.0, 0.16, 0.28, pavCx, yBase + 0.34, pavCz + pavD / 2 - 0.02, limMat);
+            // Carved wooden railing along left, right & rear edges of stilt deck
+            addBox(houseGroup, 0.06, 0.07, pavD - 0.2, pavCx - pavW / 2 + 0.12, yBase + 0.1 + deckH + 0.72, pavCz, limMat);
+            addBox(houseGroup, 0.06, 0.07, pavD - 0.2, pavCx + pavW / 2 - 0.12, yBase + 0.1 + deckH + 0.72, pavCz, limMat);
+            addBox(houseGroup, pavW - 0.2, 0.07, 0.06, pavCx, yBase + 0.1 + deckH + 0.72, pavCz - pavD / 2 + 0.12, limMat);
+            // Low wooden tea table (sập gỗ) + cushions
+            addBox(houseGroup, Math.min(1.4, pavW * 0.4), 0.32, Math.min(0.95, pavD * 0.34), pavCx, yBase + 0.1 + deckH + 0.22, pavCz, limMat);
+            // Traditional pitched roof canopy over stilt pavilion (hidden in cutaway top so interior is clearly visible)
+            if (!isCutawayTop) {
+              const roofEaveY = yBase + 0.1 + deckH + 2.35;
+              const roofGeo = new THREE.ConeGeometry(Math.hypot(pavW + 0.7, pavD + 0.7) * 0.52, 0.92, 4);
+              const roofMesh = new THREE.Mesh(roofGeo, tileMat);
+              roofMesh.rotation.y = Math.PI / 4;
+              roofMesh.scale.set((pavW + 0.7) / Math.max(pavW + 0.7, pavD + 0.7), 1, (pavD + 0.7) / Math.max(pavW + 0.7, pavD + 0.7));
+              roofMesh.position.set(pavCx, roofEaveY + 0.46, pavCz);
+              roofMesh.castShadow = true;
+              houseGroup.add(roofMesh);
+            }
+          } else if (!isCutawayTop && hasPergola) {
             const pergD = Math.min(terraceD - 0.3, 3.2);
             const pergStartZ = tumFrontActualZ + 0.25;
             const pergEndZ = pergStartZ + pergD;
@@ -5380,6 +5433,84 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 fRightX - sideWinW / 2 - 0.25
               );
             });
+          }
+
+          // ================= DUAL FRONT FACADE (2 MẶT TIỀN TRƯỚC – SAU ĐỐI XỨNG) =================
+          if (config.dualFrontFacade && !isCutawayTop) {
+            const isNeoRear =
+              config.style === 'neoclassical' ||
+              config.facadeStyle === 'neoclassical-columns' ||
+              config.facadeStyle === 'arch-classic';
+            const rearColMat = new THREE.MeshStandardMaterial({
+              color: isNeoRear ? '#EFEAE0' : config.paint.trim.hex,
+              roughness: 0.52,
+            });
+            const rearIronMat = new THREE.MeshStandardMaterial({
+              color: '#1E242B',
+              roughness: 0.35,
+              metalness: 0.65,
+            });
+
+            // Horizontal cornice trim band along rear facade
+            addBox(houseGroup, fW + 0.22, 0.16, 0.28, fCx, yBase + fH - 0.06, fBackZ - 0.06, trimMat, 'trim');
+
+            if (f === 0) {
+              // Ground-floor Rear Main Entrance (cửa chính mặt tiền sau + bậc tam cấp + cột trang trí)
+              const rDoorW = Math.min(2.6, fW * 0.52);
+              const rDoorH = Math.min(2.55, fH - 0.55);
+              addBox(houseGroup, rDoorW + 0.28, rDoorH + 0.22, 0.18, fCx, yBase + (rDoorH + 0.22) / 2, fBackZ - 0.06, rearColMat, 'trim');
+              addBox(houseGroup, rDoorW, rDoorH, 0.09, fCx, yBase + rDoorH / 2 + 0.06, fBackZ - 0.12, glassMat);
+              addBox(houseGroup, 0.07, rDoorH, 0.12, fCx, yBase + rDoorH / 2 + 0.06, fBackZ - 0.13, frameMat);
+              addBox(houseGroup, rDoorW + 0.6, 0.14, 0.42, fCx, yBase + 0.07, fBackZ - 0.26, concreteMat);
+              if (isNeoRear) {
+                const cOff = fW * 0.42;
+                [fCx - cOff, fCx + cOff].forEach((cxC) => {
+                  addBox(houseGroup, 0.42, 0.26, 0.42, cxC, yBase + 0.13, fBackZ - 0.16, rearColMat, 'trim');
+                  addBox(houseGroup, 0.3, fH - 0.5, 0.3, cxC, yMid, fBackZ - 0.16, rearColMat, 'trim');
+                  addBox(houseGroup, 0.44, 0.22, 0.44, cxC, yBase + fH - 0.12, fBackZ - 0.16, rearColMat, 'trim');
+                });
+              }
+            } else {
+              // Upper-floor Rear Architectural Balcony + French Balcony Door + Neoclassical Columns/Arch
+              const rBalD = config.hasBalcony ? 0.95 : 0.35;
+              const rBalZ = fBackZ - rBalD / 2;
+              if (config.hasBalcony) {
+                addBox(houseGroup, fW + 0.08, 0.16, rBalD, fCx, yBase + 0.06, rBalZ, trimMat, 'trim');
+                // Rear balcony railing (wrought-iron for neoclassical, glass for modern)
+                const railZ = fBackZ - rBalD + 0.05;
+                if (isNeoRear) {
+                  addBox(houseGroup, fW - 0.12, 0.05, 0.06, fCx, yBase + 1.06, railZ, rearIronMat);
+                  addBox(houseGroup, fW - 0.12, 0.04, 0.05, fCx, yBase + 0.22, railZ, rearIronMat);
+                  const picketCount = Math.max(8, Math.round(fW / 0.22));
+                  for (let pi = 0; pi <= picketCount; pi++) {
+                    const px = fLeftX + 0.1 + ((fW - 0.2) * pi) / picketCount;
+                    addBox(houseGroup, 0.025, 0.84, 0.025, px, yBase + 0.64, railZ, rearIronMat);
+                  }
+                } else {
+                  addBox(houseGroup, fW - 0.12, 0.92, 0.04, fCx, yBase + 0.58, railZ, glassMat);
+                  addBox(houseGroup, fW - 0.08, 0.05, 0.06, fCx, yBase + 1.06, railZ, frameMat);
+                }
+              }
+              // Rear French Balcony Door + Classical Arch/Trim Surround
+              const bDoorW = Math.min(2.0, fW * 0.42);
+              const bDoorH = Math.min(2.3, fH - 0.72);
+              addBox(houseGroup, bDoorW + 0.24, bDoorH + 0.2, 0.14, fCx, yBase + bDoorH / 2 + 0.14, fBackZ - 0.06, rearColMat, 'trim');
+              addBox(houseGroup, bDoorW, bDoorH, 0.07, fCx, yBase + bDoorH / 2 + 0.1, fBackZ - 0.11, glassMat);
+              addBox(houseGroup, 0.05, bDoorH, 0.09, fCx, yBase + bDoorH / 2 + 0.1, fBackZ - 0.12, frameMat);
+              if (isNeoRear) {
+                // Flanking Neoclassical pilasters + decorative stepped crown on rear elevation
+                const cOff = fW * 0.41;
+                const colZ = fBackZ - (config.hasBalcony ? rBalD - 0.14 : 0.16);
+                [fCx - cOff, fCx + cOff].forEach((cxC) => {
+                  addBox(houseGroup, 0.42, 0.22, 0.42, cxC, yBase + 0.14, colZ, rearColMat, 'trim');
+                  addBox(houseGroup, 0.3, fH - 0.46, 0.3, cxC, yMid, colZ, rearColMat, 'trim');
+                  addBox(houseGroup, 0.44, 0.2, 0.44, cxC, yBase + fH - 0.12, colZ, rearColMat, 'trim');
+                });
+                // Arched transom medallion crown above rear balcony door
+                addBox(houseGroup, bDoorW + 0.42, 0.14, 0.22, fCx, yBase + bDoorH + 0.28, fBackZ - 0.12, rearColMat, 'trim');
+                addBox(houseGroup, fW + 0.32, 0.1, 0.44, fCx, yBase + fH + 0.04, colZ - 0.06, rearColMat, 'trim');
+              }
+            }
           }
         }
 
@@ -7602,6 +7733,66 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               [-0.65, 0.65].forEach((ox) => {
                 addBox(houseGroup, 0.42, 0.1, 0.42, room.cx + ox, yBase + 0.18, room.cz, sofaFabricMat);
               });
+            } else if (room.type === 'pool') {
+              // Indoor / Upper-Floor Swimming Pool Room (Khu bể bơi trên tầng / trong nhà)
+              const poolW = Math.max(1.4, rw * 0.72);
+              const poolD = Math.max(1.8, rd * 0.72);
+              const copingMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.62 });
+              const mosaicMat = new THREE.MeshStandardMaterial({ color: '#0284C7', roughness: 0.32, metalness: 0.12 });
+              const waterMat = new THREE.MeshStandardMaterial({
+                color: '#38BDF8',
+                roughness: 0.08,
+                metalness: 0.24,
+                transparent: true,
+                opacity: 0.82,
+              });
+              const inoxMat = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.18, metalness: 0.92 });
+              // Raised waterproof perimeter coping deck
+              addBox(houseGroup, poolW + 0.32, 0.46, poolD + 0.32, room.cx, yBase + 0.33, room.cz, copingMat);
+              // Sunken mosaic basin + glowing turquoise water surface
+              addBox(houseGroup, poolW, 0.4, poolD, room.cx, yBase + 0.34, room.cz, mosaicMat);
+              addBox(houseGroup, poolW - 0.06, 0.05, poolD - 0.06, room.cx, yBase + 0.54, room.cz, waterMat);
+              // Ceramic corner entry steps + stainless handrail
+              addBox(houseGroup, Math.min(0.85, poolW * 0.32), 0.34, 0.32, room.cx - poolW * 0.28, yBase + 0.38, room.cz + poolD / 2 - 0.2, copingMat);
+              addBox(houseGroup, 0.035, 0.65, 0.035, room.cx - poolW * 0.28, yBase + 0.68, room.cz + poolD / 2 + 0.05, inoxMat);
+              addBox(houseGroup, 0.035, 0.65, 0.035, room.cx - poolW * 0.28 + 0.38, yBase + 0.68, room.cz + poolD / 2 + 0.05, inoxMat);
+              addBox(houseGroup, 0.42, 0.035, 0.035, room.cx - poolW * 0.28 + 0.19, yBase + 0.98, room.cz + poolD / 2 + 0.05, inoxMat);
+            } else if (room.type === 'wooden-pavilion') {
+              // Traditional Vietnamese Wooden Stilt House / Pavilion Room (Nhà sàn bằng gỗ)
+              const stiltW = Math.max(1.8, rw * 0.82);
+              const stiltD = Math.max(1.8, rd * 0.82);
+              const limWoodMat = new THREE.MeshStandardMaterial({ color: '#6B3E20', roughness: 0.6, metalness: 0.04 });
+              const warmPlankMat = new THREE.MeshStandardMaterial({ color: '#A36A3A', roughness: 0.68 });
+              const cushionMat = new THREE.MeshStandardMaterial({ color: '#B91C1C', roughness: 0.85 });
+              const deckY = yBase + 0.46;
+              // Raised timber floor platform + 2 wooden entry steps
+              addBox(houseGroup, stiltW, 0.12, stiltD, room.cx, deckY, room.cz, warmPlankMat);
+              addBox(houseGroup, Math.min(1.0, stiltW * 0.4), 0.14, 0.24, room.cx, yBase + 0.17, room.cz + stiltD / 2 + 0.12, limWoodMat);
+              addBox(houseGroup, Math.min(1.0, stiltW * 0.4), 0.14, 0.24, room.cx, yBase + 0.31, room.cz + stiltD / 2 - 0.02, limWoodMat);
+              // 4 Round lim-wood stilt columns + upper tie-beams
+              const colH = isCutawayTop ? Math.min(1.9, partH - 0.15) : fH - 0.35;
+              [-stiltW / 2 + 0.18, stiltW / 2 - 0.18].forEach((ox) => {
+                [-stiltD / 2 + 0.18, stiltD / 2 - 0.18].forEach((oz) => {
+                  const col = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, colH, 14), limWoodMat);
+                  col.position.set(room.cx + ox, yBase + 0.1 + colH / 2, room.cz + oz);
+                  col.castShadow = true;
+                  houseGroup.add(col);
+                });
+              });
+              // Wooden baluster railings on left & right edges
+              [-stiltW / 2 + 0.12, stiltW / 2 - 0.12].forEach((ox) => {
+                addBox(houseGroup, 0.06, 0.06, stiltD - 0.2, room.cx + ox, deckY + 0.68, room.cz, limWoodMat);
+                const bCount = Math.max(3, Math.floor(stiltD / 0.38));
+                for (let bi = 1; bi < bCount; bi++) {
+                  const bz = room.cz - stiltD / 2 + (stiltD * bi) / bCount;
+                  addBox(houseGroup, 0.04, 0.62, 0.04, room.cx + ox, deckY + 0.36, bz, limWoodMat);
+                }
+              });
+              // Low sập gỗ tea table + silk cushions in the center of the stilt deck
+              addBox(houseGroup, Math.min(1.25, stiltW * 0.42), 0.3, Math.min(0.85, stiltD * 0.34), room.cx, deckY + 0.21, room.cz, limWoodMat);
+              [-0.45, 0.45].forEach((cxOff) => {
+                addBox(houseGroup, 0.38, 0.08, 0.38, room.cx + cxOff, deckY + 0.1, room.cz + Math.min(0.55, stiltD * 0.25), cushionMat);
+              });
             }
 
             // ================= SMART CEILING DECORATIVE FIXTURES & WALL SWITCHES =================
@@ -8543,6 +8734,102 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 });
               });
             });
+          } else if (item.kind === 'pool-indoor-lap' || item.kind === 'pool-glass-infinity' || item.kind === 'pool-jacuzzi-spa' || item.kind === 'pool-garden-mini') {
+            // Catalog Pool & Spa Variants (placed on any floor or terrace!)
+            const sc = Math.max(0.55, Math.min(2.2, item.scaleW || 1));
+            const isGlass = item.kind === 'pool-glass-infinity';
+            const isJacuzzi = item.kind === 'pool-jacuzzi-spa';
+            const isGarden = item.kind === 'pool-garden-mini';
+            const pW = (isJacuzzi ? 1.85 : isGarden ? 2.4 : 3.0) * sc;
+            const pD = (isJacuzzi ? 1.85 : isGarden ? 1.8 : 2.0) * sc;
+            const pH = isJacuzzi ? 0.72 : 0.62;
+            const rimColor = isJacuzzi ? '#8B5A2B' : isGarden ? '#A8A29E' : '#E2E8F0';
+            const rimMat = new THREE.MeshStandardMaterial({ color: rimColor, roughness: 0.65 });
+            const waterColor = item.color || (isGlass ? '#06B6D4' : isJacuzzi ? '#38BDF8' : isGarden ? '#14B8A6' : '#0EA5E9');
+            const basinMat = new THREE.MeshStandardMaterial({ color: '#0369A1', roughness: 0.35 });
+            const waterMatCat = new THREE.MeshStandardMaterial({
+              color: waterColor,
+              roughness: 0.08,
+              metalness: 0.22,
+              transparent: true,
+              opacity: 0.8,
+            });
+            const clearGlassPoolMat = new THREE.MeshStandardMaterial({
+              color: '#BAE6FD',
+              roughness: 0.05,
+              metalness: 0.15,
+              transparent: true,
+              opacity: 0.36,
+            });
+            // Basin floor + 3 solid sides + front side (tempered glass for infinity!)
+            addCatBox(pW, 0.1, pD, 0, 0.15, 0, basinMat);
+            addCatBox(pW + 0.16, pH, 0.16, 0, 0.1 + pH / 2, -pD / 2 - 0.04, rimMat);
+            addCatBox(0.16, pH, pD + 0.16, -pW / 2 - 0.04, 0.1 + pH / 2, 0, rimMat);
+            addCatBox(0.16, pH, pD + 0.16, pW / 2 + 0.04, 0.1 + pH / 2, 0, rimMat);
+            if (isGlass) {
+              addCatBox(pW, pH - 0.04, 0.06, 0, 0.1 + pH / 2, pD / 2 + 0.02, clearGlassPoolMat);
+              addCatBox(pW + 0.16, 0.06, 0.1, 0, 0.1 + pH, pD / 2 + 0.02, frameMat);
+            } else {
+              addCatBox(pW + 0.16, pH, 0.16, 0, 0.1 + pH / 2, pD / 2 + 0.04, rimMat);
+            }
+            // Water volume
+            addCatBox(pW - 0.06, pH - 0.14, pD - 0.06, 0, 0.14 + (pH - 0.14) / 2, 0, waterMatCat);
+            if (isJacuzzi) {
+              // Wooden entry step + bubble ring
+              addCatBox(0.9 * sc, 0.24, 0.32, 0, 0.22, pD / 2 + 0.24, rimMat);
+            } else if (isGarden) {
+              // Corner tropical accent shrubs
+              const bushMat = new THREE.MeshStandardMaterial({ color: '#3F7D44', roughness: 0.85 });
+              [-pW / 2 - 0.18, pW / 2 + 0.18].forEach((bx) => {
+                const b = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24 * sc, 1), bushMat);
+                b.position.set(bx, 0.38, -pD / 2 - 0.1);
+                b.userData.interiorObject = 'catalogItem';
+                b.userData.catalogItemId = item.id;
+                catGroup.add(b);
+              });
+            } else {
+              // Stainless pool ladder handrail
+              const inoxLadder = new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.2, metalness: 0.9 });
+              addCatBox(0.035, 0.55, 0.035, -pW / 2 + 0.25, 0.1 + pH + 0.15, pD / 2 + 0.04, inoxLadder);
+              addCatBox(0.035, 0.55, 0.035, -pW / 2 + 0.62, 0.1 + pH + 0.15, pD / 2 + 0.04, inoxLadder);
+              addCatBox(0.4, 0.035, 0.035, -pW / 2 + 0.435, 0.1 + pH + 0.42, pD / 2 + 0.04, inoxLadder);
+            }
+          } else if (item.kind === 'wooden-pavilion-unit') {
+            // Standalone Wooden Stilt Pavilion Catalog Item (Nhà sàn gỗ đặt lên sân thượng / tầng 5!)
+            const sc = Math.max(0.55, Math.min(2.0, item.scaleW || 1));
+            const wP = 2.8 * sc;
+            const dP = 2.4 * sc;
+            const deckH = 0.42;
+            const limMatCat = new THREE.MeshStandardMaterial({ color: item.color || '#7C4A27', roughness: 0.6 });
+            const plankMatCat = new THREE.MeshStandardMaterial({ color: '#A36A3A', roughness: 0.68 });
+            const roofTileCat = new THREE.MeshStandardMaterial({ color: '#8B3A2B', roughness: 0.58 });
+            // Raised timber deck + entry stairs
+            addCatBox(wP, 0.1, dP, 0, 0.1 + deckH, 0, plankMatCat);
+            addCatBox(0.85 * sc, 0.14, 0.24, 0, 0.18, dP / 2 + 0.12, limMatCat);
+            addCatBox(0.85 * sc, 0.14, 0.24, 0, 0.32, dP / 2 - 0.02, limMatCat);
+            // 4 corner round columns
+            [-wP / 2 + 0.16, wP / 2 - 0.16].forEach((cxP) => {
+              [-dP / 2 + 0.16, dP / 2 - 0.16].forEach((czP) => {
+                const col = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, deckH + 2.1, 14), limMatCat);
+                col.position.set(cxP, 0.1 + (deckH + 2.1) / 2, czP);
+                col.userData.interiorObject = 'catalogItem';
+                col.userData.catalogItemId = item.id;
+                catGroup.add(col);
+              });
+            });
+            // Side railings + central low tea table
+            addCatBox(0.05, 0.06, dP - 0.2, -wP / 2 + 0.12, 0.1 + deckH + 0.65, 0, limMatCat);
+            addCatBox(0.05, 0.06, dP - 0.2, wP / 2 - 0.12, 0.1 + deckH + 0.65, 0, limMatCat);
+            addCatBox(wP - 0.2, 0.06, 0.05, 0, 0.1 + deckH + 0.65, -dP / 2 + 0.12, limMatCat);
+            addCatBox(0.95 * sc, 0.28, 0.65 * sc, 0, 0.1 + deckH + 0.19, 0, limMatCat);
+            // Traditional 4-slope tiled roof canopy
+            const rMesh = new THREE.Mesh(new THREE.ConeGeometry(Math.hypot(wP + 0.6, dP + 0.6) * 0.52, 0.8, 4), roofTileCat);
+            rMesh.rotation.y = Math.PI / 4;
+            rMesh.scale.set((wP + 0.6) / Math.max(wP + 0.6, dP + 0.6), 1, (dP + 0.6) / Math.max(wP + 0.6, dP + 0.6));
+            rMesh.position.set(0, 0.1 + deckH + 2.1 + 0.4, 0);
+            rMesh.userData.interiorObject = 'catalogItem';
+            rMesh.userData.catalogItemId = item.id;
+            catGroup.add(rMesh);
           } else if (item.kind === 'plant-pot') {
             // Refined proportional indoor/terrace potted plant (compact ceramic pot + natural layered canopy)
             const pSc = Math.max(0.45, Math.min(1.5, item.scaleW || 1));
@@ -9437,7 +9724,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           : carSideSign * Math.max(0.85, houseW / 2 - 1.15);
       const carZoneZ = frontZ + Math.min(setback * 0.52, 2.35);
 
-      if (config.hasGarage) {
+      if (config.hasGarage && setback >= 1.8) {
         const carportW = Math.min(houseW * 0.55, 3.3);
         const carportD = Math.min(setback - 0.35, 4.4);
         const carportH = 2.75;
@@ -9462,7 +9749,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       }
 
       // ================= 3D CAR (SUV) =================
-      if (config.hasCar) {
+      if (config.hasCar && setback >= 2.2) {
         const carGroup = new THREE.Group();
         const bodyMat = new THREE.MeshStandardMaterial({ color: '#F1F3F5', roughness: 0.22, metalness: 0.55 });
         const cabinGlassMat = new THREE.MeshStandardMaterial({ color: '#1F2933', roughness: 0.1, metalness: 0.7 });
@@ -9521,7 +9808,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       }
 
       // ================= MINI POOL =================
-      if (config.hasPool) {
+      if (config.hasPool && setback >= 1.8) {
         const poolW = Math.min(2.4, houseW * 0.36);
         const poolD = Math.min(setback - 0.8, 3.2);
         const poolX =
@@ -9549,7 +9836,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
       }
 
       // ================= ARCHITECTURAL FRONT GATE & SLIM PICKET FENCE (STRICTLY ON USER'S REAL FRONT BOUNDARY!) =================
-      if (config.hasGate) {
+      if (config.hasGate && setback >= 0.8) {
         // Compute exact front road boundary segment from landPolygon (so gate NEVER floats onto neighbor's lot on slanted plots!)
         let gateMidX = 0;
         let gateMidZ = D / 2 - 0.12;
@@ -10250,6 +10537,11 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     'water-tank': [1.35, 0.84, 1.16],
                     'drying-rack': [1.6, 0.56, 1.48],
                     'terrace-table-set': [1.65, 0.9, 0.78],
+                    'pool-indoor-lap': [3.0, 2.0, 0.62],
+                    'pool-glass-infinity': [3.0, 2.0, 0.62],
+                    'pool-jacuzzi-spa': [1.85, 1.85, 0.72],
+                    'pool-garden-mini': [2.4, 1.8, 0.62],
+                    'wooden-pavilion-unit': [2.8, 2.4, 3.3],
                   };
                   const bd = baseDims[k] || [1.0, 0.6, 0.85];
                   dimText = fmtDim(bd[0], bd[1], bd[2]);
@@ -12623,7 +12915,12 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       selectedPlacedItem.kind === 'washing-machine' ||
                       selectedPlacedItem.kind === 'water-tank' ||
                       selectedPlacedItem.kind === 'drying-rack' ||
-                      selectedPlacedItem.kind === 'terrace-table-set') && (
+                      selectedPlacedItem.kind === 'terrace-table-set' ||
+                      selectedPlacedItem.kind === 'pool-indoor-lap' ||
+                      selectedPlacedItem.kind === 'pool-glass-infinity' ||
+                      selectedPlacedItem.kind === 'pool-jacuzzi-spa' ||
+                      selectedPlacedItem.kind === 'pool-garden-mini' ||
+                      selectedPlacedItem.kind === 'wooden-pavilion-unit') && (
                       <label className="block">
                         <div className="flex justify-between text-[10px] text-stone-300 mb-0.5">
                           <span>

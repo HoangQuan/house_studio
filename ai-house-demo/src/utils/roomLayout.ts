@@ -1112,7 +1112,7 @@ export function sanitizeOrphanedTumWindows(config: HouseConfig): HouseConfig {
   let nextPlaced = interior.placedItems;
   if (isTum && nextPlaced && nextPlaced.length > 0) {
     const D = Math.max(8, Math.min(30, config.landDepth));
-    const setback = Math.max(1.5, Math.min(D * 0.45, config.frontSetback));
+    const setback = Math.max(0, Math.min(D * 0.45, config.frontSetback));
     const rearSetback = D >= 12 ? 1.0 : 0;
     const houseD = Math.max(5.5, D - setback - rearSetback);
     const backZ = -D / 2 + rearSetback;
@@ -1624,7 +1624,19 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
 
   // Primary Regular Engine: Parametric Typology Layout Engine v2 (zero-error guaranteed geometry & doors)
   const hasCustomFloors =
-    config.customRoomsByFloor && Object.keys(config.customRoomsByFloor).length > 0;
+    Boolean(config.customRoomsByFloor && Object.keys(config.customRoomsByFloor).length > 0) ||
+    Boolean(
+      config.floorOverrides &&
+        Object.values(config.floorOverrides).some(
+          (ov) =>
+            ov &&
+            (Math.abs(ov.frontDelta || 0) > 0.01 ||
+              Math.abs(ov.backDelta || 0) > 0.01 ||
+              Math.abs(ov.leftDelta || 0) > 0.01 ||
+              Math.abs(ov.rightDelta || 0) > 0.01 ||
+              Math.abs(ov.splitShift || 0) > 0.01)
+        )
+    );
   const baseParametricLayouts = tryBuildParametricFloorLayouts(
     hasCustomFloors ? { ...config, customRoomsByFloor: undefined } : config
   );
@@ -1634,12 +1646,15 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
 
   const W = Math.max(3.5, Math.min(18, config.landWidth));
   const D = Math.max(8, Math.min(30, config.landDepth));
-  const setback = Math.max(1.5, Math.min(D - 6, config.frontSetback));
-  const rearSetback = 1.0; // Sân sau / Giếng trời 1.0m: setback + baseHouseD + rearSetback === D!
+  const setback = Math.max(0, Math.min(D - 6, config.frontSetback));
+  const rearSetback =
+    config.rearSetback != null
+      ? Math.max(0, Math.min(Math.max(0, D - setback - 5.5), config.rearSetback))
+      : 1.0; // Sân sau / Giếng trời 1.0m mặc định (0m khi xây hết đất / 2 mặt tiền!)
   const baseHouseD = Math.max(5.5, D - setback - rearSetback);
   const wallT = 0.18;
 
-  const baseCenterZ = -D / 2 + 1.0 + baseHouseD / 2;
+  const baseCenterZ = -D / 2 + rearSetback + baseHouseD / 2;
   const baseFrontZ = baseCenterZ + baseHouseD / 2;
   const baseBackZ = baseCenterZ - baseHouseD / 2;
 
@@ -1649,13 +1664,20 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
 
   for (let f = 0; f < floors; f++) {
     const floorNum = f + 1;
+    const ov = getFloorOverride(config, floorNum);
+    const hasFloorOverride =
+      Math.abs(ov.frontDelta) > 0.01 ||
+      Math.abs(ov.backDelta) > 0.01 ||
+      Math.abs(ov.leftDelta) > 0.01 ||
+      Math.abs(ov.rightDelta) > 0.01 ||
+      Math.abs(ov.splitShift || 0) > 0.01;
     // PER-FLOOR ISOLATION + IN-PLACE MERGE/DELETE PRESERVATION:
-    // 1. If this floor was NOT explicitly customized, keep the exact Parametric Engine v2 floor.
-    // 2. If customized via delete/merge/rename/resize (e.g. gộp Kho + WC1 -> WC lớn), patch IN-PLACE on top of
+    // 1. If this floor was NOT explicitly customized and has no cantilever/wall override, keep the exact Parametric Engine v2 floor.
+    // 2. If customized via delete/merge/rename/resize (without cantilever override), patch IN-PLACE on top of
     //    the Parametric Engine v2 floor so Hành lang, Cầu thang & all untouched rooms NEVER jump or rotate 90°!
     const customSpecsForFloor = config.customRoomsByFloor?.[floorNum];
     const hasCustomForThisFloor = Boolean(customSpecsForFloor && customSpecsForFloor.length > 0);
-    if (baseParametricLayouts) {
+    if (baseParametricLayouts && !hasFloorOverride) {
       const baseFloor = baseParametricLayouts.find((fl) => fl.floor === floorNum);
       if (baseFloor && !hasCustomForThisFloor) {
         layouts.push(baseFloor);
@@ -1669,7 +1691,6 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         }
       }
     }
-    const ov = getFloorOverride(config, floorNum);
 
     const minX = -W / 2 - ov.leftDelta;
     const maxX = W / 2 + ov.rightDelta;
@@ -2520,8 +2541,9 @@ export function validateArchitecturalJson(config: HouseConfig): {
 
   const W = Math.max(3.5, Math.min(18, next.landWidth));
   const D = Math.max(8, Math.min(30, next.landDepth));
-  const setback = Math.max(1.5, Math.min(D - 6, next.frontSetback));
-  const usableFloorArea = Math.max(20, (W - 0.36) * Math.max(5.5, D - setback - 1.0 - 0.36));
+  const setback = Math.max(0, Math.min(D - 6, next.frontSetback));
+  const rearSetback = next.rearSetback != null ? Math.max(0, Math.min(5, next.rearSetback)) : 1.0;
+  const usableFloorArea = Math.max(20, (W - 0.36) * Math.max(5.5, D - setback - rearSetback - 0.36));
 
   // 1. Auto-assign sensible layoutPattern if AI omitted it
   if (!next.layoutPattern) {
@@ -2552,6 +2574,10 @@ export function validateArchitecturalJson(config: HouseConfig): {
     for (let f = 1; f <= maxFloor; f++) {
       const rawList = next.customRoomsByFloor[f];
       if (!rawList || rawList.length === 0) continue;
+      const floorOv = next.floorOverrides?.[f];
+      const extraDepth = Math.max(0, (floorOv?.frontDelta || 0) + (floorOv?.backDelta || 0));
+      const floorNetArea = Math.max(16, netRoomArea + extraDepth * Math.max(3.2, W - 0.36));
+      const floorMaxMain = Math.max(3, Math.min(4, Math.floor(floorNetArea / 9.5)));
       const clampedList = rawList.map((r) => ({
         ...r,
         weight: Math.max(0.65, Math.min(1.9, r.weight ?? 1.0)),
@@ -2559,10 +2585,10 @@ export function validateArchitecturalJson(config: HouseConfig): {
       const mains = clampedList.filter((r) => r.type !== 'bathroom');
       const baths = clampedList.filter((r) => r.type === 'bathroom').slice(0, 2);
 
-      if (mains.length > maxMainPerFloor) {
+      if (mains.length > floorMaxMain) {
         // Smart spill priority: evict low-priority filler rooms (storage/laundry/skylight) FIRST,
         // NEVER evict the newly added primary room (last element) while keeping a storage closet!
-        const excessCount = mains.length - maxMainPerFloor;
+        const excessCount = mains.length - floorMaxMain;
         const removableIdxs: number[] = [];
         // Priority 1: storage / laundry / skylight
         mains.forEach((rm, idx) => {

@@ -41,6 +41,8 @@ const ROOM_FILLS: Record<RoomRect['type'], string> = {
   skylight: '#DCFCE7',
   'tea-room': '#FEF3C7',
   hallway: '#F3EFE6',
+  pool: '#E0F7FA',
+  'wooden-pavilion': '#F5E6D3',
 };
 
 export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
@@ -103,7 +105,7 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
 
   const W = Math.max(3.5, Math.min(18, config.landWidth));
   const D = Math.max(8, Math.min(30, config.landDepth));
-  const setback = Math.max(1.5, Math.min(D - 6, config.frontSetback));
+  const setback = Math.max(0, Math.min(D - 6, config.frontSetback));
   const houseD = floorLayout.bounds.depth;
   const wallT = 0.18;
   const houseCenterZ = (floorLayout.bounds.minZ + floorLayout.bounds.maxZ) / 2;
@@ -627,6 +629,62 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
         <g opacity={0.85} pointerEvents="none">
           <rect x={rx + rw * 0.16} y={ry + rd * 0.22} width={22} height={Math.min(48, rd * 0.5)} rx={3} fill="#475569" stroke="#1E293B" strokeWidth={1} />
           <rect x={rx + rw * 0.58} y={ry + rd * 0.24} width={20} height={Math.min(46, rd * 0.48)} rx={2} fill="#7DD3FC" stroke="#0284C7" strokeWidth={1} />
+        </g>
+      );
+    }
+
+    if (room.type === 'pool') {
+      const padX = Math.max(8, rw * 0.12);
+      const padY = Math.max(8, rd * 0.14);
+      const pw = Math.max(24, rw - padX * 2);
+      const pd = Math.max(24, rd - padY * 2);
+      return (
+        <g opacity={0.9} pointerEvents="none">
+          {/* Pool coping border + turquoise mosaic water basin */}
+          <rect x={rx + padX - 3} y={ry + padY - 3} width={pw + 6} height={pd + 6} rx={5} fill="#CBD5E1" stroke="#64748B" strokeWidth={1.1} />
+          <rect x={rx + padX} y={ry + padY} width={pw} height={pd} rx={3} fill="#38BDF8" fillOpacity={0.55} stroke="#0284C7" strokeWidth={1.2} />
+          {/* Swimming lane / water ripple lines */}
+          <line x1={rx + padX + pw * 0.33} y1={ry + padY + 6} x2={rx + padX + pw * 0.33} y2={ry + padY + pd - 6} stroke="#E0F2FE" strokeWidth={1} strokeDasharray="4,3" />
+          <line x1={rx + padX + pw * 0.67} y1={ry + padY + 6} x2={rx + padX + pw * 0.67} y2={ry + padY + pd - 6} stroke="#E0F2FE" strokeWidth={1} strokeDasharray="4,3" />
+          {/* Entry steps */}
+          <rect x={rx + padX + 3} y={ry + padY + 3} width={Math.min(18, pw * 0.25)} height={6} fill="#BAE6FD" stroke="#0369A1" strokeWidth={0.8} />
+          <rect x={rx + padX + 3} y={ry + padY + 10} width={Math.min(14, pw * 0.2)} height={5} fill="#E0F2FE" stroke="#0369A1" strokeWidth={0.7} />
+        </g>
+      );
+    }
+
+    if (room.type === 'wooden-pavilion') {
+      const padX = Math.max(8, rw * 0.1);
+      const padY = Math.max(8, rd * 0.1);
+      const ww = Math.max(24, rw - padX * 2);
+      const wd = Math.max(24, rd - padY * 2);
+      return (
+        <g opacity={0.9} pointerEvents="none">
+          {/* Raised timber deck + plank lines */}
+          <rect x={rx + padX} y={ry + padY} width={ww} height={wd} rx={3} fill="#D6A97A" fillOpacity={0.42} stroke="#78350F" strokeWidth={1.3} />
+          {[0.25, 0.5, 0.75].map((t) => (
+            <line
+              key={t}
+              x1={rx + padX + 2}
+              y1={ry + padY + wd * t}
+              x2={rx + padX + ww - 2}
+              y2={ry + padY + wd * t}
+              stroke="#92400E"
+              strokeWidth={0.6}
+              strokeOpacity={0.45}
+            />
+          ))}
+          {/* 4 Corner wooden columns */}
+          {[
+            [rx + padX + 4, ry + padY + 4],
+            [rx + padX + ww - 4, ry + padY + 4],
+            [rx + padX + 4, ry + padY + wd - 4],
+            [rx + padX + ww - 4, ry + padY + wd - 4],
+          ].map(([cx, cy], idx) => (
+            <circle key={idx} cx={cx} cy={cy} r={3.5} fill="#78350F" stroke="#451A03" strokeWidth={0.8} />
+          ))}
+          {/* Low wooden tea table in center */}
+          <rect x={rx + rw * 0.36} y={ry + rd * 0.38} width={rw * 0.28} height={rd * 0.24} rx={2} fill="#92400E" fillOpacity={0.75} stroke="#451A03" strokeWidth={1} />
         </g>
       );
     }
@@ -2495,6 +2553,8 @@ export const Floorplan2DViewer: React.FC<Floorplan2DViewerProps> = ({
                 <option value="entertainment">Giải trí / Karaoke</option>
                 <option value="kids">Phòng trẻ em</option>
                 <option value="tea-room">Phòng trà / SHC</option>
+                <option value="pool">Khu Bể bơi</option>
+                <option value="wooden-pavilion">Nhà sàn bằng gỗ</option>
                 <option value="hallway">Hành lang / Sảnh</option>
               </select>
               <button

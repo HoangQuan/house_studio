@@ -49,6 +49,7 @@ export function houseConfigToProgram(config: HouseConfig): DesignProgram {
     lotW: config.landWidth,
     lotD: config.landDepth,
     frontYard: config.frontSetback,
+    rearYard: config.rearSetback,
     floors: config.floors,
     bedrooms: config.bedrooms,
     bathrooms: config.bathrooms,

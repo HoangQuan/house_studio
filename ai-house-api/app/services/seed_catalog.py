@@ -100,6 +100,11 @@ DEFAULT_CATALOG_ASSETS: List[Dict[str, Any]] = [
     _asset("item-water-tank", "furniture", "bathroom", "water-tank", "Bồn nước / Bể nước dự trữ", "Bồn inox hoặc bể nước đặt sân thượng / mái Tum", "🛢️", "#CBD5E1", 58),
     _asset("item-drying-rack", "furniture", "bathroom", "drying-rack", "Giàn phơi quần áo inox", "Giàn phơi 2 thanh đặt sân phơi / sân thượng mở", "👕", "#94A3B8", 59),
     _asset("item-terrace-table-set", "furniture", "living", "terrace-table-set", "Bộ bàn ghế sân thượng", "Bàn tròn gỗ ngoài trời kèm 2 ghế thư giãn đặt sân thượng / ban công", "🪑", "#92400E", 60),
+    _asset("item-pool-indoor-lap", "furniture", "living", "pool-indoor-lap", "Bể bơi trong nhà gạch Mosaic", "Bể bơi chữ nhật ốp gạch mosaic xanh ngọc, có bậc bước xuống nước, đặt được trên tầng 2 hoặc sân vườn", "🏊", "#0EA5E9", 61),
+    _asset("item-pool-glass-infinity", "furniture", "living", "pool-glass-infinity", "Bể bơi vách kính tràn viền", "Bể bơi hiện đại có thành kính cường lực trong suốt sang trọng cho biệt thự / nhà phố cao cấp", "🏊", "#06B6D4", 62),
+    _asset("item-pool-jacuzzi-spa", "furniture", "living", "pool-jacuzzi-spa", "Bể sục Jacuzzi & Spa thư giãn", "Bồn sục thủy lực viền gỗ ấm áp kèm bậc bước, rất hợp phòng gym & sân thượng", "♨️", "#38BDF8", 63),
+    _asset("item-pool-garden-mini", "furniture", "living", "pool-garden-mini", "Bể bơi sân vườn tiểu cảnh", "Hồ bơi mini viền đá tự nhiên kèm cây xanh cho sân trước hoặc sân thượng", "🌴", "#14B8A6", 64),
+    _asset("item-wooden-pavilion", "furniture", "living", "wooden-pavilion-unit", "Nhà sàn gỗ cột lim & sập trà", "Không gian nhà sàn bằng gỗ truyền thống: sàn gỗ nâng có bậc bước, cột gỗ, lan can con tiện, mái ngói & bàn trà", "🏯", "#7C4A27", 65),
 
     # ==================== 7. KIỂU MÁI NHÀ & TẦNG TUM TƯƠNG TÁC (THAM SỐ CẤU TRÚC — KHÔNG DÙNG .GLB) ====================
     _asset(
@@ -233,6 +238,30 @@ DEFAULT_CATALOG_ASSETS: List[Dict[str, Any]] = [
         "#F5F0E6",
         95,
         {"tum_position": "corner-l", "tum_depth_ratio": 0.36, "tum_roof": "flat", "has_pergola": False, "has_water_tank": True},
+    ),
+    _asset(
+        "tum-wooden-stilt",
+        "tum",
+        "structure",
+        "wooden-stilt-tum",
+        "Tum + Nhà sàn bằng gỗ mái ngói",
+        "Tầng thượng kết hợp gian thờ & nhà sàn gỗ truyền thống (sàn gỗ nâng, cột gỗ, lan can con tiện, mái ngói)",
+        "🏯",
+        "#7C4A27",
+        96,
+        {"tum_position": "rear", "tum_depth_ratio": 0.38, "tum_roof": "wooden-stilt", "has_pergola": False, "has_water_tank": False},
+    ),
+    _asset(
+        "tum-wooden-tea-pavilion",
+        "tum",
+        "structure",
+        "wooden-tea-pavilion",
+        "Tum + Chòi trà gỗ sân thượng",
+        "Khối tum gọn kết hợp chòi nhà gỗ thưởng trà thoáng mát trên tầng cao nhất",
+        "🍵",
+        "#8B5A2B",
+        97,
+        {"tum_position": "rear", "tum_depth_ratio": 0.36, "tum_roof": "wooden-tea", "has_pergola": True, "has_water_tank": False},
     ),
 
     # ==================== 7. GIẤY DÁN TƯỜNG, ĐÁ HOA & TRẦN NHÀ ====================

@@ -519,14 +519,41 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     changes.push('Hiển thị cổng & hàng rào');
   }
 
-  // Garage & Car (respects hard negations!)
+  // Dual-front facade (2 mặt tiền trước - sau) & full-lot build (làm hết đất / xây kín đất)
+  const wantsDualFront =
+    /2\s*mặt\s*tiền|hai\s*mặt\s*tiền|mặt\s*tiền\s*trước\s*(?:và\s*|[-–]\s*)?sau/.test(text);
+  const wantsFullLot =
+    /(?:làm|xây)\s*(?:hết|kín|full)\s*đất|sát\s*mặt\s*tiền|sân\s*trước\s*0\s*m?/.test(text);
+  const wantsIndoorGarage =
+    wantsFullLot ||
+    /tầng\s*1[^;.\n]{0,45}gara|gara\s*(?:trong\s*nhà|tầng\s*1)|phòng\s*gara/.test(text);
+
+  if (wantsDualFront) {
+    patch.dualFrontFacade = true;
+    patch.rearSetback = 0;
+    changes.push('Thiết kế 2 mặt tiền trước – sau đối xứng');
+  }
+  if (wantsFullLot) {
+    patch.frontSetback = 0;
+    patch.rearSetback = 0;
+    patch.hasGate = false;
+    changes.push('Xây sát hết đất (sân trước 0m, lùi sau 0m)');
+  }
+
+  // Garage & Car (respects hard negations & separates indoor full-lot garage from front-yard carport!)
   const negGarage = /kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?(gara|garage|[oô]\s*t[oô]|oto|ch[oỗ]\s*[dđ][eể]\s*xe)|b[oỏ]\s*(gara|garage|[oô]\s*t[oô]|oto|xe)/.test(text);
   const negPool = /kh[oô]ng\s*(c[oó]\s*|c[aầ]n\s*)?(h[oồ]\s*b[oơ]i|b[eể]\s*b[oơ]i|h[oồ]\s*c[aá])|b[oỏ]\s*(h[oồ]\s*b[oơ]i|b[eể]\s*b[oơ]i|h[oồ])/.test(text);
+  const poolOnUpperFloor = /tầng\s*[2-5][^;.\n]{0,65}(?:bể\s*bơi|hồ\s*bơi)/.test(text);
 
   if (negGarage) {
     patch.hasCar = false;
     patch.hasGarage = false;
     changes.push('Không bố trí gara / chỗ để ô tô theo yêu cầu');
+  } else if (wantsIndoorGarage && (text.includes('gara') || text.includes('garage') || text.includes('để xe'))) {
+    // Indoor ground-floor garage (does NOT force 4.5m front-yard setback!)
+    patch.hasGarage = false;
+    patch.hasCar = false;
+    changes.push('Bố trí Gara ô tô trong nhà tại Tầng 1');
   } else if (text.includes('ô tô') || text.includes('oto') || text.includes('xe hơi') || text.includes('chỗ để xe') || text.includes('để xe') || text.includes('gara') || text.includes('garage')) {
     patch.hasCar = true;
     patch.hasGarage = true;
@@ -534,13 +561,35 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     changes.push('Thêm gara/chỗ để ô tô (sân 4.5m + mái che) & xe 3D');
   }
 
-  // Pool (respects hard negation "không hồ bơi / bỏ bể bơi"!)
+  // Pool (respects hard negation & separates indoor upper-floor pool from outdoor front-yard pool!)
   if (negPool) {
     patch.hasPool = false;
     changes.push('Không bố trí hồ bơi theo yêu cầu');
+  } else if (poolOnUpperFloor) {
+    patch.hasPool = false;
+    changes.push('Bố trí Khu bể bơi trong nhà trên tầng theo yêu cầu');
   } else if (text.includes('hồ bơi') || text.includes('bể bơi') || text.includes('hồ cá')) {
     patch.hasPool = true;
     changes.push('Thêm hồ bơi / tiểu cảnh nước sân trước');
+  }
+
+  // Per-floor balcony cantilever (e.g. "tầng 3: đua ban công ra đường 1,2m")
+  const cantileverRegex = /tầng\s*([1-5])[^;.\n]{0,70}(?:đua|văng)\s*(?:ban\s*công|sàn)?[^0-9;.\n]{0,28}(\d+(?:[.,]\d+)?)\s*m/gi;
+  let cantMatch: RegExpExecArray | null;
+  while ((cantMatch = cantileverRegex.exec(text)) !== null) {
+    const flNum = parseInt(cantMatch[1], 10);
+    const delta = Math.max(0.3, Math.min(2.5, parseFloat(cantMatch[2].replace(',', '.'))));
+    if (!Number.isNaN(delta)) {
+      patch.floorOverrides = {
+        ...(patch.floorOverrides || {}),
+        [flNum]: {
+          ...(current.floorOverrides?.[flNum] || { frontDelta: 0, backDelta: 0, leftDelta: 0, rightDelta: 0 }),
+          frontDelta: delta,
+        },
+      };
+      patch.hasBalcony = true;
+      changes.push(`Tầng ${flNum} đua ban công ra mặt đường ${delta}m`);
+    }
   }
 
   // Open plan & staircase position
@@ -666,8 +715,89 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     ? Math.max(1, Math.min(5, parseInt(floorRefMatch[1], 10)))
     : undefined;
 
-  if (text.includes('thêm') || text.includes('có phòng thờ') || text.includes('phòng thờ')) {
+  // Explicit multi-floor Vietnamese program parser (e.g. "Tầng 1: gara...; Tầng 2: bể bơi + WC + phòng tập; Tầng 3: 3 phòng ngủ + 2 WC; Tầng 4: Khách + bếp + WC; Tầng 5: gian thờ và nhà sàn bằng gỗ")
+  const floorSectionMatches = Array.from(
+    text.matchAll(/tầng\s*([1-5])\s*[:：\-]?\s*([^;.\n]+(?:\.\d+[^;.\n]*)?)/gi)
+  );
+  if (floorSectionMatches.length >= 2) {
+    let totalParsedBeds = 0;
+    let totalParsedWcs = 0;
+    for (const fm of floorSectionMatches) {
+      const flNum = parseInt(fm[1], 10);
+      const seg = fm[2].toLowerCase();
+      const segRooms: Array<{ type: RoomType; label: string; weight?: number }> = [];
+
+      if (/gara|garage|để\s*xe/.test(seg)) {
+        segRooms.push({ type: 'garage-room', label: 'Gara ô tô trong nhà', weight: 1.6 });
+      }
+      if (/bể\s*bơi|hồ\s*bơi/.test(seg)) {
+        segRooms.push({ type: 'pool', label: 'Bể bơi trong nhà', weight: 1.5 });
+      }
+      if (/tập\s*thể\s*thao|phòng\s*tập|gym|yoga/.test(seg)) {
+        segRooms.push({ type: 'gym', label: 'Phòng tập thể thao', weight: 1.15 });
+      }
+      if (/phòng\s*khách|\bkhách\b/.test(seg)) {
+        segRooms.push({ type: 'living', label: 'Phòng khách', weight: 1.3 });
+      }
+      if (/bếp|phòng\s*ăn/.test(seg)) {
+        segRooms.push({ type: 'kitchen', label: 'Bếp & Phòng ăn', weight: 1.1 });
+      }
+      const bedInSeg = seg.match(/(\d+)\s*(?:phòng\s*ngủ|pn\b)/);
+      if (bedInSeg) {
+        const cnt = Math.max(1, Math.min(4, parseInt(bedInSeg[1], 10)));
+        for (let b = 0; b < cnt; b++) {
+          totalParsedBeds += 1;
+          segRooms.push({
+            type: 'bedroom',
+            label: totalParsedBeds === 1 ? 'Phòng ngủ Master' : `Phòng ngủ ${totalParsedBeds}`,
+            weight: b === 0 ? 1.15 : 1.0,
+          });
+        }
+      } else if (/phòng\s*ngủ/.test(seg)) {
+        totalParsedBeds += 1;
+        segRooms.push({ type: 'bedroom', label: `Phòng ngủ ${totalParsedBeds}`, weight: 1.05 });
+      }
+      if (/gian\s*thờ|phòng\s*thờ|\bthờ\b/.test(seg)) {
+        segRooms.push({ type: 'altar', label: 'Gian thờ', weight: 1.0 });
+        patch.altarFloor = flNum;
+      }
+      if (/nhà\s*sàn|nhà\s*gỗ|chòi\s*gỗ/.test(seg)) {
+        segRooms.push({ type: 'wooden-pavilion', label: 'Nhà sàn bằng gỗ', weight: 1.5 });
+      }
+      if (/làm\s*việc|đọc\s*sách|study/.test(seg)) {
+        segRooms.push({ type: 'study', label: 'Phòng làm việc', weight: 1.0 });
+      }
+      if (/phòng\s*giặt|sân\s*phơi/.test(seg)) {
+        segRooms.push({ type: 'laundry', label: 'Phòng giặt & Sân phơi', weight: 0.9 });
+      }
+      if (/kho/.test(seg)) {
+        segRooms.push({ type: 'storage', label: 'Phòng kho', weight: 0.85 });
+      }
+      const wcInSeg = seg.match(/(\d+)\s*(?:wc|nhà\s*vệ\s*sinh|phòng\s*vệ\s*sinh)/);
+      if (wcInSeg) {
+        const cnt = Math.max(1, Math.min(2, parseInt(wcInSeg[1], 10)));
+        for (let w = 0; w < cnt; w++) {
+          totalParsedWcs += 1;
+          segRooms.push({ type: 'bathroom', label: `WC ${totalParsedWcs}`, weight: 0.9 });
+        }
+      } else if (/\bwc\b|vệ\s*sinh|toilet/.test(seg)) {
+        totalParsedWcs += 1;
+        segRooms.push({ type: 'bathroom', label: `WC ${totalParsedWcs}`, weight: 0.9 });
+      }
+
+      if (segRooms.length > 0) {
+        roomActions.push({ action: 'set_floor_rooms', floor: flNum, rooms: segRooms });
+      }
+    }
+    if (totalParsedBeds > 0) patch.bedrooms = totalParsedBeds;
+    if (totalParsedWcs > 0) patch.bathrooms = totalParsedWcs;
+    if (roomActions.length > 0) {
+      changes.push(`Bố trí đúng công năng chi tiết ${roomActions.length} tầng theo yêu cầu`);
+    }
+  } else if (text.includes('thêm') || text.includes('có phòng thờ') || text.includes('phòng thờ')) {
     const roomKindMap: Array<[string[], RoomType, string]> = [
+      [['bể bơi', 'hồ bơi'], 'pool', 'Bể bơi trong nhà'],
+      [['nhà sàn', 'nhà gỗ', 'chòi gỗ'], 'wooden-pavilion', 'Nhà sàn bằng gỗ'],
       [['giặt phơi', 'phòng giặt', 'sân phơi', 'phơi đồ'], 'laundry', 'Phòng giặt & Sân phơi'],
       [['thay đồ', 'walk-in', 'closet'], 'dressing', 'Phòng thay đồ'],
       [['karaoke', 'giải trí', 'rạp phim', 'xem phim'], 'entertainment', 'Phòng giải trí / Karaoke'],
@@ -886,16 +1016,17 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
   "appliedChanges": ["Danh sách ngắn các yếu tố nổi bật đã thiết kế theo ảnh đất & yêu cầu (tối đa 5 mục)"],
   "patch": {
     // ĐẶC BIỆT QUAN TRỌNG — HÃY CHỦ ĐỘNG THIẾT KẾ MẶT BẰNG PHÒNG TỪNG TẦNG BẰNG "roomActions" (set_floor_rooms) ĐỂ MẶT CẮT 3D HIỂN THỊ CHUẨN, HỢP LÝ & ĐÚNG YÊU CẦU NHẤT!
-    // Danh sách 16 loại phòng hỗ trợ:
+    // Danh sách 19 loại phòng hỗ trợ:
     // "living" (Phòng khách + TV), "kitchen" (Bếp & Phòng ăn), "bedroom" (Phòng ngủ), "bathroom" (WC),
-    // "altar" (Phòng thờ), "study" (Phòng đọc sách/làm việc), "gym" (Phòng Gym/Yoga), "storage" (Phòng kho),
+    // "altar" (Phòng thờ), "study" (Phòng đọc sách/làm việc), "gym" (Phòng Gym/Yoga/Thể thao), "storage" (Phòng kho),
     // "laundry" (Phòng giặt/Sân phơi), "balcony" (Ban công/Lô gia), "dressing" (Phòng thay đồ Walk-in),
     // "entertainment" (Phòng giải trí/Karaoke), "kids" (Phòng trẻ em giường tầng),
-    // "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh), "tea-room" (Phòng trà/Sinh hoạt chung), "hallway" (Hành lang / Sảnh chung).
+    // "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh), "tea-room" (Phòng trà/Sinh hoạt chung),
+    // "hallway" (Hành lang / Sảnh chung), "pool" (Bể bơi trong nhà / trên tầng), "wooden-pavilion" (Nhà sàn bằng gỗ / Chòi gỗ truyền thống).
     // QUY TẮC BỐ TRÍ PHÒNG ĐẸP & THỰC TẾ:
     // - Phần tử ĐẦU TIÊN (index 0) luôn nằm ở MẶT TIỀN phía cửa chính; phần tử cuối ở phía sau.
-    // - Tầng 1: Phòng khách (hoặc Gara nếu có xe trong nhà) ở trước → Bếp & Phòng ăn → WC 1 (thêm Phòng ngủ 1 nếu nhà nhiều phòng ngủ/có người lớn tuổi).
-    // - Tầng trên: Phòng ngủ Master rộng đón sáng mặt tiền + các Phòng ngủ phụ + WC riêng/chung + các phòng chức năng chủ nhà nhắc tới (Phòng thờ tầng cao nhất phía trước, Sân phơi/Phòng giặt phía sau, Phòng làm việc, Gym...).
+    // - QUAN TRỌNG: NẾU chủ nhà chỉ định RÕ công năng từng tầng (VD: "Tầng 1 gara; Tầng 2 bể bơi + phòng tập; Tầng 3: 3PN; Tầng 4: Khách + bếp; Tầng 5: gian thờ + nhà sàn gỗ") -> PHẢI TUÂN THỦ TUYỆT ĐỐI 100% đúng tầng chủ nhà ghi (KHÔNG tự kéo phòng khách xuống tầng 1, KHÔNG đặt hasPool=true sân trước khi bể bơi nằm ở tầng 2, KHÔNG ép frontSetback=4.5 khi chủ nhà ghi "làm hết đất"!).
+    // - Chỉ khi chủ nhà KHÔNG phân tầng chi tiết mới áp dụng bố cục chuẩn (Tầng 1 Khách → Bếp → WC; tầng trên Phòng ngủ + WC + Phòng thờ tầng cao nhất).
     // - Đảm bảo tổng số phòng ngủ & WC khớp chính xác yêu cầu chủ nhà, không bỏ sót bất kỳ mong muốn nào trong userNotes!
     // Ví dụ roomActions:
     // "roomActions": [
@@ -912,7 +1043,7 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
     // ],
     // Các trường kiến trúc khác:
     // floors (1-5), hasBasement (boolean), hasMezzanine (boolean), hasElevator (boolean), altarFloor (1 nếu chủ nhà yêu cầu "phòng thờ tầng 1"),
-    // bedrooms (1-8), bathrooms (1-6), frontSetback (1.5-8),
+    // bedrooms (1-8), bathrooms (1-6), frontSetback (0-8, đặt 0 nếu "làm hết đất / sát mặt tiền"), rearSetback (0-5, đặt 0 nếu "làm hết đất" hoặc "2 mặt tiền trước sau"), dualFrontFacade (boolean — true nếu "2 mặt tiền trước sau"),
     // houseShape ("rectangle"|"l-shape"),
     // style ("modern"|"japanese"|"neoclassical"|"tropical"),
     // facadeStyle ("modern-box"|"tropical-curved"|"arch-classic"|"breeze-block" — chọn "tropical-curved" nếu chủ nhà muốn nhà nhiệt đới bo cong/ô thoáng/giàn lam, "arch-classic" nếu muốn vòm cong Địa Trung Hải/tân cổ điển, "breeze-block" nếu muốn gạch bông gió, mặc định "modern-box"),
@@ -1073,10 +1204,31 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
       };
     }>(rawText);
 
-    // Merge local deterministic parsing (so explicit counts like "5 phòng ngủ" are never missed) with Gemini's richer patch
+    // Merge local deterministic parsing (so explicit counts, dualFrontFacade, full-lot 0m setbacks, per-floor cantilevers & explicit per-floor room specs are NEVER lost!)
+    const geminiPatch = parsed.patch || {};
+    const mergedFloorOverrides =
+      localParsed.patch.floorOverrides || geminiPatch.floorOverrides
+        ? {
+            ...(geminiPatch.floorOverrides || {}),
+            ...(localParsed.patch.floorOverrides || {}),
+          }
+        : undefined;
     const combinedPatch: HouseConfigPatch = {
       ...localParsed.patch,
-      ...(parsed.patch || {}),
+      ...geminiPatch,
+      ...(mergedFloorOverrides ? { floorOverrides: mergedFloorOverrides } : {}),
+      // Hard-lock explicit deterministic structural requirements from prompt so Gemini cannot revert them!
+      ...(localParsed.patch.dualFrontFacade ? { dualFrontFacade: true } : {}),
+      ...(localParsed.patch.frontSetback === 0 ? { frontSetback: 0, hasGate: false } : {}),
+      ...(localParsed.patch.rearSetback === 0 ? { rearSetback: 0 } : {}),
+      ...(localParsed.patch.hasElevator ? { hasElevator: true } : {}),
+      ...(localParsed.patch.hasPool === false ? { hasPool: false } : {}),
+      ...(localParsed.patch.hasGarage === false && localParsed.patch.frontSetback === 0
+        ? { hasGarage: false, hasCar: false }
+        : {}),
+      ...(localParsed.patch.roomActions && localParsed.patch.roomActions.length >= 2 && (!geminiPatch.roomActions || geminiPatch.roomActions.length < localParsed.patch.roomActions.length)
+        ? { roomActions: localParsed.patch.roomActions }
+        : {}),
     };
 
     return {
@@ -1187,7 +1339,7 @@ QUAN TRỌNG:
 - Bạn PHẢI cập nhật các trường tương ứng trong "patch" để mô hình 2D & 3D thay đổi thật sự!
 - Nếu người dùng muốn THÊM / XÓA / ĐỔI TÊN / MỞ RỘNG / ĐỔI VỊ TRÍ / SẮP XẾP LẠI thứ tự các phòng trên một tầng (VD: "để phòng thờ trước mặt từ cửa vào, phòng ăn lùi lại", "tầng 1 chưa có bếp", "thêm phòng đọc sách tầng 3", "đổi vị trí phòng khách và bếp") -> PHẢI dùng mảng "roomActions" trong patch!
   LƯU Ý QUAN TRỌNG VỀ THỨ TỰ PHÒNG: Trong mảng rooms của mỗi tầng, phần tử ĐẦU TIÊN (index 0) luôn nằm ở PHÍA TRƯỚC MẶT TỪ CỬA CHÍNH ĐI VÀO, các phần tử tiếp theo đi dần về phía sau.
-  Các kiểu phòng hỗ trợ (17 loại): "living" (Phòng khách + TV), "kitchen" (Bếp + Bàn ăn), "bedroom" (Phòng ngủ), "bathroom" (WC), "altar" (Phòng thờ), "study" (Phòng đọc sách/làm việc), "gym" (Phòng Gym/Yoga), "storage" (Phòng kho), "laundry" (Phòng giặt/Sân phơi), "balcony" (Ban công/Lô gia mở), "dressing" (Phòng thay đồ Walk-in), "entertainment" (Phòng giải trí/Karaoke/Rạp phim), "kids" (Phòng trẻ em có giường tầng), "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh thông tầng), "tea-room" (Phòng trà/Sinh hoạt chung), "hallway" (Hành lang / Sảnh giao thông chung).
+  Các kiểu phòng hỗ trợ (19 loại): "living" (Phòng khách + TV), "kitchen" (Bếp + Bàn ăn), "bedroom" (Phòng ngủ), "bathroom" (WC), "altar" (Phòng thờ), "study" (Phòng đọc sách/làm việc), "gym" (Phòng Gym/Yoga/Thể thao), "storage" (Phòng kho), "laundry" (Phòng giặt/Sân phơi), "balcony" (Ban công/Lô gia mở), "dressing" (Phòng thay đồ Walk-in), "entertainment" (Phòng giải trí/Karaoke/Rạp phim), "kids" (Phòng trẻ em có giường tầng), "garage-room" (Gara ô tô trong nhà), "skylight" (Giếng trời tiểu cảnh thông tầng), "tea-room" (Phòng trà/Sinh hoạt chung), "hallway" (Hành lang / Sảnh giao thông chung), "pool" (Bể bơi trong nhà / trên tầng), "wooden-pavilion" (Nhà sàn bằng gỗ / Chòi gỗ truyền thống).
   NẾU người dùng đòi 1 phòng đặc biệt chưa có tên sẵn (VD: "phòng thu âm", "phòng trưng bày rượu", "phòng nuôi mèo"), HÃY TỰ THÊM qua roomActions dùng type gần nhất ("study" | "entertainment" | "storage") và giữ nguyên label tiếng Việt đúng yêu cầu!
   Ví dụ roomActions:
   [
@@ -1234,7 +1386,7 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
   "appliedChanges": ["Danh sách ngắn các thay đổi đã áp dụng"],
   "patch": {
     // Chỉ bao gồm các trường cần thay đổi:
-    // floors (1-5), hasBasement (boolean), hasMezzanine (boolean), hasElevator (boolean), bedrooms (1-8), bathrooms (1-6), landWidth (3.5-18), landDepth (8-30), frontSetback (1.5-8),
+    // floors (1-5), hasBasement (boolean), hasMezzanine (boolean), hasElevator (boolean), bedrooms (1-8), bathrooms (1-6), landWidth (3.5-18), landDepth (8-30), frontSetback (0-8), rearSetback (0-5), dualFrontFacade (boolean),
     // houseShape ("rectangle"|"l-shape"),
     // style ("modern"|"japanese"|"neoclassical"|"tropical"),
     // facadeStyle ("modern-box"|"tropical-curved"|"arch-classic"|"breeze-block"),
