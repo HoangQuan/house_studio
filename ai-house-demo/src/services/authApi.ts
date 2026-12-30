@@ -293,8 +293,9 @@ export async function registerApi(payload: {
       trial_plan_name: res.trial_plan_name || 'Nhà thầu Chuyên nghiệp (Pro)',
       trial_ends_at: res.trial_ends_at || null,
     });
+  } else if (payload.account_type !== 'contractor') {
+    void claimGuestSessionApi();
   }
-  void claimGuestSessionApi();
   return res;
 }
 
@@ -331,8 +332,9 @@ export async function googleAuthApi(
       trial_plan_name: res.trial_plan_name || 'Nhà thầu Chuyên nghiệp (Pro)',
       trial_ends_at: res.trial_ends_at || null,
     });
+  } else if (opts?.account_type !== 'contractor') {
+    void claimGuestSessionApi();
   }
-  void claimGuestSessionApi();
   return res;
 }
 

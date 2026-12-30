@@ -1588,6 +1588,73 @@ export const CompanyProjectDetailView: React.FC<CompanyProjectDetailViewProps> =
               );
             })}
           </div>
+
+          {/* Phân bổ Phụ lục Phát sinh đã duyệt vào Lịch thu tiền của công trình */}
+          {project.finance.approved_variation_net !== 0 && (() => {
+            const varNet = project.finance.approved_variation_net;
+            const varPaid = project.finance.variation_income_paid ?? 0;
+            const varRemain = project.finance.variation_remaining ?? Math.max(0, varNet - varPaid);
+            const isPositive = varNet > 0;
+            const isFullyCollected = isPositive && varRemain <= 0;
+            return (
+              <div
+                className={`rounded-2xl border-2 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isFullyCollected
+                    ? 'bg-emerald-50/70 border-emerald-300'
+                    : isPositive
+                    ? 'bg-amber-50 border-amber-300'
+                    : 'bg-sky-50 border-sky-200'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-extrabold text-stone-900">
+                      📝 Đợt thu / Đối soát Phụ lục Phát sinh đã duyệt
+                    </span>
+                    {isPositive && (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${
+                          isFullyCollected
+                            ? 'bg-emerald-600 text-white'
+                            : varPaid > 0
+                            ? 'bg-orange-500 text-white'
+                            : 'bg-red-100 text-red-900 border border-red-300'
+                        }`}
+                      >
+                        {isFullyCollected
+                          ? '💰 Đã thu đủ phát sinh'
+                          : varPaid > 0
+                          ? `⚠️ Mới thu ${formatVnd(varPaid)} · Còn thiếu ${formatVnd(varRemain)}`
+                          : `💸 Chưa thu tiền phát sinh (${formatVnd(varRemain)})`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-stone-700">
+                    Hợp đồng gốc: <strong>{formatVnd(project.finance.contract_value)}</strong>{' '}
+                    {isPositive ? '+' : '−'} Phát sinh đã duyệt:{' '}
+                    <strong>{formatVnd(Math.abs(varNet))}</strong> = Tổng phải thu:{' '}
+                    <strong className="text-emerald-800">{formatVnd(project.finance.adjusted_contract_value)}</strong>
+                  </div>
+                </div>
+                {isPositive && varRemain > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInnerTab('finance');
+                      openQuickTransactionModal('income', {
+                        title: `Thu tiền phụ lục phát sinh đã duyệt`,
+                        amount: varRemain,
+                        category: 'variation_income',
+                      });
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shrink-0 shadow-xs"
+                  >
+                    💵 Ghi nhận thu {formatVnd(varRemain)}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -2134,6 +2201,22 @@ export const CompanyProjectDetailView: React.FC<CompanyProjectDetailViewProps> =
                             className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
                           >
                             ✓ Chủ nhà đã duyệt
+                          </button>
+                        )}
+                        {v.status === 'approved' && isAdd && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInnerTab('finance');
+                              openQuickTransactionModal('income', {
+                                title: `Thu phát sinh: ${v.title}`,
+                                amount: v.amount,
+                                category: 'variation_income',
+                              });
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-stone-950 text-xs font-extrabold cursor-pointer"
+                          >
+                            💵 Thu tiền phát sinh
                           </button>
                         )}
                         <button

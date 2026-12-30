@@ -154,7 +154,9 @@ def list_designs(
     if user_id:
         q = q.filter(HouseDesign.user_id == user_id)
     elif guest_session_id:
-        q = q.filter(HouseDesign.guest_session_id == guest_session_id)
+        q = q.filter(HouseDesign.guest_session_id == guest_session_id, HouseDesign.user_id.is_(None))
+    else:
+        return []
     if status:
         q = q.filter(HouseDesign.status == status)
     return q.order_by(HouseDesign.updated_at.desc()).limit(limit).all()

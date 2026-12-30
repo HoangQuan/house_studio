@@ -483,15 +483,17 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
       let saved: ConstructionProjectDetail;
       if (projectModal.id) {
         saved = await updateCompanyProject(projectModal.id, payload);
+        setProjects((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
         notify(`✓ Đã cập nhật công trình "${saved.name}"!`);
       } else {
         saved = await createCompanyProject(payload);
+        setProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
         notify(`🎉 Đã tạo công trình "${saved.name}" cùng ${saved.milestones.length} mốc tiến độ chuẩn!`);
       }
       setProjectModal(null);
       setSelectedProject(saved);
       setTab('projects');
-      await loadAllBase();
+      void loadAllBase();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không lưu được công trình.');
     } finally {
@@ -551,14 +553,16 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
         notes: contactModal.notes.trim(),
       };
       if (contactModal.id) {
-        await updateCompanyContact(contactModal.id, payload);
+        const updated = await updateCompanyContact(contactModal.id, payload);
+        setContacts((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
         notify(`✓ Đã cập nhật liên hệ "${payload.full_name}"!`);
       } else {
-        await createCompanyContact(payload);
+        const created = await createCompanyContact(payload);
+        setContacts((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
         notify(`✓ Đã lưu "${payload.full_name}" vào danh bạ!`);
       }
       setContactModal(null);
-      await loadAllBase();
+      void loadAllBase();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lưu liên hệ thất bại.');
     } finally {
@@ -1527,12 +1531,18 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                       <Calculator className="w-5 h-5 text-amber-600 shrink-0" />
                       <span>Bảng Đơn giá Dự toán ({visiblePricingRows.length})</span>
                     </h2>
-                    <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] sm:text-xs font-extrabold">
-                      Đã tùy chỉnh:{' '}
-                      {pricingData.quota_limit < 0
-                        ? `${pricingData.quota_used} mục (Không giới hạn)`
-                        : `${pricingData.quota_used} / ${pricingData.quota_limit} mục`}
-                    </span>
+                    {pricingData.can_edit ? (
+                      <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] sm:text-xs font-extrabold">
+                        Đã tùy chỉnh:{' '}
+                        {pricingData.quota_limit < 0
+                          ? `${pricingData.quota_used} mục (Không giới hạn)`
+                          : `${pricingData.quota_used} / ${pricingData.quota_limit} mục`}
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-0.5 rounded-full bg-stone-200 text-stone-700 text-[11px] sm:text-xs font-extrabold">
+                        🔒 Quyền chỉnh sửa đang khóa
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs sm:text-sm text-stone-600 leading-relaxed">
                     Bấm <strong>Sửa</strong> ở bất kỳ hạng mục nào để cập nhật theo đơn giá thi công thực tế, hoặc thêm hạng mục mới.
@@ -1561,8 +1571,8 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
               </div>
 
               {!pricingData.can_edit && (
-                <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-4 text-sm font-bold text-amber-950">
-                  🔒 Gói dịch vụ hiện tại chưa mở quyền chỉnh sửa đơn giá. Vui lòng liên hệ để nâng cấp gói.
+                <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-4 text-xs sm:text-sm font-semibold text-amber-950 leading-relaxed">
+                  🔒 <strong>Quyền chỉnh sửa Đơn giá dự toán riêng đang tạm khóa</strong> theo cấu hình phân quyền của tài khoản (bạn vẫn xem được toàn bộ bảng đơn giá chuẩn). Vui lòng liên hệ quản trị viên để bật lại quyền này.
                 </div>
               )}
 
@@ -1795,9 +1805,15 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                       <Package className="w-5 h-5 text-amber-600" />
                       Kho Vật phẩm &amp; Mặt tiền ({visibleCatalog.length})
                     </h2>
-                    <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold">
-                      Đã tùy chỉnh: {quotaText}
-                    </span>
+                    {catalogData.can_edit ? (
+                      <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold">
+                        Đã tùy chỉnh: {quotaText}
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-0.5 rounded-full bg-stone-200 text-stone-700 text-xs font-extrabold">
+                        🔒 Quyền tạo vật phẩm riêng đang khóa
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs sm:text-sm text-stone-600">
                     Thêm mẫu mặt tiền, vật liệu, đồ nội thất đặc trưng và gắn đơn giá thực tế — tự động xuất hiện khi bạn thiết kế 3D &amp; báo giá cho khách.
@@ -1873,8 +1889,8 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
               </div>
 
               {!catalogData.can_edit && (
-                <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-4 text-sm font-bold text-amber-950">
-                  🔒 Gói dịch vụ hiện tại chưa mở quyền thêm vật phẩm &amp; mặt tiền riêng. Vui lòng liên hệ để nâng cấp gói.
+                <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-4 text-xs sm:text-sm font-semibold text-amber-950 leading-relaxed">
+                  🔒 <strong>Tính năng thêm/sửa Vật phẩm &amp; Mặt tiền riêng đang được tạm khóa</strong> trong cấu hình phân quyền của tài khoản (bạn vẫn xem 3D toàn bộ danh mục chuẩn bên dưới). Vui lòng liên hệ quản trị viên để kích hoạt quyền này.
                 </div>
               )}
 
@@ -2178,14 +2194,40 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label className="text-xs font-bold text-stone-700 block mb-1">Địa chỉ công trình</label>
-                  <input
-                    value={projectModal.site_address}
-                    onChange={(e) => setProjectModal({ ...projectModal, site_address: e.target.value })}
-                    placeholder="Số nhà, đường, quận/huyện..."
-                    className="w-full px-3 py-2.5 rounded-xl border-2 border-stone-200 bg-white text-xs font-semibold"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-1">
+                    <label className="text-xs font-bold text-stone-700 block mb-1">Diện tích đất (m²)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={projectModal.land_area_m2}
+                      onChange={(e) => setProjectModal({ ...projectModal, land_area_m2: e.target.value })}
+                      placeholder="VD: 80"
+                      className="w-full px-3 py-2.5 rounded-xl border-2 border-stone-200 bg-white text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div className="sm:col-span-1">
+                    <label className="text-xs font-bold text-stone-700 block mb-1">Tổng diện tích sàn (m²)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={projectModal.total_floor_area_m2}
+                      onChange={(e) => setProjectModal({ ...projectModal, total_floor_area_m2: e.target.value })}
+                      placeholder="VD: 240"
+                      className="w-full px-3 py-2.5 rounded-xl border-2 border-stone-200 bg-white text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div className="sm:col-span-1">
+                    <label className="text-xs font-bold text-stone-700 block mb-1">Địa chỉ công trình</label>
+                    <input
+                      value={projectModal.site_address}
+                      onChange={(e) => setProjectModal({ ...projectModal, site_address: e.target.value })}
+                      placeholder="Số nhà, đường, quận/huyện..."
+                      className="w-full px-3 py-2.5 rounded-xl border-2 border-stone-200 bg-white text-xs font-semibold"
+                    />
+                  </div>
                 </div>
 
                 {/* Dán link bản thiết kế hoặc chọn nhanh mẫu 3D đã lưu */}

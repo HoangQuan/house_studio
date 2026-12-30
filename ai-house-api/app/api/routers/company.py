@@ -223,6 +223,7 @@ def _serialize_variation(v: ProjectVariation) -> ProjectVariationOut:
 def _compute_finance_summary(project: ConstructionProject) -> ProjectFinanceSummaryOut:
     income_paid = 0.0
     income_planned = 0.0
+    variation_income_paid = 0.0
     expense_paid = 0.0
     expense_planned = 0.0
     expense_by_cat: Dict[str, float] = {}
@@ -232,6 +233,8 @@ def _compute_finance_summary(project: ConstructionProject) -> ProjectFinanceSumm
         if tx.tx_type == "income":
             if tx.status == "paid":
                 income_paid += amt
+                if tx.category == "variation_income":
+                    variation_income_paid += amt
             else:
                 income_planned += amt
         else:
@@ -254,6 +257,7 @@ def _compute_finance_summary(project: ConstructionProject) -> ProjectFinanceSumm
     adjusted_contract = max(0.0, contract_val + approved_var_net)
     est_cost = float(project.estimated_cost or 0.0)
     receivable = max(0.0, adjusted_contract - income_paid) if adjusted_contract > 0 else income_planned
+    variation_remaining = max(0.0, approved_var_net - variation_income_paid)
     budget_used_pct = round((expense_paid / est_cost) * 100.0, 1) if est_cost > 0 else 0.0
 
     return ProjectFinanceSummaryOut(
@@ -261,6 +265,8 @@ def _compute_finance_summary(project: ConstructionProject) -> ProjectFinanceSumm
         approved_variation_net=approved_var_net,
         adjusted_contract_value=adjusted_contract,
         pending_variation_count=pending_var_cnt,
+        variation_income_paid=variation_income_paid,
+        variation_remaining=variation_remaining,
         estimated_cost=est_cost,
         total_income_paid=income_paid,
         total_income_planned=income_planned,
@@ -687,14 +693,10 @@ def list_designs_for_project_picker(
 ):
     """Danh sách bản thiết kế 3D kèm diện tích sàn & dự toán tự tính theo đơn giá hiệu lực của Công ty."""
     owner_id = _owner_scope(current_user)
+    # Cô lập dữ liệu tuyệt đối: Company Admin CHỈ thấy bản thiết kế của chính tài khoản mình
     query = db.query(HouseDesign)
     if current_user.role != "ADMIN":
-        query = query.filter(
-            or_(
-                HouseDesign.user_id == owner_id,
-                HouseDesign.is_public.is_(True),
-            )
-        )
+        query = query.filter(HouseDesign.user_id == owner_id)
     if q.strip():
         query = query.filter(HouseDesign.name.ilike(f"%{q.strip()}%"))
     rows = query.order_by(HouseDesign.updated_at.desc()).limit(30).all()

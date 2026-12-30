@@ -364,6 +364,8 @@ class ProjectFinanceSummaryOut(BaseModel):
     approved_variation_net: float = 0.0
     adjusted_contract_value: float = 0.0
     pending_variation_count: int = 0
+    variation_income_paid: float = 0.0
+    variation_remaining: float = 0.0
     estimated_cost: float = 0.0
     total_income_paid: float = 0.0
     total_income_planned: float = 0.0

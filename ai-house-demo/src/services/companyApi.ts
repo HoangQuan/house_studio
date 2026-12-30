@@ -315,6 +315,8 @@ export interface ProjectFinanceSummary {
   approved_variation_net: number;
   adjusted_contract_value: number;
   pending_variation_count: number;
+  variation_income_paid?: number;
+  variation_remaining?: number;
   estimated_cost: number;
   total_income_paid: number;
   total_income_planned: number;
@@ -664,19 +666,20 @@ export async function adminCancelSubscription(subId: string): Promise<void> {
 
 // Company Portal APIs
 export async function fetchCompanyDashboard(): Promise<CompanyDashboardData> {
-  const res = await fetch(`${API_BASE}/api/v1/company/dashboard`, { headers: authHeaders() });
+  const res = await fetch(`${API_BASE}/api/v1/company/dashboard`, { headers: authHeaders(), cache: 'no-store' });
   return handleApiResponse(res);
 }
 
 export async function fetchCompanyContacts(role = 'all', q = ''): Promise<MyContactItem[]> {
   const params = new URLSearchParams({ role, q });
-  const res = await fetch(`${API_BASE}/api/v1/company/contacts?${params}`, { headers: authHeaders() });
+  const res = await fetch(`${API_BASE}/api/v1/company/contacts?${params}`, { headers: authHeaders(), cache: 'no-store' });
   return handleApiResponse(res);
 }
 
 export async function searchRegisteredUsers(q: string): Promise<UserSearchCandidate[]> {
   const res = await fetch(`${API_BASE}/api/v1/company/contacts/search-users?q=${encodeURIComponent(q)}`, {
     headers: authHeaders(),
+    cache: 'no-store',
   });
   return handleApiResponse(res);
 }
@@ -710,18 +713,19 @@ export async function deleteCompanyContact(id: string): Promise<void> {
 export async function fetchDesignPicker(q = ''): Promise<DesignPickerItem[]> {
   const res = await fetch(`${API_BASE}/api/v1/company/designs-picker?q=${encodeURIComponent(q)}`, {
     headers: authHeaders(),
+    cache: 'no-store',
   });
   return handleApiResponse(res);
 }
 
 export async function fetchCompanyProjects(statusFilter = 'all', q = ''): Promise<ConstructionProjectSummary[]> {
   const params = new URLSearchParams({ status_filter: statusFilter, q });
-  const res = await fetch(`${API_BASE}/api/v1/company/projects?${params}`, { headers: authHeaders() });
+  const res = await fetch(`${API_BASE}/api/v1/company/projects?${params}`, { headers: authHeaders(), cache: 'no-store' });
   return handleApiResponse(res);
 }
 
 export async function fetchProjectDetail(projectId: string): Promise<ConstructionProjectDetail> {
-  const res = await fetch(`${API_BASE}/api/v1/company/projects/${projectId}`, { headers: authHeaders() });
+  const res = await fetch(`${API_BASE}/api/v1/company/projects/${projectId}`, { headers: authHeaders(), cache: 'no-store' });
   return handleApiResponse(res);
 }
 
@@ -924,7 +928,7 @@ export async function deleteProjectTransaction(projectId: string, txId: string):
 }
 
 export async function fetchCompanyPricing(): Promise<CompanyPricingListResponse> {
-  const res = await fetch(`${API_BASE}/api/v1/company/pricing`, { headers: authHeaders() });
+  const res = await fetch(`${API_BASE}/api/v1/company/pricing`, { headers: authHeaders(), cache: 'no-store' });
   return handleApiResponse(res);
 }
 
@@ -1088,6 +1092,7 @@ export async function fetchMyHomeProjects(): Promise<ClientProjectCard[]> {
 export async function fetchCompanyCatalog(): Promise<CompanyCatalogListResponse> {
   const res = await fetch(`${API_BASE}/api/v1/company/catalog`, {
     headers: authHeaders(),
+    cache: 'no-store',
   });
   return handleApiResponse(res);
 }
