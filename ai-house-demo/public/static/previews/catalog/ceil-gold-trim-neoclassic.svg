@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 120" width="140" height="120">
+  <rect width="140" height="120" rx="10" fill="#F5EFE6"/>
+  <!-- Outer stepped gypsum soffit -->
+  <rect x="10" y="10" width="120" height="100" rx="6" fill="#EFE7DA" stroke="#D6C7B2" stroke-width="1.5"/>
+  <!-- Warm LED cove glow -->
+  <rect x="22" y="21" width="96" height="78" rx="4" fill="#FAF7F2" stroke="#FCD34D" stroke-width="4" opacity="0.9"/>
+  <!-- Outer brushed-gold metallic trim frame -->
+  <rect x="22" y="21" width="96" height="78" rx="3" fill="none" stroke="#C99B3B" stroke-width="2.6"/>
+  <!-- Inner neoclassical gold molding frame -->
+  <rect x="35" y="33" width="70" height="54" rx="2" fill="none" stroke="#D4AF5A" stroke-width="2"/>
+  <!-- 4 corner gold rosettes -->
+  <rect x="31" y="29" width="8" height="8" rx="1" fill="#D4AF5A"/>
+  <rect x="101" y="29" width="8" height="8" rx="1" fill="#D4AF5A"/>
+  <rect x="31" y="83" width="8" height="8" rx="1" fill="#D4AF5A"/>
+  <rect x="101" y="83" width="8" height="8" rx="1" fill="#D4AF5A"/>
+  <!-- Subtle center medallion -->
+  <circle cx="70" cy="60" r="8" fill="none" stroke="#D4AF5A" stroke-width="1.8"/>
+  <circle cx="70" cy="60" r="3" fill="#FDE68A"/>
+</svg>

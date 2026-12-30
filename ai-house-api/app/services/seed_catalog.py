@@ -25,6 +25,7 @@ def _asset(
     default_color: str,
     sort_order: int,
     metadata: Dict[str, Any] | None = None,
+    thumbnail_url: str | None = None,
 ) -> Dict[str, Any]:
     return {
         "slug": slug,
@@ -34,7 +35,7 @@ def _asset(
         "name": name,
         "description": description,
         "icon": icon,
-        "thumbnail_url": f"/static/previews/catalog/{slug}.svg",
+        "thumbnail_url": thumbnail_url or f"/static/previews/catalog/{slug}.svg",
         "default_color": default_color,
         "metadata_json": metadata or {},
         "sort_order": sort_order,
@@ -281,10 +282,10 @@ DEFAULT_CATALOG_ASSETS: List[Dict[str, Any]] = [
     _asset("ceil-tray-led", "ceiling", "finish", "tray-led", "Trần giật cấp hắt LED", "Ánh sáng hắt khe sang trọng", "💡", "#EFECE4", 81),
     _asset("ceil-wood-slat", "ceiling", "finish", "wood-slat", "Trần lam gỗ ấm áp", "Phong cách nhiệt đới / Japandi", "🪵", "#B68C5F", 82),
     _asset("ceil-coffered", "ceiling", "finish", "coffered", "Trần ô phào Tân cổ điển", "Tạo chiều sâu sang trọng cho phòng khách lớn", "🏛️", "#F2ECE1", 83),
-    _asset("ceil-linear-magnetic", "ceiling", "finish", "linear-magnetic", "Trần Ray nam châm & LED tuyến tính", "Hệ ray nam châm đen mờ âm trần kết hợp dải LED & đèn rọi hiện đại", "⚡", "#181C22", 84, {"access_tier": "paid"}),
-    _asset("ceil-gold-trim-neoclassic", "ceiling", "finish", "gold-trim-neoclassic", "Trần Tân cổ điển chỉ vàng Luxury", "Giật cấp hắt LED viền chỉ kim loại mạ vàng đồng 2 lớp đẳng cấp", "👑", "#D4AF5A", 85, {"access_tier": "paid"}),
-    _asset("ceil-starry-sky", "ceiling", "finish", "starry-sky", "Trần sao băng hắt sáng", "Trần tối sâu điểm xuyết 48 điểm sợi quang ánh sao kết hợp khe hắt LED", "🌌", "#0B1324", 86, {"access_tier": "paid"}),
-    _asset("ceil-curved-wave-led", "ceiling", "finish", "curved-wave-led", "Trần vòm giật cấp LED uốn", "Vòng giật cấp elip mềm mại kèm dải LED halo & viền chỉ vàng champagne", "✨", "#EFECE4", 87, {"access_tier": "paid"}),
+    _asset("ceil-linear-magnetic", "ceiling", "finish", "linear-magnetic", "Trần Ray nam châm & LED tuyến tính", "Hệ ray nam châm đen mờ âm trần kết hợp dải LED & đèn rọi hiện đại", "⚡", "#181C22", 84, {"access_tier": "paid"}, "/static/previews/catalog/ceil-linear-magnetic.webp"),
+    _asset("ceil-gold-trim-neoclassic", "ceiling", "finish", "gold-trim-neoclassic", "Trần Tân cổ điển chỉ vàng Luxury", "Giật cấp hắt LED viền chỉ kim loại mạ vàng đồng 2 lớp đẳng cấp", "👑", "#D4AF5A", 85, {"access_tier": "paid"}, "/static/previews/catalog/ceil-gold-trim-neoclassic.webp"),
+    _asset("ceil-starry-sky", "ceiling", "finish", "starry-sky", "Trần sao băng hắt sáng", "Trần tối sâu điểm xuyết 48 điểm sợi quang ánh sao kết hợp khe hắt LED", "🌌", "#0B1324", 86, {"access_tier": "paid"}, "/static/previews/catalog/ceil-starry-sky.webp"),
+    _asset("ceil-curved-wave-led", "ceiling", "finish", "curved-wave-led", "Trần vòm giật cấp LED uốn", "Vòng giật cấp elip mềm mại kèm dải LED halo & viền chỉ vàng champagne", "✨", "#EFECE4", 87, {"access_tier": "paid"}, "/static/previews/catalog/ceil-curved-wave-led.webp"),
 
     # ==================== 8. MẶT TIỀN NGHỆ THUẬT TƯƠNG TÁC (10 mẫu tham số) ====================
     _asset(
@@ -550,19 +551,24 @@ def seed_default_catalog(db: "Session", overwrite: bool = False) -> int:
             for k, v in item.items():
                 setattr(existing, k, v)
             inserted_or_updated += 1
-        elif unit_info:
-            # Non-destructively backfill seamless unit texture & real-world repeat meters if Admin hasn't set them yet
-            meta = dict(existing.metadata_json or {})
-            changed = False
-            if not meta.get("texture_url"):
-                meta["texture_url"] = unit_info[0]
-                changed = True
-            if not meta.get("texture_repeat_m"):
-                meta["texture_repeat_m"] = unit_info[1]
-                changed = True
-            if changed:
-                existing.metadata_json = meta
+        else:
+            # Non-destructively upgrade SVG placeholder thumbnail to real WebP/JPG photo when available
+            if _is_raster_url(item.get("thumbnail_url")) and not _is_raster_url(existing.thumbnail_url):
+                existing.thumbnail_url = item["thumbnail_url"]
                 inserted_or_updated += 1
+            if unit_info:
+                # Non-destructively backfill seamless unit texture & real-world repeat meters if Admin hasn't set them yet
+                meta = dict(existing.metadata_json or {})
+                changed = False
+                if not meta.get("texture_url"):
+                    meta["texture_url"] = unit_info[0]
+                    changed = True
+                if not meta.get("texture_repeat_m"):
+                    meta["texture_repeat_m"] = unit_info[1]
+                    changed = True
+                if changed:
+                    existing.metadata_json = meta
+                    inserted_or_updated += 1
     # Also ensure any custom surface materials (e.g. Admin-created "Mẫu mới" wallpapers/floor_tiles) have a clean 2-decimal texture_repeat_m
     surface_rows = (
         db.query(CatalogAsset)

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 120" width="140" height="120">
+  <rect width="140" height="120" rx="10" fill="#F5F2EB"/>
+  <rect x="10" y="10" width="120" height="100" rx="6" fill="#FAF8F4" stroke="#D6D3CD" stroke-width="1.4"/>
+  <!-- Outer sculptural elliptical gypsum cove -->
+  <ellipse cx="70" cy="60" rx="48" ry="37" fill="#EFECE4" stroke="#D6CFC2" stroke-width="5"/>
+  <!-- Outer warm LED halo -->
+  <ellipse cx="70" cy="60" rx="44" ry="33" fill="none" stroke="#FBBF24" stroke-width="2.6"/>
+  <!-- Inner champagne-gold inlay ring -->
+  <ellipse cx="70" cy="60" rx="29" ry="21" fill="#FBF9F5" stroke="#D4AF6A" stroke-width="2.4"/>
+  <!-- Inner warm LED halo -->
+  <ellipse cx="70" cy="60" rx="25" ry="17.5" fill="none" stroke="#FDE68A" stroke-width="2"/>
+  <circle cx="70" cy="60" r="4" fill="#F59E0B" opacity="0.85"/>
+</svg>

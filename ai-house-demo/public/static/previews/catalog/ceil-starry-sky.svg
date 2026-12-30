@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 120" width="140" height="120">
+  <rect width="140" height="120" rx="10" fill="#ECE9E2"/>
+  <!-- Stepped gypsum perimeter tray with warm LED cove -->
+  <rect x="10" y="10" width="120" height="100" rx="6" fill="#F5F2EB" stroke="#CBD5E1" stroke-width="1.2"/>
+  <rect x="20" y="19" width="100" height="82" rx="5" fill="#0B1324" stroke="#FBBF24" stroke-width="3.2"/>
+  <!-- Shimmering fiber-optic stars -->
+  <circle cx="34" cy="33" r="1.8" fill="#FFFFFF"/>
+  <circle cx="52" cy="29" r="2.5" fill="#FDE68A"/>
+  <circle cx="70" cy="38" r="1.5" fill="#E0F2FE"/>
+  <circle cx="92" cy="31" r="2.2" fill="#FFFFFF"/>
+  <circle cx="106" cy="44" r="1.6" fill="#FBBF24"/>
+  <circle cx="42" cy="52" r="2.4" fill="#E0F2FE"/>
+  <circle cx="62" cy="56" r="1.6" fill="#FFFFFF"/>
+  <circle cx="80" cy="51" r="2.6" fill="#FDE68A"/>
+  <circle cx="102" cy="63" r="1.8" fill="#FFFFFF"/>
+  <circle cx="33" cy="74" r="1.5" fill="#FBBF24"/>
+  <circle cx="50" cy="78" r="2.2" fill="#FFFFFF"/>
+  <circle cx="68" cy="72" r="1.8" fill="#E0F2FE"/>
+  <circle cx="88" cy="81" r="2.4" fill="#FDE68A"/>
+  <circle cx="107" cy="86" r="1.6" fill="#FFFFFF"/>
+  <circle cx="44" cy="89" r="1.4" fill="#E0F2FE"/>
+  <circle cx="75" cy="90" r="1.5" fill="#FFFFFF"/>
+</svg>

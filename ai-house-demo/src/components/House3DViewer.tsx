@@ -15290,19 +15290,34 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                             { key: 'def-flat-gypsum', kind: 'flat-gypsum', lbl: 'Thạch cao phẳng', thumb: resolveCatalogThumb(['ceil-flat-gypsum', 'flat-gypsum'], '/static/previews/catalog/ceil-flat-gypsum.svg'), tier: 'free' },
                             { key: 'def-wood-slat', kind: 'wood-slat', lbl: 'Trần lam gỗ', thumb: resolveCatalogThumb(['ceil-wood-slat', 'wood-slat'], '/static/previews/catalog/ceil-wood-slat.svg'), tier: 'free' },
                             { key: 'def-coffered', kind: 'coffered', lbl: 'Phào chỉ Cổ điển', thumb: resolveCatalogThumb(['ceil-coffered', 'coffered'], '/static/previews/catalog/ceil-coffered.svg'), tier: 'free' },
-                            { key: 'def-linear-magnetic', kind: 'linear-magnetic', lbl: 'Ray nam châm LED', thumb: resolveCatalogThumb(['ceil-linear-magnetic', 'linear-magnetic'], '/static/previews/catalog/ceil-tray-led.svg'), tier: 'paid' },
-                            { key: 'def-gold-trim-neoclassic', kind: 'gold-trim-neoclassic', lbl: 'Tân cổ điển chỉ vàng', thumb: resolveCatalogThumb(['ceil-gold-trim-neoclassic', 'gold-trim-neoclassic'], '/static/previews/catalog/ceil-coffered.svg'), tier: 'paid' },
-                            { key: 'def-starry-sky', kind: 'starry-sky', lbl: 'Trần sao băng LED', thumb: resolveCatalogThumb(['ceil-starry-sky', 'starry-sky'], '/static/previews/catalog/ceil-tray-led.svg'), tier: 'paid' },
-                            { key: 'def-curved-wave-led', kind: 'curved-wave-led', lbl: 'Trần vòm LED uốn', thumb: resolveCatalogThumb(['ceil-curved-wave-led', 'curved-wave-led'], '/static/previews/catalog/ceil-tray-led.svg'), tier: 'paid' },
+                            { key: 'def-linear-magnetic', kind: 'linear-magnetic', lbl: 'Ray nam châm LED', thumb: '/static/previews/catalog/ceil-linear-magnetic.webp', tier: 'paid' },
+                            { key: 'def-gold-trim-neoclassic', kind: 'gold-trim-neoclassic', lbl: 'Tân cổ điển chỉ vàng', thumb: '/static/previews/catalog/ceil-gold-trim-neoclassic.webp', tier: 'paid' },
+                            { key: 'def-starry-sky', kind: 'starry-sky', lbl: 'Trần sao băng LED', thumb: '/static/previews/catalog/ceil-starry-sky.webp', tier: 'paid' },
+                            { key: 'def-curved-wave-led', kind: 'curved-wave-led', lbl: 'Trần vòm LED uốn', thumb: '/static/previews/catalog/ceil-curved-wave-led.webp', tier: 'paid' },
                           ];
+                          const proCeilingPhotoMap: Partial<Record<CeilingStyle, string>> = {
+                            'linear-magnetic': '/static/previews/catalog/ceil-linear-magnetic.webp',
+                            'gold-trim-neoclassic': '/static/previews/catalog/ceil-gold-trim-neoclassic.webp',
+                            'starry-sky': '/static/previews/catalog/ceil-starry-sky.webp',
+                            'curved-wave-led': '/static/previews/catalog/ceil-curved-wave-led.webp',
+                          };
                           const dbCeilings = liveCatalogAssets.filter((a) => a.asset_type === 'ceiling' && a.kind);
-                          const dbMapped = dbCeilings.map((a) => ({
-                            key: a.id || a.slug || `ceil-${a.kind}-${a.name}`,
-                            kind: a.kind as CeilingStyle,
-                            lbl: a.name,
-                            thumb: a.thumbnail_url || resolveCatalogThumb([a.slug, `ceil-${a.kind}`, a.kind], `/static/previews/catalog/ceil-${a.kind}.svg`),
-                            tier: getAssetAccessTier(a),
-                          }));
+                          const dbMapped = dbCeilings.map((a) => {
+                            const kind = a.kind as CeilingStyle;
+                            const rawThumb = a.thumbnail_url || '';
+                            const photoFallback = proCeilingPhotoMap[kind];
+                            const thumb =
+                              photoFallback && (!rawThumb || rawThumb.endsWith('.svg'))
+                                ? photoFallback
+                                : rawThumb || resolveCatalogThumb([a.slug, `ceil-${a.kind}`, a.kind], `/static/previews/catalog/ceil-${a.kind}.svg`);
+                            return {
+                              key: a.id || a.slug || `ceil-${a.kind}-${a.name}`,
+                              kind,
+                              lbl: a.name,
+                              thumb,
+                              tier: getAssetAccessTier(a),
+                            };
+                          });
                           const dbKindSet = new Set(dbMapped.map((d) => d.kind));
                           const list =
                             dbMapped.length > 0

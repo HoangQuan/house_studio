@@ -258,6 +258,52 @@ def _render_catalog_asset_svg(asset: Dict[str, Any]) -> str:
                 '<line x1="22" y1="64" x2="116" y2="64" stroke="#F59E0B" stroke-width="1.8"/>'
                 '<rect x="42" y="72" width="56" height="32" fill="#334155" opacity="0.82"/>'
             )
+    elif asset_type == "ceiling" and kind == "linear-magnetic":
+        body = (
+            '<rect x="12" y="12" width="116" height="96" rx="6" fill="#FAF9F6" stroke="#CBD5E1" stroke-width="1.5"/>'
+            '<rect x="26" y="24" width="88" height="72" rx="2" fill="none" stroke="#181C22" stroke-width="6"/>'
+            '<rect x="26" y="24" width="88" height="72" rx="2" fill="none" stroke="#FDE68A" stroke-width="2.2"/>'
+            '<line x1="26" y1="60" x2="114" y2="60" stroke="#181C22" stroke-width="5.5"/>'
+            '<line x1="36" y1="60" x2="104" y2="60" stroke="#FEF08A" stroke-width="2"/>'
+            '<circle cx="48" cy="24" r="4.5" fill="#111827" stroke="#F59E0B" stroke-width="1.2"/>'
+            '<circle cx="92" cy="24" r="4.5" fill="#111827" stroke="#F59E0B" stroke-width="1.2"/>'
+            '<circle cx="48" cy="96" r="4.5" fill="#111827" stroke="#F59E0B" stroke-width="1.2"/>'
+            '<circle cx="92" cy="96" r="4.5" fill="#111827" stroke="#F59E0B" stroke-width="1.2"/>'
+        )
+    elif asset_type == "ceiling" and kind == "gold-trim-neoclassic":
+        body = (
+            '<rect x="10" y="10" width="120" height="100" rx="6" fill="#EFE7DA" stroke="#D6C7B2" stroke-width="1.5"/>'
+            '<rect x="22" y="21" width="96" height="78" rx="4" fill="#FAF7F2" stroke="#FCD34D" stroke-width="4" opacity="0.9"/>'
+            '<rect x="22" y="21" width="96" height="78" rx="3" fill="none" stroke="#C99B3B" stroke-width="2.6"/>'
+            '<rect x="35" y="33" width="70" height="54" rx="2" fill="none" stroke="#D4AF5A" stroke-width="2"/>'
+            '<rect x="31" y="29" width="8" height="8" rx="1" fill="#D4AF5A"/>'
+            '<rect x="101" y="29" width="8" height="8" rx="1" fill="#D4AF5A"/>'
+            '<rect x="31" y="83" width="8" height="8" rx="1" fill="#D4AF5A"/>'
+            '<rect x="101" y="83" width="8" height="8" rx="1" fill="#D4AF5A"/>'
+            '<circle cx="70" cy="60" r="8" fill="none" stroke="#D4AF5A" stroke-width="1.8"/>'
+            '<circle cx="70" cy="60" r="3" fill="#FDE68A"/>'
+        )
+    elif asset_type == "ceiling" and kind == "starry-sky":
+        body = (
+            '<rect x="10" y="10" width="120" height="100" rx="6" fill="#F5F2EB" stroke="#CBD5E1" stroke-width="1.2"/>'
+            '<rect x="20" y="19" width="100" height="82" rx="5" fill="#0B1324" stroke="#FBBF24" stroke-width="3.2"/>'
+            '<circle cx="34" cy="33" r="1.8" fill="#FFFFFF"/><circle cx="52" cy="29" r="2.5" fill="#FDE68A"/>'
+            '<circle cx="70" cy="38" r="1.5" fill="#E0F2FE"/><circle cx="92" cy="31" r="2.2" fill="#FFFFFF"/>'
+            '<circle cx="106" cy="44" r="1.6" fill="#FBBF24"/><circle cx="42" cy="52" r="2.4" fill="#E0F2FE"/>'
+            '<circle cx="62" cy="56" r="1.6" fill="#FFFFFF"/><circle cx="80" cy="51" r="2.6" fill="#FDE68A"/>'
+            '<circle cx="102" cy="63" r="1.8" fill="#FFFFFF"/><circle cx="33" cy="74" r="1.5" fill="#FBBF24"/>'
+            '<circle cx="50" cy="78" r="2.2" fill="#FFFFFF"/><circle cx="68" cy="72" r="1.8" fill="#E0F2FE"/>'
+            '<circle cx="88" cy="81" r="2.4" fill="#FDE68A"/><circle cx="107" cy="86" r="1.6" fill="#FFFFFF"/>'
+        )
+    elif asset_type == "ceiling" and kind == "curved-wave-led":
+        body = (
+            '<rect x="10" y="10" width="120" height="100" rx="6" fill="#FAF8F4" stroke="#D6D3CD" stroke-width="1.4"/>'
+            '<ellipse cx="70" cy="60" rx="48" ry="37" fill="#EFECE4" stroke="#D6CFC2" stroke-width="5"/>'
+            '<ellipse cx="70" cy="60" rx="44" ry="33" fill="none" stroke="#FBBF24" stroke-width="2.6"/>'
+            '<ellipse cx="70" cy="60" rx="29" ry="21" fill="#FBF9F5" stroke="#D4AF6A" stroke-width="2.4"/>'
+            '<ellipse cx="70" cy="60" rx="25" ry="17.5" fill="none" stroke="#FDE68A" stroke-width="2"/>'
+            '<circle cx="70" cy="60" r="4" fill="#F59E0B" opacity="0.85"/>'
+        )
     elif asset_type in ("wallpaper", "floor_tile", "ceiling"):
         body = (
             f'<rect x="20" y="20" width="100" height="80" rx="6" fill="{color}" stroke="#94A3B8" stroke-width="1.5"/>'
