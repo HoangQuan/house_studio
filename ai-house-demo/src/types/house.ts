@@ -72,7 +72,15 @@ export type RoomAction =
   | { action: 'swap'; floor?: number; labelA: string; labelB: string }
   | { action: 'set_floor_rooms'; floor: number; rooms: Array<{ type: RoomType; label: string; weight?: number }> };
 export type FloorTileType = 'ceramic-cream' | 'marble-white' | 'marble-grey' | 'terrazzo' | 'wood-oak';
-export type CeilingStyle = 'flat-gypsum' | 'tray-led' | 'wood-slat' | 'coffered';
+export type CeilingStyle =
+  | 'flat-gypsum'
+  | 'tray-led'
+  | 'wood-slat'
+  | 'coffered'
+  | 'linear-magnetic'
+  | 'gold-trim-neoclassic'
+  | 'starry-sky'
+  | 'curved-wave-led';
 export type WallpaperPattern = 'none' | 'vertical-wood' | 'botanical' | 'geometric-gold' | 'linen-weave' | 'brick-white';
 export type SofaStyle = 'modern' | 'l-shape' | 'minimal';
 export type BedStyle = 'modern' | 'luxury' | 'minimal' | 'bunk';

@@ -281,6 +281,10 @@ DEFAULT_CATALOG_ASSETS: List[Dict[str, Any]] = [
     _asset("ceil-tray-led", "ceiling", "finish", "tray-led", "Trần giật cấp hắt LED", "Ánh sáng hắt khe sang trọng", "💡", "#EFECE4", 81),
     _asset("ceil-wood-slat", "ceiling", "finish", "wood-slat", "Trần lam gỗ ấm áp", "Phong cách nhiệt đới / Japandi", "🪵", "#B68C5F", 82),
     _asset("ceil-coffered", "ceiling", "finish", "coffered", "Trần ô phào Tân cổ điển", "Tạo chiều sâu sang trọng cho phòng khách lớn", "🏛️", "#F2ECE1", 83),
+    _asset("ceil-linear-magnetic", "ceiling", "finish", "linear-magnetic", "Trần Ray nam châm & LED tuyến tính", "Hệ ray nam châm đen mờ âm trần kết hợp dải LED & đèn rọi hiện đại", "⚡", "#181C22", 84, {"access_tier": "paid"}),
+    _asset("ceil-gold-trim-neoclassic", "ceiling", "finish", "gold-trim-neoclassic", "Trần Tân cổ điển chỉ vàng Luxury", "Giật cấp hắt LED viền chỉ kim loại mạ vàng đồng 2 lớp đẳng cấp", "👑", "#D4AF5A", 85, {"access_tier": "paid"}),
+    _asset("ceil-starry-sky", "ceiling", "finish", "starry-sky", "Trần sao băng hắt sáng", "Trần tối sâu điểm xuyết 48 điểm sợi quang ánh sao kết hợp khe hắt LED", "🌌", "#0B1324", 86, {"access_tier": "paid"}),
+    _asset("ceil-curved-wave-led", "ceiling", "finish", "curved-wave-led", "Trần vòm giật cấp LED uốn", "Vòng giật cấp elip mềm mại kèm dải LED halo & viền chỉ vàng champagne", "✨", "#EFECE4", 87, {"access_tier": "paid"}),
 
     # ==================== 8. MẶT TIỀN NGHỆ THUẬT TƯƠNG TÁC (10 mẫu tham số) ====================
     _asset(

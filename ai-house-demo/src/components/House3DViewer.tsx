@@ -3970,13 +3970,21 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           rawCuts: number[]
         ) => {
           const validCuts = rawCuts.filter((c) => c > minC + 0.45 && c < maxC - 0.45);
-          const pts = Array.from(new Set([minC, ...validCuts, maxC].map((v) => Math.round(v * 20) / 20))).sort((a, b) => a - b);
+          const sortedRaw = Array.from(new Set([minC, ...validCuts, maxC].map((v) => Math.round(v * 20) / 20))).sort((a, b) => a - b);
+          // Merge close cut points (< 0.22m apart, e.g. 10cm partition gap between adjacent rooms) so we NEVER skip a sliver and leave a vertical sky-gap in the exterior wall!
+          const pts: number[] = [sortedRaw[0]];
+          for (let i = 1; i < sortedRaw.length - 1; i++) {
+            if (sortedRaw[i] - pts[pts.length - 1] >= 0.22 && sortedRaw[sortedRaw.length - 1] - sortedRaw[i] >= 0.22) {
+              pts.push(sortedRaw[i]);
+            }
+          }
+          pts.push(sortedRaw[sortedRaw.length - 1]);
 
           for (let ci = 0; ci < pts.length - 1; ci++) {
             const c1 = pts[ci];
             const c2 = pts[ci + 1];
             const fullSegLen = c2 - c1;
-            if (fullSegLen < 0.15) continue;
+            if (fullSegLen < 0.05) continue;
             const segMid = (c1 + c2) / 2;
             const segId = `ext-f${f + 1}-${sideKey}-${ci}`;
             const wCust = wallCustomsMap[segId];
@@ -5227,6 +5235,175 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               const bz = fCz - ceilD / 2 + (ceilD / beamCountZ) * iz;
               addBox(houseGroup, ceilW, 0.13, 0.14, fCx, ceilY - 0.075, bz, ceilingSoffitMat, undefined, 'ceiling');
             }
+          } else if (cStyle === 'linear-magnetic') {
+            // [PRO] Ultra-Modern Architectural Magnetic Track & Linear LED Channels
+            const trackMat = new THREE.MeshStandardMaterial({ color: '#181C22', roughness: 0.32, metalness: 0.72 });
+            const insetW = Math.max(0.9, ceilW - Math.min(1.1, ceilW * 0.24));
+            const insetD = Math.max(1.2, ceilD - Math.min(1.4, ceilD * 0.22));
+            const trY = ceilY - 0.026;
+            const ledStripY = ceilY - 0.032;
+            // Outer magnetic track rectangle (matte black channels)
+            addBox(houseGroup, insetW, 0.028, 0.055, fCx, trY, fCz + insetD / 2, trackMat, undefined, 'ceiling');
+            addBox(houseGroup, insetW, 0.028, 0.055, fCx, trY, fCz - insetD / 2, trackMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.055, 0.028, insetD, fCx - insetW / 2, trY, fCz, trackMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.055, 0.028, insetD, fCx + insetW / 2, trY, fCz, trackMat, undefined, 'ceiling');
+            // Slim glowing linear LED diffusers tucked inside the magnetic tracks
+            addBox(houseGroup, insetW - 0.1, 0.012, 0.022, fCx, ledStripY, fCz + insetD / 2, bulbEmissiveMat, undefined, 'ceiling');
+            addBox(houseGroup, insetW - 0.1, 0.012, 0.022, fCx, ledStripY, fCz - insetD / 2, bulbEmissiveMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.022, 0.012, insetD - 0.1, fCx - insetW / 2, ledStripY, fCz, bulbEmissiveMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.022, 0.012, insetD - 0.1, fCx + insetW / 2, ledStripY, fCz, bulbEmissiveMat, undefined, 'ceiling');
+            // Cross-beam linear accent channels + cylindrical magnetic spotlights
+            const crossCount = Math.max(1, Math.min(3, Math.round(insetD / 3.8)));
+            for (let k = 1; k <= crossCount; k++) {
+              const czLine = fCz - insetD / 2 + (insetD / (crossCount + 1)) * k;
+              addBox(houseGroup, insetW, 0.026, 0.048, fCx, trY, czLine, trackMat, undefined, 'ceiling');
+              addBox(houseGroup, insetW * 0.72, 0.012, 0.02, fCx, ledStripY, czLine, bulbEmissiveMat, undefined, 'ceiling');
+            }
+            ([-insetW * 0.3, insetW * 0.3] as const).forEach((sx) => {
+              ([-insetD / 2, insetD / 2] as const).forEach((sz) => {
+                const spot = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.095, 14), trackMat);
+                spot.position.set(fCx + sx, trY - 0.048, fCz + sz);
+                spot.userData.interiorObject = 'ceiling';
+                houseGroup.add(spot);
+              });
+            });
+          } else if (cStyle === 'gold-trim-neoclassic') {
+            // [PRO] Neoclassical Luxury Stepped Ceiling with Brushed-Gold Trim & Warm Cove LED
+            const goldTrimMat = new THREE.MeshStandardMaterial({
+              color: '#D4AF5A',
+              roughness: 0.22,
+              metalness: 0.88,
+            });
+            const borderW = Math.min(0.68, ceilW * 0.15);
+            const dropH = 0.13;
+            const dropY = ceilY - dropH / 2 - 0.01;
+            // Perimeter stepped gypsum tray
+            addBox(houseGroup, ceilW, dropH, borderW, fCx, dropY, fCz + ceilD / 2 - borderW / 2, ceilingSoffitMat, undefined, 'ceiling');
+            addBox(houseGroup, ceilW, dropH, borderW, fCx, dropY, fCz - ceilD / 2 + borderW / 2, ceilingSoffitMat, undefined, 'ceiling');
+            addBox(houseGroup, borderW, dropH, ceilD - borderW * 2, fCx - ceilW / 2 + borderW / 2, dropY, fCz, ceilingSoffitMat, undefined, 'ceiling');
+            addBox(houseGroup, borderW, dropH, ceilD - borderW * 2, fCx + ceilW / 2 - borderW / 2, dropY, fCz, ceilingSoffitMat, undefined, 'ceiling');
+
+            const innerW = Math.max(0.8, ceilW - borderW * 2);
+            const innerD = Math.max(0.8, ceilD - borderW * 2);
+            // Warm hidden LED cove strip
+            const ledY = ceilY - 0.045;
+            addBox(houseGroup, innerW, 0.024, 0.032, fCx, ledY, fCz + innerD / 2, bulbEmissiveMat, undefined, 'ceiling');
+            addBox(houseGroup, innerW, 0.024, 0.032, fCx, ledY, fCz - innerD / 2, bulbEmissiveMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.032, 0.024, innerD, fCx - innerW / 2, ledY, fCz, bulbEmissiveMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.032, 0.024, innerD, fCx + innerW / 2, ledY, fCz, bulbEmissiveMat, undefined, 'ceiling');
+
+            // Double brushed-gold trim frames (outer soffit edge + recessed inner molding)
+            const goldOuterY = ceilY - dropH - 0.012;
+            const g1W = innerW + 0.14;
+            const g1D = innerD + 0.14;
+            addBox(houseGroup, g1W, 0.024, 0.036, fCx, goldOuterY, fCz + g1D / 2, goldTrimMat, undefined, 'ceiling');
+            addBox(houseGroup, g1W, 0.024, 0.036, fCx, goldOuterY, fCz - g1D / 2, goldTrimMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.036, 0.024, g1D, fCx - g1W / 2, goldOuterY, fCz, goldTrimMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.036, 0.024, g1D, fCx + g1W / 2, goldOuterY, fCz, goldTrimMat, undefined, 'ceiling');
+
+            const g2W = Math.max(0.5, innerW * 0.72);
+            const g2D = Math.max(0.5, innerD * 0.76);
+            const goldInnerY = ceilY - 0.024;
+            addBox(houseGroup, g2W, 0.018, 0.028, fCx, goldInnerY, fCz + g2D / 2, goldTrimMat, undefined, 'ceiling');
+            addBox(houseGroup, g2W, 0.018, 0.028, fCx, goldInnerY, fCz - g2D / 2, goldTrimMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.028, 0.018, g2D, fCx - g2W / 2, goldInnerY, fCz, goldTrimMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.028, 0.018, g2D, fCx + g2W / 2, goldInnerY, fCz, goldTrimMat, undefined, 'ceiling');
+            // Corner gold square medallions
+            ([-1, 1] as const).forEach((sx) => {
+              ([-1, 1] as const).forEach((sz) => {
+                addBox(houseGroup, 0.12, 0.026, 0.12, fCx + sx * (g2W / 2), goldInnerY - 0.004, fCz + sz * (g2D / 2), goldTrimMat, undefined, 'ceiling');
+              });
+            });
+          } else if (cStyle === 'starry-sky') {
+            // [PRO] Luxury Fiber-Optic Starry Sky Ceiling with Indirect LED Cove Tray
+            const borderW = Math.min(0.62, ceilW * 0.14);
+            const dropH = 0.12;
+            const dropY = ceilY - dropH / 2 - 0.01;
+            const innerW = Math.max(0.8, ceilW - borderW * 2);
+            const innerD = Math.max(0.8, ceilD - borderW * 2);
+            // Perimeter soffit tray + warm LED cove
+            addBox(houseGroup, ceilW, dropH, borderW, fCx, dropY, fCz + ceilD / 2 - borderW / 2, ceilingSoffitMat, undefined, 'ceiling');
+            addBox(houseGroup, ceilW, dropH, borderW, fCx, dropY, fCz - ceilD / 2 + borderW / 2, ceilingSoffitMat, undefined, 'ceiling');
+            addBox(houseGroup, borderW, dropH, ceilD - borderW * 2, fCx - ceilW / 2 + borderW / 2, dropY, fCz, ceilingSoffitMat, undefined, 'ceiling');
+            addBox(houseGroup, borderW, dropH, ceilD - borderW * 2, fCx + ceilW / 2 - borderW / 2, dropY, fCz, ceilingSoffitMat, undefined, 'ceiling');
+
+            const ledY = ceilY - 0.045;
+            addBox(houseGroup, innerW, 0.024, 0.032, fCx, ledY, fCz + innerD / 2, bulbEmissiveMat, undefined, 'ceiling');
+            addBox(houseGroup, innerW, 0.024, 0.032, fCx, ledY, fCz - innerD / 2, bulbEmissiveMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.032, 0.024, innerD, fCx - innerW / 2, ledY, fCz, bulbEmissiveMat, undefined, 'ceiling');
+            addBox(houseGroup, 0.032, 0.024, innerD, fCx + innerW / 2, ledY, fCz, bulbEmissiveMat, undefined, 'ceiling');
+
+            // Deep midnight-velvet recessed sky panel
+            const skyPanelMat = new THREE.MeshStandardMaterial({ color: '#0B1324', roughness: 0.72, metalness: 0.12 });
+            addBox(houseGroup, innerW - 0.04, 0.022, innerD - 0.04, fCx, ceilY - 0.024, fCz, skyPanelMat, undefined, 'ceiling');
+
+            // Deterministic constellation of 48 glowing fiber-optic stars (warm gold + starlight white)
+            const starWhiteMat = new THREE.MeshStandardMaterial({
+              color: '#FFFFFF',
+              emissive: '#E0F2FE',
+              emissiveIntensity: isLightsOn ? 3.2 : 0.9,
+            });
+            const starGoldMat = new THREE.MeshStandardMaterial({
+              color: '#FEF3C7',
+              emissive: '#FBBF24',
+              emissiveIntensity: isLightsOn ? 2.8 : 0.7,
+            });
+            const starGeoSm = new THREE.SphereGeometry(0.014, 8, 8);
+            const starGeoLg = new THREE.SphereGeometry(0.024, 10, 10);
+            for (let s = 0; s < 48; s++) {
+              const rx = ((Math.sin(s * 12.9898 + 1.3) * 43758.5453) % 1 + 1) % 1;
+              const rz = ((Math.sin(s * 78.233 + 4.7) * 24634.6345) % 1 + 1) % 1;
+              const sx = fCx + (rx - 0.5) * (innerW - 0.28);
+              const sz = fCz + (rz - 0.5) * (innerD - 0.28);
+              const starMesh = new THREE.Mesh(
+                s % 5 === 0 ? starGeoLg : starGeoSm,
+                s % 3 === 0 ? starGoldMat : starWhiteMat
+              );
+              starMesh.position.set(sx, ceilY - 0.036, sz);
+              starMesh.userData.interiorObject = 'ceiling';
+              houseGroup.add(starMesh);
+            }
+          } else if (cStyle === 'curved-wave-led') {
+            // [PRO] Organic Sculptural Oval Cove Ceiling with Warm Halo LED & Champagne Gold Inlay
+            const goldRingMat = new THREE.MeshStandardMaterial({
+              color: '#D4AF6A',
+              roughness: 0.25,
+              metalness: 0.85,
+            });
+            const rx = Math.max(0.85, ceilW * 0.38);
+            const rz = Math.max(1.05, ceilD * 0.38);
+            const scaleZ = rz / rx;
+
+            // Outer sculptural curved gypsum cove ring
+            const outerCove = new THREE.Mesh(new THREE.TorusGeometry(rx, 0.085, 14, 56), ceilingSoffitMat);
+            outerCove.rotation.x = Math.PI / 2;
+            outerCove.scale.set(1, scaleZ, 0.65);
+            outerCove.position.set(fCx, ceilY - 0.055, fCz);
+            outerCove.userData.interiorObject = 'ceiling';
+            houseGroup.add(outerCove);
+
+            // Outer warm LED halo tucked inside the curved cove
+            const outerLed = new THREE.Mesh(new THREE.TorusGeometry(rx * 0.93, 0.018, 10, 56), bulbEmissiveMat);
+            outerLed.rotation.x = Math.PI / 2;
+            outerLed.scale.set(1, scaleZ, 1);
+            outerLed.position.set(fCx, ceilY - 0.042, fCz);
+            outerLed.userData.interiorObject = 'ceiling';
+            houseGroup.add(outerLed);
+
+            // Inner champagne-gold metallic architectural inlay ring + inner LED halo
+            const innerGold = new THREE.Mesh(new THREE.TorusGeometry(rx * 0.62, 0.018, 10, 48), goldRingMat);
+            innerGold.rotation.x = Math.PI / 2;
+            innerGold.scale.set(1, scaleZ, 1);
+            innerGold.position.set(fCx, ceilY - 0.028, fCz);
+            innerGold.userData.interiorObject = 'ceiling';
+            houseGroup.add(innerGold);
+
+            const innerLed = new THREE.Mesh(new THREE.TorusGeometry(rx * 0.56, 0.014, 10, 48), bulbEmissiveMat);
+            innerLed.rotation.x = Math.PI / 2;
+            innerLed.scale.set(1, scaleZ, 1);
+            innerLed.position.set(fCx, ceilY - 0.026, fCz);
+            innerLed.userData.interiorObject = 'ceiling';
+            houseGroup.add(innerLed);
           }
         }
 
@@ -8386,87 +8563,308 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
             }
 
             // ================= SMART CEILING DECORATIVE FIXTURES & WALL SWITCHES =================
-            // Wall-mounted electrical switch plate near room entrance (clickable to toggle/open Lighting!)
-            if (room.type !== 'bathroom') {
-              const swX = room.cx - rw / 2 + 0.11;
-              const swZ = room.cz + rd / 2 - 0.55;
-              addBox(houseGroup, 0.025, 0.14, 0.09, swX, yBase + 1.25, swZ, switchPlateMat, undefined, 'lighting');
-              addBox(
-                houseGroup,
-                0.03,
-                0.02,
-                0.02,
-                swX + 0.005,
-                yBase + 1.28,
-                swZ,
-                isLightsOn ? bulbEmissiveMat : frameMat,
-                undefined,
-                'lighting'
-              );
+            // Wall-mounted electrical switch plate flush on a REAL solid wall (never floating in mid-air or in open/outdoor spaces!)
+            const skipSwitchRoom =
+              room.type === 'bathroom' ||
+              room.type === 'balcony' ||
+              room.type === 'skylight' ||
+              room.type === 'pool' ||
+              room.type === 'wooden-pavilion' ||
+              room.type === 'hallway';
+            if (!skipSwitchRoom) {
+              const swZDefault = Math.max(room.cz - rd / 2 + 0.45, Math.min(room.cz + rd / 2 - 0.45, room.cz + rd / 2 - 0.65));
+              const swXDefault = Math.max(room.cx - rw / 2 + 0.45, Math.min(room.cx + rw / 2 - 0.45, room.cx - rw / 2 + 0.65));
+              const touchesLeftExt = Math.abs(room.cx - rw / 2 - (fLeftX + wallT)) < 0.28;
+              const touchesRightExt = Math.abs(room.cx + rw / 2 - (fRightX - wallT)) < 0.28;
+              const touchesBackExt = Math.abs(room.cz - rd / 2 - (fBackZ + wallT)) < 0.28;
+
+              // Check if a solid interior partition wall actually exists at (px, pz) on this floor
+              const hasSolidPartitionAt = (px: number, pz: number) =>
+                builtInObstaclesRef.current.some(
+                  (o) => o.floor === f + 1 && o.solid && px >= o.minX - 0.08 && px <= o.maxX + 0.08 && pz >= o.minZ - 0.08 && pz <= o.maxZ + 0.08
+                );
+
+              // Exterior wall inner linerMesh visible face sits at (fLeftX + wallT + 0.021) / (fRightX - wallT - 0.021) / (fBackZ + wallT + 0.021);
+              // interior partition wall (0.10m thick) visible face sits at (wallCenter ± 0.050).
+              let swMount: { x: number; z: number; axis: 'x' | 'z'; faceSign: 1 | -1 } | null = null;
+              if (touchesLeftExt) {
+                swMount = { x: fLeftX + wallT + 0.022, z: swZDefault, axis: 'z', faceSign: 1 };
+              } else if (touchesRightExt) {
+                swMount = { x: fRightX - wallT - 0.022, z: swZDefault, axis: 'z', faceSign: -1 };
+              } else if (touchesBackExt) {
+                swMount = { x: swXDefault, z: fBackZ + wallT + 0.022, axis: 'x', faceSign: 1 };
+              } else if (hasSolidPartitionAt(room.cx - rw / 2, swZDefault)) {
+                swMount = { x: room.cx - rw / 2 + 0.051, z: swZDefault, axis: 'z', faceSign: 1 };
+              } else if (hasSolidPartitionAt(room.cx + rw / 2, swZDefault)) {
+                swMount = { x: room.cx + rw / 2 - 0.051, z: swZDefault, axis: 'z', faceSign: -1 };
+              } else if (hasSolidPartitionAt(swXDefault, room.cz - rd / 2)) {
+                swMount = { x: swXDefault, z: room.cz - rd / 2 + 0.051, axis: 'x', faceSign: 1 };
+              }
+
+              if (swMount) {
+                // Premium Smart Glass Touch Switch mounted FLUSH on top of the visible inner wall face
+                const swGrp = new THREE.Group();
+                swGrp.position.set(swMount.x, yBase + 1.24, swMount.z);
+                swGrp.rotation.y =
+                  swMount.axis === 'z' ? (swMount.faceSign === 1 ? Math.PI / 2 : -Math.PI / 2) : 0;
+
+                const swBezelMat = new THREE.MeshStandardMaterial({
+                  color: '#D4B06A',
+                  roughness: 0.28,
+                  metalness: 0.78,
+                });
+                const swGlassMat = new THREE.MeshPhysicalMaterial({
+                  color: '#19202B',
+                  roughness: 0.1,
+                  metalness: 0.25,
+                  clearcoat: 1.0,
+                  clearcoatRoughness: 0.06,
+                });
+                const swLedMat = new THREE.MeshStandardMaterial({
+                  color: isLightsOn ? '#FDE68A' : '#7DD3FC',
+                  emissive: isLightsOn ? '#F59E0B' : '#0EA5E9',
+                  emissiveIntensity: isLightsOn ? 2.4 : 0.9,
+                  roughness: 0.2,
+                });
+
+                // Champagne gold outer frame + dark glass touch panel
+                addBox(swGrp, 0.118, 0.168, 0.014, 0, 0, 0.007, swBezelMat, undefined, 'lighting');
+                addBox(swGrp, 0.104, 0.154, 0.008, 0, 0, 0.015, swGlassMat, undefined, 'lighting');
+
+                // Two glowing smart touch button rings (top & bottom)
+                ([0.032, -0.028] as const).forEach((by) => {
+                  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.0028, 8, 24), swLedMat);
+                  ring.position.set(0, by, 0.02);
+                  ring.userData.interiorObject = 'lighting';
+                  swGrp.add(ring);
+
+                  const dot = new THREE.Mesh(new THREE.CircleGeometry(0.0038, 12), swLedMat);
+                  dot.position.set(0, by, 0.0205);
+                  dot.userData.interiorObject = 'lighting';
+                  swGrp.add(dot);
+                });
+
+                // Slim LED status bar along bottom edge
+                addBox(swGrp, 0.046, 0.0038, 0.003, 0, -0.062, 0.02, swLedMat, undefined, 'lighting');
+                houseGroup.add(swGrp);
+              }
             }
 
-            // Ceiling light fixtures (shown when Inside or on non-cutaway ceilings)
-            if (!isCutawayTop) {
-              const ceilY = yBase + fH - 0.14;
+            // Ceiling light fixtures mounted cleanly at the ACTUAL underside of the interior ceiling liner (yBase + fH - 0.182)!
+            if (!isCutawayTop && room.type !== 'skylight' && room.type !== 'balcony' && room.type !== 'wooden-pavilion') {
+              const ceilUndersideY = yBase + fH - 0.182;
               const fixtureStyle = interiorCfg.lightFixtureStyle || 'modern-ring';
+              const darkFixtureMat = new THREE.MeshStandardMaterial({
+                color: '#1E242D',
+                roughness: 0.34,
+                metalness: 0.72,
+              });
+              const champagneMetalMat = new THREE.MeshStandardMaterial({
+                color: '#D4AF6A',
+                roughness: 0.24,
+                metalness: 0.85,
+              });
+              const smokedShadeMat = new THREE.MeshPhysicalMaterial({
+                color: '#FFF6E8',
+                transparent: true,
+                opacity: 0.34,
+                roughness: 0.08,
+                metalness: 0.05,
+                clearcoat: 1.0,
+              });
+
+              const addArchitecturalDownlight = (parent: THREE.Object3D, lx: number, ly: number, lz: number, scale = 1) => {
+                // Outer matte-champagne bezel ring + deep dark anti-glare baffle + bright glowing LED lens
+                const bezel = new THREE.Mesh(
+                  new THREE.CylinderGeometry(0.105 * scale, 0.108 * scale, 0.012, 22),
+                  champagneMetalMat
+                );
+                bezel.position.set(lx, ly - 0.006, lz);
+                bezel.userData.interiorObject = 'lighting';
+                parent.add(bezel);
+
+                const baffle = new THREE.Mesh(
+                  new THREE.CylinderGeometry(0.084 * scale, 0.088 * scale, 0.014, 22),
+                  darkFixtureMat
+                );
+                baffle.position.set(lx, ly - 0.009, lz);
+                baffle.userData.interiorObject = 'lighting';
+                parent.add(baffle);
+
+                const lens = new THREE.Mesh(
+                  new THREE.CylinderGeometry(0.068 * scale, 0.068 * scale, 0.012, 20),
+                  bulbEmissiveMat
+                );
+                lens.position.set(lx, ly - 0.012, lz);
+                lens.userData.interiorObject = 'lighting';
+                parent.add(lens);
+              };
 
               if (room.type === 'living') {
                 const fixGroup = new THREE.Group();
-                fixGroup.position.set(room.cx, ceilY, room.cz);
+                fixGroup.position.set(room.cx, ceilUndersideY, room.cz);
 
                 if (fixtureStyle === 'chandelier') {
-                  // Luxury Multi-Arm Brass Chandelier
-                  addBox(fixGroup, 0.04, 0.42, 0.04, 0, -0.21, 0, brassFixtureMat, undefined, 'lighting');
-                  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.025, 10, 28), brassFixtureMat);
-                  ring.rotation.x = Math.PI / 2;
-                  ring.position.y = -0.42;
-                  ring.userData.interiorObject = 'lighting';
-                  fixGroup.add(ring);
-                  for (let b = 0; b < 6; b++) {
-                    const ang = (b * Math.PI * 2) / 6;
-                    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 12), bulbEmissiveMat);
-                    bulb.position.set(Math.cos(ang) * 0.45, -0.36, Math.sin(ang) * 0.45);
-                    bulb.userData.interiorObject = 'lighting';
-                    fixGroup.add(bulb);
+                  // Luxury Neoclassical 2-Tier Brushed-Brass & Opal-Glass 8-Arm Chandelier
+                  const canopy = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.032, 24), champagneMetalMat);
+                  canopy.position.y = -0.016;
+                  canopy.userData.interiorObject = 'lighting';
+                  fixGroup.add(canopy);
+
+                  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.44, 12), champagneMetalMat);
+                  stem.position.y = -0.24;
+                  stem.userData.interiorObject = 'lighting';
+                  fixGroup.add(stem);
+
+                  const finial = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 16), champagneMetalMat);
+                  finial.position.y = -0.47;
+                  finial.userData.interiorObject = 'lighting';
+                  fixGroup.add(finial);
+
+                  const outerRing = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.016, 12, 40), champagneMetalMat);
+                  outerRing.rotation.x = Math.PI / 2;
+                  outerRing.position.y = -0.4;
+                  outerRing.userData.interiorObject = 'lighting';
+                  fixGroup.add(outerRing);
+
+                  const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.012, 10, 32), champagneMetalMat);
+                  innerRing.rotation.x = Math.PI / 2;
+                  innerRing.position.y = -0.46;
+                  innerRing.userData.interiorObject = 'lighting';
+                  fixGroup.add(innerRing);
+
+                  for (let b = 0; b < 8; b++) {
+                    const ang = (b * Math.PI * 2) / 8;
+                    const bx = Math.cos(ang) * 0.46;
+                    const bz = Math.sin(ang) * 0.46;
+                    // Radial brass arm
+                    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.46, 8), champagneMetalMat);
+                    arm.rotation.z = Math.PI / 2;
+                    arm.rotation.y = -ang;
+                    arm.position.set(bx * 0.5, -0.4, bz * 0.5);
+                    arm.userData.interiorObject = 'lighting';
+                    fixGroup.add(arm);
+
+                    // Brass candle cup + glowing opal glass shade
+                    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.02, 0.03, 12), champagneMetalMat);
+                    cup.position.set(bx, -0.375, bz);
+                    cup.userData.interiorObject = 'lighting';
+                    fixGroup.add(cup);
+
+                    const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.038, 0.11, 16), bulbEmissiveMat);
+                    shade.position.set(bx, -0.31, bz);
+                    shade.userData.interiorObject = 'lighting';
+                    fixGroup.add(shade);
+
+                    // Crystal drop prism beneath each arm
+                    const drop = new THREE.Mesh(new THREE.OctahedronGeometry(0.024, 0), smokedShadeMat);
+                    drop.scale.set(0.75, 1.5, 0.75);
+                    drop.position.set(bx * 0.92, -0.46, bz * 0.92);
+                    drop.userData.interiorObject = 'lighting';
+                    fixGroup.add(drop);
                   }
                 } else if (fixtureStyle === 'modern-ring') {
-                  // Sleek Contemporary Suspended LED Ring
-                  addBox(fixGroup, 0.015, 0.35, 0.015, -0.42, -0.18, 0, frameMat, undefined, 'lighting');
-                  addBox(fixGroup, 0.015, 0.35, 0.015, 0.42, -0.18, 0, frameMat, undefined, 'lighting');
-                  const ledRing = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.035, 12, 36), bulbEmissiveMat);
-                  ledRing.rotation.x = Math.PI / 2;
-                  ledRing.position.y = -0.36;
-                  ledRing.userData.interiorObject = 'lighting';
-                  fixGroup.add(ledRing);
+                  // Sleek Contemporary Dual-Tier Floating Architectural LED Halo Chandelier
+                  const canopy = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.028, 28), darkFixtureMat);
+                  canopy.position.y = -0.014;
+                  canopy.userData.interiorObject = 'lighting';
+                  fixGroup.add(canopy);
+
+                  const tiers: Array<{ r: number; y: number; tiltX: number; tiltZ: number }> = [
+                    { r: 0.52, y: -0.32, tiltX: 0.04, tiltZ: -0.03 },
+                    { r: 0.31, y: -0.48, tiltX: -0.09, tiltZ: 0.07 },
+                  ];
+                  tiers.forEach((tier) => {
+                    const ringGrp = new THREE.Group();
+                    ringGrp.position.y = tier.y;
+                    ringGrp.rotation.set(tier.tiltX, 0, tier.tiltZ);
+
+                    // Sleek champagne-gold aluminum outer band
+                    const housing = new THREE.Mesh(new THREE.TorusGeometry(tier.r, 0.022, 12, 48), champagneMetalMat);
+                    housing.rotation.x = Math.PI / 2;
+                    housing.position.y = 0.008;
+                    housing.userData.interiorObject = 'lighting';
+                    ringGrp.add(housing);
+
+                    // Glowing luminous LED acrylic diffuser band underneath
+                    const diffuser = new THREE.Mesh(new THREE.TorusGeometry(tier.r, 0.018, 12, 48), bulbEmissiveMat);
+                    diffuser.rotation.x = Math.PI / 2;
+                    diffuser.position.y = -0.006;
+                    diffuser.userData.interiorObject = 'lighting';
+                    ringGrp.add(diffuser);
+                    fixGroup.add(ringGrp);
+
+                    // 3 hair-thin suspension cables up to the canopy
+                    for (let c = 0; c < 3; c++) {
+                      const a = (c * Math.PI * 2) / 3 + (tier.r < 0.4 ? Math.PI / 3 : 0);
+                      const wire = new THREE.Mesh(
+                        new THREE.CylinderGeometry(0.003, 0.003, Math.abs(tier.y), 6),
+                        darkFixtureMat
+                      );
+                      wire.position.set(Math.cos(a) * tier.r * 0.92, tier.y / 2, Math.sin(a) * tier.r * 0.92);
+                      wire.userData.interiorObject = 'lighting';
+                      fixGroup.add(wire);
+                    }
+                  });
                 } else if (fixtureStyle === 'pendant') {
-                  // Triple Modern Pendant Globes
-                  [-0.45, 0, 0.45].forEach((ox, idx) => {
-                    const drop = idx === 1 ? 0.48 : 0.36;
-                    addBox(fixGroup, 0.018, drop, 0.018, ox, -drop / 2, 0, frameMat, undefined, 'lighting');
-                    const globe = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 14), bulbEmissiveMat);
-                    globe.position.set(ox, -drop - 0.06, 0);
-                    globe.userData.interiorObject = 'lighting';
-                    fixGroup.add(globe);
+                  // Designer Staggered Triple Glass-Dome & Brushed-Brass Pendant Bar
+                  const bar = addBox(fixGroup, 1.12, 0.028, 0.1, 0, -0.014, 0, darkFixtureMat, undefined, 'lighting');
+                  bar.userData.interiorObject = 'lighting';
+
+                  ([-0.42, 0, 0.42] as const).forEach((ox, idx) => {
+                    const drop = idx === 1 ? 0.5 : idx === 0 ? 0.36 : 0.42;
+                    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, drop, 8), darkFixtureMat);
+                    cord.position.set(ox, -drop / 2, 0);
+                    cord.userData.interiorObject = 'lighting';
+                    fixGroup.add(cord);
+
+                    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.032, 0.055, 16), champagneMetalMat);
+                    collar.position.set(ox, -drop - 0.02, 0);
+                    collar.userData.interiorObject = 'lighting';
+                    fixGroup.add(collar);
+
+                    // Outer translucent glass dome + inner glowing warm opal core
+                    const outerDome = new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 16), smokedShadeMat);
+                    outerDome.position.set(ox, -drop - 0.13, 0);
+                    outerDome.userData.interiorObject = 'lighting';
+                    fixGroup.add(outerDome);
+
+                    const innerCore = new THREE.Mesh(new THREE.SphereGeometry(0.072, 16, 14), bulbEmissiveMat);
+                    innerCore.position.set(ox, -drop - 0.12, 0);
+                    innerCore.userData.interiorObject = 'lighting';
+                    fixGroup.add(innerCore);
                   });
                 } else {
-                  // Recessed Architectural LED Downlight Grid (4 downlights)
-                  [-rw * 0.22, rw * 0.22].forEach((dx) => {
-                    [-rd * 0.22, rd * 0.22].forEach((dz) => {
-                      const dl = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.03, 16), bulbEmissiveMat);
-                      dl.position.set(dx, -0.02, dz);
-                      dl.userData.interiorObject = 'lighting';
-                      fixGroup.add(dl);
+                  // Recessed Architectural LED Downlight Grid (6 downlights in wide living rooms, 4 in compact ones — flush on ceiling underside!)
+                  const xOffs = rw >= 4.2 ? [-rw * 0.28, 0, rw * 0.28] : [-rw * 0.23, rw * 0.23];
+                  const zOffs = [-rd * 0.23, rd * 0.23];
+                  xOffs.forEach((dx) => {
+                    zOffs.forEach((dz) => {
+                      addArchitecturalDownlight(fixGroup, dx, 0, dz, 1.05);
                     });
                   });
                 }
 
                 houseGroup.add(fixGroup);
               } else {
-                // Recessed ceiling LED panel in Bedrooms, Kitchen, Study, Gym, WC
-                const panel = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.03, 18), bulbEmissiveMat);
-                panel.position.set(room.cx, ceilY - 0.02, room.cz);
-                panel.userData.interiorObject = 'lighting';
-                houseGroup.add(panel);
+                // Architectural recessed LED downlights in Bedrooms, Kitchen, Study, Gym, WC (2-4 spots depending on room size)
+                const roomFixGrp = new THREE.Group();
+                roomFixGrp.position.set(room.cx, ceilUndersideY, room.cz);
+                if (room.areaM2 >= 12) {
+                  [-rw * 0.22, rw * 0.22].forEach((dx) => {
+                    [-rd * 0.22, rd * 0.22].forEach((dz) => {
+                      addArchitecturalDownlight(roomFixGrp, dx, 0, dz, 0.9);
+                    });
+                  });
+                } else if (room.areaM2 >= 6) {
+                  const spreadX = rw >= rd ? rw * 0.22 : 0;
+                  const spreadZ = rd > rw ? rd * 0.22 : 0;
+                  addArchitecturalDownlight(roomFixGrp, -spreadX, 0, -spreadZ, 0.88);
+                  addArchitecturalDownlight(roomFixGrp, spreadX, 0, spreadZ, 0.88);
+                } else {
+                  addArchitecturalDownlight(roomFixGrp, 0, 0, 0, 0.85);
+                }
+                houseGroup.add(roomFixGrp);
               }
             }
 
@@ -12558,24 +12956,45 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                       <div className="grid grid-cols-2 gap-1.5">
                         {(
                           [
-                            ['tray-led', 'Thạch cao giật cấp LED'],
-                            ['flat-gypsum', 'Thạch cao phẳng'],
-                            ['wood-slat', 'Trần lam gỗ ấm'],
-                            ['coffered', 'Trần phào chỉ Cổ điển'],
-                          ] as Array<[CeilingStyle, string]>
-                        ).map(([st, lbl]) => (
-                          <button
-                            key={st}
-                            onClick={() => onUpdateInterior?.({ ceilingStyle: st })}
-                            className={`py-1.5 px-2 rounded-lg text-[10px] font-semibold cursor-pointer ${
-                              (config.interior.ceilingStyle || 'tray-led') === st
-                                ? 'bg-amber-500 text-white'
-                                : 'bg-white/10 text-stone-200 hover:bg-white/20'
-                            }`}
-                          >
-                            {lbl}
-                          </button>
-                        ))}
+                            ['tray-led', 'Thạch cao giật cấp LED', 'free'],
+                            ['flat-gypsum', 'Thạch cao phẳng', 'free'],
+                            ['wood-slat', 'Trần lam gỗ ấm', 'free'],
+                            ['coffered', 'Trần phào chỉ Cổ điển', 'free'],
+                            ['linear-magnetic', 'Ray nam châm & LED tuyến tính', 'paid'],
+                            ['gold-trim-neoclassic', 'Tân cổ điển chỉ vàng Luxury', 'paid'],
+                            ['starry-sky', 'Trần sao băng hắt sáng', 'paid'],
+                            ['curved-wave-led', 'Trần vòm giật cấp LED uốn', 'paid'],
+                          ] as Array<[CeilingStyle, string, 'free' | 'paid']>
+                        ).map(([st, lbl, tier]) => {
+                          const locked = isAssetLocked(tier);
+                          return (
+                            <button
+                              key={st}
+                              onClick={() => {
+                                if (!checkAssetAccess(tier, lbl)) return;
+                                onUpdateInterior?.({ ceilingStyle: st });
+                              }}
+                              className={`py-1.5 px-2 rounded-lg text-[10px] font-semibold cursor-pointer flex items-center justify-between gap-1 text-left ${
+                                (config.interior.ceilingStyle || 'tray-led') === st
+                                  ? 'bg-amber-500 text-white'
+                                  : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                              }`}
+                            >
+                              <span className="leading-tight">{lbl}</span>
+                              {tier === 'paid' && (
+                                <span
+                                  className={`px-1 py-0.5 rounded text-[8px] font-extrabold shrink-0 ${
+                                    locked
+                                      ? 'bg-amber-400 text-stone-950'
+                                      : 'bg-amber-400/30 text-amber-200'
+                                  }`}
+                                >
+                                  👑 PRO
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
@@ -14871,17 +15290,23 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                             { key: 'def-flat-gypsum', kind: 'flat-gypsum', lbl: 'Thạch cao phẳng', thumb: resolveCatalogThumb(['ceil-flat-gypsum', 'flat-gypsum'], '/static/previews/catalog/ceil-flat-gypsum.svg'), tier: 'free' },
                             { key: 'def-wood-slat', kind: 'wood-slat', lbl: 'Trần lam gỗ', thumb: resolveCatalogThumb(['ceil-wood-slat', 'wood-slat'], '/static/previews/catalog/ceil-wood-slat.svg'), tier: 'free' },
                             { key: 'def-coffered', kind: 'coffered', lbl: 'Phào chỉ Cổ điển', thumb: resolveCatalogThumb(['ceil-coffered', 'coffered'], '/static/previews/catalog/ceil-coffered.svg'), tier: 'free' },
+                            { key: 'def-linear-magnetic', kind: 'linear-magnetic', lbl: 'Ray nam châm LED', thumb: resolveCatalogThumb(['ceil-linear-magnetic', 'linear-magnetic'], '/static/previews/catalog/ceil-tray-led.svg'), tier: 'paid' },
+                            { key: 'def-gold-trim-neoclassic', kind: 'gold-trim-neoclassic', lbl: 'Tân cổ điển chỉ vàng', thumb: resolveCatalogThumb(['ceil-gold-trim-neoclassic', 'gold-trim-neoclassic'], '/static/previews/catalog/ceil-coffered.svg'), tier: 'paid' },
+                            { key: 'def-starry-sky', kind: 'starry-sky', lbl: 'Trần sao băng LED', thumb: resolveCatalogThumb(['ceil-starry-sky', 'starry-sky'], '/static/previews/catalog/ceil-tray-led.svg'), tier: 'paid' },
+                            { key: 'def-curved-wave-led', kind: 'curved-wave-led', lbl: 'Trần vòm LED uốn', thumb: resolveCatalogThumb(['ceil-curved-wave-led', 'curved-wave-led'], '/static/previews/catalog/ceil-tray-led.svg'), tier: 'paid' },
                           ];
                           const dbCeilings = liveCatalogAssets.filter((a) => a.asset_type === 'ceiling' && a.kind);
+                          const dbMapped = dbCeilings.map((a) => ({
+                            key: a.id || a.slug || `ceil-${a.kind}-${a.name}`,
+                            kind: a.kind as CeilingStyle,
+                            lbl: a.name,
+                            thumb: a.thumbnail_url || resolveCatalogThumb([a.slug, `ceil-${a.kind}`, a.kind], `/static/previews/catalog/ceil-${a.kind}.svg`),
+                            tier: getAssetAccessTier(a),
+                          }));
+                          const dbKindSet = new Set(dbMapped.map((d) => d.kind));
                           const list =
-                            dbCeilings.length > 0
-                              ? dbCeilings.map((a) => ({
-                                  key: a.id || a.slug || `ceil-${a.kind}-${a.name}`,
-                                  kind: a.kind as CeilingStyle,
-                                  lbl: a.name,
-                                  thumb: a.thumbnail_url || resolveCatalogThumb([a.slug, `ceil-${a.kind}`, a.kind], `/static/previews/catalog/ceil-${a.kind}.svg`),
-                                  tier: getAssetAccessTier(a),
-                                }))
+                            dbMapped.length > 0
+                              ? [...dbMapped, ...defaultCeilings.filter((d) => d.tier === 'paid' && !dbKindSet.has(d.kind))]
                               : defaultCeilings;
                           return list.map((c) => {
                             const locked = isAssetLocked(c.tier);
