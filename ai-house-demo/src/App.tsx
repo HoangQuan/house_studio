@@ -4361,7 +4361,7 @@ export default function App() {
               {/* Interior / Walkthrough Camera Mode Bar (when in 3D view) */}
               {viewMode === '3d' && (
                 <div className="bg-white rounded-2xl border border-stone-200 px-2.5 sm:px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-sm">
-                  <div className="flex flex-wrap items-center gap-1 w-full sm:w-auto">
+                  <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-1 w-full sm:w-auto">
                     <button
                       onClick={() => setCameraViewMode('exterior')}
                       className={`flex-1 sm:flex-initial justify-center flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${

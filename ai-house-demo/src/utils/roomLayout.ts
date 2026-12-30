@@ -1217,9 +1217,33 @@ function tryPatchParametricFloorInPlace(
   }
 
   // Pass 3: renamed room with changed type (e.g. storage -> study or bedroom -> altar)
+  // HARD ERGONOMIC GUARD: NEVER shove a habitable room (bedroom, study, kids, living, kitchen, gym, altar...)
+  // into a tiny skylight/utility slot (< 6.0m² or min dimension < 2.0m) — fall through to full custom floor packer so it gets a real livable room!
+  const HABITABLE_MIN_AREA_TYPES = new Set<ExplicitRoomSpec['type']>([
+    'bedroom',
+    'kids',
+    'study',
+    'living',
+    'kitchen',
+    'gym',
+    'entertainment',
+    'tea-room',
+    'altar',
+    'pool',
+    'wooden-pavilion',
+    'garage-room',
+  ]);
   for (const si of stillUnmatched) {
     const sp = customSpecs[si];
-    const bi = baseFloor.rooms.findIndex((_, idx) => !usedBaseIdx.has(idx));
+    const isHabitable = HABITABLE_MIN_AREA_TYPES.has(sp.type);
+    const bi = baseFloor.rooms.findIndex((br, idx) => {
+      if (usedBaseIdx.has(idx)) return false;
+      if (isHabitable) {
+        if (br.type === 'skylight' || br.type === 'hallway') return false;
+        if (br.areaM2 < 6.0 || Math.min(br.width, br.depth) < 2.0) return false;
+      }
+      return true;
+    });
     if (bi < 0) return null;
     usedBaseIdx.add(bi);
     matchedPairs.push({ baseIdx: bi, spec: sp });

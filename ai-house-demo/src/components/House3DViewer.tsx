@@ -4927,28 +4927,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               addBox(houseGroup, 0.1, 0.06, 0.1, sx, yBase + 2.23, frontZ + 0.14, sconceGlowMat);
               addBox(houseGroup, 0.1, 0.06, 0.1, sx, yBase + 1.87, frontZ + 0.14, sconceGlowMat);
             });
-
-            // Clickable glowing doorway button right in front of the main door (Exterior mode)
-            if (cameraViewMode === 'exterior') {
-              const doorBtn = createDoorHotspotSprite('Vào nhà', 1.25);
-              doorBtn.position.set(dCx, yBase + 1.12, frontZ + 1.15);
-              doorBtn.userData.enterRoomId = 'f1-living';
-              houseGroup.add(doorBtn);
-
-              const ringGeo = new THREE.RingGeometry(0.36, 0.54, 32);
-              const ringMat = new THREE.MeshBasicMaterial({
-                color: '#F59E0B',
-                side: THREE.DoubleSide,
-                transparent: true,
-                opacity: 0.75,
-              });
-              const ring = new THREE.Mesh(ringGeo, ringMat);
-              ring.rotation.x = -Math.PI / 2;
-              ring.position.set(dCx, 0.17, frontZ + 1.25);
-              ring.userData.enterRoomId = 'f1-living';
-              houseGroup.add(ring);
-              pulseMeshesRef.current.push(ring);
-            }
           } else if (f > 0) {
             const winH = fH - 1.25;
             const frontWinW = fW * 0.56;
@@ -5437,6 +5415,30 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 addBox(houseGroup, 0.06, fH - 0.24, 0.14, slatStartX + s * 0.19, yMid, fFrontZ + 0.22, woodMat);
               }
             }
+          }
+
+          // Always show the clickable glowing "Vào nhà" doorway hotspot in Exterior mode on Floor 1 (works for both normal doors AND indoor garage rolling doors!)
+          if (f === 0 && cameraViewMode === 'exterior') {
+            const firstFloorRoomId = buildingLayouts[0]?.rooms[0]?.id || 'f1-living';
+            const hotspotX = floor1HasIndoorGarage ? fCx : mainDoorCenterX;
+            const doorBtn = createDoorHotspotSprite('Vào nhà', 1.25);
+            doorBtn.position.set(hotspotX, yBase + 1.12, frontZ + 1.15);
+            doorBtn.userData.enterRoomId = firstFloorRoomId;
+            houseGroup.add(doorBtn);
+
+            const ringGeo = new THREE.RingGeometry(0.36, 0.54, 32);
+            const ringMat = new THREE.MeshBasicMaterial({
+              color: '#F59E0B',
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: 0.75,
+            });
+            const ring = new THREE.Mesh(ringGeo, ringMat);
+            ring.rotation.x = -Math.PI / 2;
+            ring.position.set(hotspotX, 0.17, frontZ + 1.25);
+            ring.userData.enterRoomId = firstFloorRoomId;
+            houseGroup.add(ring);
+            pulseMeshesRef.current.push(ring);
           }
 
           // Extra flanking front facade windows when requested
@@ -7147,6 +7149,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               return g;
             };
 
+            // Deduplication helper: if user or AI placed a custom Catalog item of the same type inside this room,
+            // suppress the built-in default furniture so the room NEVER shows double dining tables, double altars, double sofas, double beds, or double pools!
+            const hasCatalogKindInRoom = (kinds: string[]): boolean =>
+              (interiorCfg.placedItems || []).some(
+                (it) =>
+                  it.floor === f + 1 &&
+                  kinds.some((k) => (k.endsWith('*') ? it.kind.startsWith(k.slice(0, -1)) : it.kind === k)) &&
+                  Math.abs(it.x - room.cx) <= rw / 2 + 0.55 &&
+                  Math.abs(it.z - room.cz) <= rd / 2 + 0.55
+              );
+
             // Room-specific interactive furniture cleanly anchored against walls (clickable, draggable & removable!)
             if (room.type === 'living') {
               const rugW = Math.min(2.25, rw * 0.48);
@@ -7154,7 +7167,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               addRoundedBox(houseGroup, rugW, 0.024, rugD, room.cx - rw * 0.02, yBase + 0.115, room.cz, wovenRugMat, 0.01, 2);
 
               // Movable & Removable Plush ArchViz Sofa Group (RoundedBoxGeometry cushions + wood plinth + tapered legs + sculpted coffee table & vase!)
-              if (!hiddenSet.has('sofa')) {
+              if (!hiddenSet.has('sofa') && !hasCatalogKindInRoom(['sofa-set'])) {
                 const sofaLen = Math.min(2.2, rd * 0.58);
                 const sofaX = room.cx - rw / 2 + 0.52;
                 const sofaGroup = makeDraggableGroup('sofa', sofaX, room.cz);
@@ -7307,7 +7320,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               }
 
               // Movable & Removable ArchViz Smart TV + Beveled Walnut Credenza (brass handles + V-legs + recessed soundbar!)
-              if (!hiddenSet.has('tv')) {
+              if (!hiddenSet.has('tv') && !hasCatalogKindInRoom(['tv-set', 'tv-wall', 'tv-rolling'])) {
                 const tvX = room.cx + rw / 2 - 0.28;
                 const tvZ = room.cz + rd * 0.06;
                 const tvGroup = makeDraggableGroup('tv', tvX, tvZ);
@@ -7408,7 +7421,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 );
               }
               // Interactive, Movable & Removable Dining Table + Chairs Group!
-              if (!hiddenSet.has('dining')) {
+              if (!hiddenSet.has('dining') && !hasCatalogKindInRoom(['dining-set'])) {
                 const diningStyle = interiorCfg.diningStyle || 'rect-4';
                 const diningMat = new THREE.MeshStandardMaterial({
                   color: interiorCfg.diningColor || '#9C663B',
@@ -7493,7 +7506,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 }
               }
             } else if (room.type === 'bedroom') {
-              if (!hiddenSet.has('bed')) {
+              if (!hiddenSet.has('bed') && !hasCatalogKindInRoom(['double-bed', 'bunk-bed'])) {
                 const bedW = Math.min(1.65, rw * 0.48);
                 const bedD = Math.min(1.92, rd * 0.52);
                 // If this is a Front-row bedroom whose doorway opens on its BACK wall into the Central Corridor,
@@ -7576,7 +7589,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 }
               }
               // Selectable, Draggable & Removable Built-in Bedroom Wardrobe (Anti-Collision: never blocks corridor doorway or exterior windows!)
-              if (rw >= 2.6 && !hiddenSet.has('wardrobe')) {
+              if (rw >= 2.6 && !hiddenSet.has('wardrobe') && !hasCatalogKindInRoom(['wardrobe', 'wardrobe-glass'])) {
                 const leftIsInterior = room.cx - rw / 2 > fLeftX + 0.45;
                 const rightIsInterior = room.cx + rw / 2 < fRightX - 0.45;
                 const placeOnRight = !leftIsInterior && rightIsInterior;
@@ -7682,7 +7695,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               }
             } else if (room.type === 'altar') {
               // Interactive, Movable & Removable Altar Cabinet + Grounded CNC Backdrop!
-              if (!hiddenSet.has('altar')) {
+              if (!hiddenSet.has('altar') && !hasCatalogKindInRoom(['altar-cabinet'])) {
                 const altarStyle = interiorCfg.altarStyle || 'traditional';
                 const altarWoodMat = new THREE.MeshStandardMaterial({
                   color: interiorCfg.altarColor || '#6B3E26',
@@ -7925,6 +7938,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               }
             } else if (room.type === 'wooden-pavilion') {
               // Traditional Vietnamese Wooden Stilt House / Pavilion Room (Nhà sàn bằng gỗ)
+              if (!hasCatalogKindInRoom(['wooden-pavilion-unit'])) {
               const stiltW = Math.max(1.8, rw * 0.82);
               const stiltD = Math.max(1.8, rd * 0.82);
               const limWoodMat = new THREE.MeshStandardMaterial({ color: '#6B3E20', roughness: 0.6, metalness: 0.04 });
@@ -7959,6 +7973,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               [-0.45, 0.45].forEach((cxOff) => {
                 addBox(houseGroup, 0.38, 0.08, 0.38, room.cx + cxOff, deckY + 0.1, room.cz + Math.min(0.55, stiltD * 0.25), cushionMat);
               });
+              }
             }
 
             // ================= SMART CEILING DECORATIVE FIXTURES & WALL SWITCHES =================
