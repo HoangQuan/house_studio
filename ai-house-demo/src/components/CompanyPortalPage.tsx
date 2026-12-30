@@ -79,6 +79,7 @@ import {
   PRICING_CATEGORY_LABELS,
   PROJECT_STATUS_LABELS,
   resolveCompanyImageUrl,
+  resolveDesignPickerLink,
   searchRegisteredUsers,
   updateCompanyCatalogAsset,
   updateCompanyContact,
@@ -176,6 +177,14 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
     excluded_milestone_codes: string[];
   } | null>(null);
   const [savingProject, setSavingProject] = useState(false);
+  const [resolvedExternalDesign, setResolvedExternalDesign] = useState<DesignPickerItem | null>(null);
+  const [resolvingDesignLink, setResolvingDesignLink] = useState(false);
+  const [autoFilledSnapshot, setAutoFilledSnapshot] = useState<{
+    designId: string;
+    name: string;
+    contractValue: string;
+    estimatedCost: string;
+  } | null>(null);
 
   // Quick inline creation inside Project Modal (Customer or Supplier without leaving the form!)
   const [inlineQuickContactMode, setInlineQuickContactMode] = useState<'customer' | 'supplier' | null>(null);
@@ -352,6 +361,8 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
 
   const openNewProjectModal = () => {
     setInlineQuickContactMode(null);
+    setResolvedExternalDesign(null);
+    setAutoFilledSnapshot(null);
     setProjectModal({
       name: '',
       customer_contact_id: '',
@@ -377,6 +388,8 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
 
   const openEditProjectModal = (p: ConstructionProjectDetail) => {
     setInlineQuickContactMode(null);
+    setResolvedExternalDesign(null);
+    setAutoFilledSnapshot(null);
     setProjectModal({
       id: p.id,
       name: p.name,
@@ -401,6 +414,169 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
       })),
       auto_generate_milestones: false,
       excluded_milestone_codes: [],
+    });
+  };
+
+  const computeSuggestedPricingForDesign = (design: DesignPickerItem, contractType: string) => {
+    const turnkey = Number(design.estimated_turnkey_vnd || 0);
+    const rough = Number(design.estimated_rough_vnd || 0);
+    const finishing =
+      design.estimated_finishing_vnd != null
+        ? Number(design.estimated_finishing_vnd)
+        : Math.max(0, turnkey - rough);
+    let contractValue = turnkey;
+    if (contractType === 'rough_only') {
+      contractValue = rough || turnkey;
+    } else if (contractType === 'finishing_only') {
+      contractValue = finishing || Math.round((turnkey * 0.38) / 1000000) * 1000000;
+    }
+    const estimatedCost =
+      contractValue > 0 ? Math.round((contractValue * 0.82) / 1000000) * 1000000 : 0;
+    return { contractValue, estimatedCost };
+  };
+
+  const addMonthsFromIsoDate = (isoDate: string, months: number): string => {
+    const base = isoDate ? new Date(`${isoDate.slice(0, 10)}T00:00:00`) : new Date();
+    if (Number.isNaN(base.getTime())) return addMonthsIso(months);
+    base.setMonth(base.getMonth() + months);
+    return base.toISOString().slice(0, 10);
+  };
+
+  const applyDesignToProjectModal = (picked: DesignPickerItem, customUrl?: string) => {
+    setProjectModal((prev) => {
+      if (!prev) return prev;
+      const { contractValue, estimatedCost } = computeSuggestedPricingForDesign(picked, prev.contract_type);
+      const canFillName =
+        !prev.name.trim() || (autoFilledSnapshot != null && prev.name === autoFilledSnapshot.name);
+      const canFillContract =
+        !prev.contract_value ||
+        !prev.id ||
+        (autoFilledSnapshot != null && prev.contract_value === autoFilledSnapshot.contractValue);
+      const canFillCost =
+        !prev.estimated_cost ||
+        !prev.id ||
+        (autoFilledSnapshot != null && prev.estimated_cost === autoFilledSnapshot.estimatedCost);
+
+      const nextName = canFillName ? picked.name : prev.name;
+      const nextContract =
+        contractValue > 0 && canFillContract ? String(contractValue) : prev.contract_value;
+      const nextCost =
+        estimatedCost > 0 && canFillCost ? String(estimatedCost) : prev.estimated_cost;
+      const nextEndDate =
+        !prev.id && picked.suggested_months
+          ? addMonthsFromIsoDate(prev.start_date, picked.suggested_months)
+          : prev.expected_end_date;
+
+      setAutoFilledSnapshot({
+        designId: picked.id,
+        name: nextName,
+        contractValue: nextContract,
+        estimatedCost: nextCost,
+      });
+
+      return {
+        ...prev,
+        design_id: picked.id,
+        design_url: customUrl || `${window.location.origin}/design/${picked.id}`,
+        name: nextName,
+        floors: picked.floors || prev.floors,
+        land_area_m2: picked.land_area_m2 ? String(picked.land_area_m2) : prev.land_area_m2,
+        total_floor_area_m2: picked.total_floor_area_m2
+          ? String(picked.total_floor_area_m2)
+          : prev.total_floor_area_m2,
+        expected_end_date: nextEndDate,
+        contract_value: nextContract,
+        estimated_cost: nextCost,
+      };
+    });
+  };
+
+  const handleProjectDesignUrlChange = async (rawUrl: string) => {
+    setProjectModal((prev) =>
+      prev
+        ? {
+            ...prev,
+            design_url: rawUrl,
+            design_id: '',
+          }
+        : prev
+    );
+    const trimmed = rawUrl.trim();
+    const m = trimmed.match(/\/design\/([0-9a-fA-F-]{36})/i);
+    if (!m) {
+      setResolvedExternalDesign(null);
+      return;
+    }
+    const matchedId = m[1];
+    const inLocal = designsPicker.find((d) => d.id.toLowerCase() === matchedId.toLowerCase());
+    if (inLocal) {
+      setResolvedExternalDesign(null);
+      applyDesignToProjectModal(inLocal, trimmed);
+      return;
+    }
+    setResolvingDesignLink(true);
+    try {
+      const res = await resolveDesignPickerLink(trimmed);
+      if (res.found && res.item) {
+        setResolvedExternalDesign(res.item);
+        applyDesignToProjectModal(res.item, trimmed);
+      } else {
+        setResolvedExternalDesign(null);
+      }
+    } catch {
+      setResolvedExternalDesign(null);
+    } finally {
+      setResolvingDesignLink(false);
+    }
+  };
+
+  const handleProjectContractTypeChange = (nextType: string) => {
+    setProjectModal((prev) => {
+      if (!prev) return prev;
+      const activeDesign =
+        designsPicker.find((d) => d.id === prev.design_id) ||
+        (resolvedExternalDesign && resolvedExternalDesign.id === prev.design_id
+          ? resolvedExternalDesign
+          : null);
+      if (!activeDesign) {
+        return { ...prev, contract_type: nextType };
+      }
+      const { contractValue, estimatedCost } = computeSuggestedPricingForDesign(activeDesign, nextType);
+      const canUpdateContract =
+        !prev.contract_value ||
+        (autoFilledSnapshot != null && prev.contract_value === autoFilledSnapshot.contractValue);
+      const canUpdateCost =
+        !prev.estimated_cost ||
+        (autoFilledSnapshot != null && prev.estimated_cost === autoFilledSnapshot.estimatedCost);
+
+      const nextContract =
+        contractValue > 0 && canUpdateContract ? String(contractValue) : prev.contract_value;
+      const nextCost =
+        estimatedCost > 0 && canUpdateCost ? String(estimatedCost) : prev.estimated_cost;
+
+      if (canUpdateContract || canUpdateCost) {
+        setAutoFilledSnapshot((snap) =>
+          snap
+            ? {
+                ...snap,
+                contractValue: nextContract,
+                estimatedCost: nextCost,
+              }
+            : {
+                designId: activeDesign.id,
+                name: prev.name,
+                contractValue: nextContract,
+                estimatedCost: nextCost,
+              }
+        );
+      }
+
+      return {
+        ...prev,
+        contract_type: nextType,
+        contract_value: nextContract,
+        estimated_cost: nextCost,
+      };
     });
   };
 
@@ -2141,10 +2317,166 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
             </div>
 
             <div className="p-5 sm:p-6 space-y-5 overflow-y-auto text-sm">
-              {/* SECTION 1: BASIC INFO */}
+              {/* SECTION 1: CHỌN BẢN THIẾT KẾ TỪ ĐẦU (TỰ ĐỘNG ĐIỀN THÔNG SỐ & DỰ TOÁN) */}
+              {(() => {
+                const pickedDesign =
+                  designsPicker.find((d) => d.id === projectModal.design_id) ||
+                  (resolvedExternalDesign && resolvedExternalDesign.id === projectModal.design_id
+                    ? resolvedExternalDesign
+                    : null);
+                const suggestedPricing = pickedDesign
+                  ? computeSuggestedPricingForDesign(pickedDesign, projectModal.contract_type)
+                  : null;
+                const priceDiffers =
+                  suggestedPricing &&
+                  suggestedPricing.contractValue > 0 &&
+                  Number(projectModal.contract_value || 0) !== suggestedPricing.contractValue;
+
+                return (
+                  <div className="rounded-2xl bg-amber-50/90 border-2 border-amber-300 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-extrabold text-amber-950 text-sm flex items-center gap-1.5">
+                          <Link2 className="w-4 h-4 text-amber-700" />
+                          1 · Chọn Bản thiết kế (không bắt buộc — tự điền thông số &amp; giá)
+                        </div>
+                        <div className="text-[11px] text-amber-900/80 mt-0.5">
+                          Chọn thiết kế 3D đã lưu hoặc dán link thiết kế Ngôi Nhà Số để hệ thống tự điền tên nhà, số tầng, diện tích và giá dự toán ngay lập tức.
+                        </div>
+                      </div>
+                      {pickedDesign && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResolvedExternalDesign(null);
+                            setAutoFilledSnapshot(null);
+                            setProjectModal({
+                              ...projectModal,
+                              design_id: '',
+                              design_url: '',
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-950 cursor-pointer shrink-0"
+                        >
+                          ✕ Bỏ chọn thiết kế
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-bold text-stone-700 block mb-1">
+                          Chọn thiết kế 3D đã lưu trên hệ thống
+                        </label>
+                        <select
+                          value={designsPicker.some((d) => d.id === projectModal.design_id) ? projectModal.design_id : ''}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            if (!id) {
+                              setResolvedExternalDesign(null);
+                              setAutoFilledSnapshot(null);
+                              setProjectModal({ ...projectModal, design_id: '', design_url: '' });
+                              return;
+                            }
+                            const picked = designsPicker.find((d) => d.id === id);
+                            if (picked) {
+                              setResolvedExternalDesign(null);
+                              applyDesignToProjectModal(picked);
+                            }
+                          }}
+                          className="w-full px-3 py-2.5 rounded-xl border-2 border-amber-300 bg-white text-xs font-bold focus:border-amber-500 focus:outline-none"
+                        >
+                          <option value="">-- Chọn từ danh sách thiết kế 3D của bạn ({designsPicker.length}) --</option>
+                          {designsPicker.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              🏠 {d.name} ({d.land_width}×{d.land_depth}m · {d.floors} tầng
+                              {d.total_floor_area_m2 ? ` · ${d.total_floor_area_m2}m² sàn` : ''}
+                              {d.estimated_turnkey_vnd ? ` · ~${formatVnd(d.estimated_turnkey_vnd)}` : ''})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-stone-700 block mb-1">
+                          Hoặc dán link thiết kế (Ngôi Nhà Số / Google Drive...)
+                        </label>
+                        <div className="relative">
+                          <input
+                            value={projectModal.design_url}
+                            onChange={(e) => handleProjectDesignUrlChange(e.target.value)}
+                            placeholder="Dán link https://.../design/... để tự điền thông số"
+                            className="w-full px-3 py-2.5 rounded-xl border-2 border-stone-200 bg-white text-xs font-medium focus:border-amber-500 focus:outline-none"
+                          />
+                          {resolvingDesignLink && (
+                            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-amber-700">
+                              Đang đọc...
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {pickedDesign && (
+                      <div className="rounded-xl bg-emerald-50 border border-emerald-300 p-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          {pickedDesign.thumbnail_url && (
+                            <img
+                              src={resolveCompanyImageUrl(pickedDesign.thumbnail_url)}
+                              alt={pickedDesign.name}
+                              className="w-16 h-12 rounded-lg object-cover border border-emerald-200 shrink-0 bg-white"
+                            />
+                          )}
+                          <div className="text-xs text-emerald-950 min-w-0">
+                            <div className="font-extrabold flex items-center gap-1.5 flex-wrap">
+                              <span>✅ Đã tự động điền từ thiết kế:</span>
+                              <span className="text-emerald-800 truncate">{pickedDesign.name}</span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-emerald-900 leading-relaxed">
+                              <strong>{pickedDesign.floors} tầng</strong> · Đất{' '}
+                              <strong>{pickedDesign.land_area_m2} m²</strong> ({pickedDesign.land_width}×{pickedDesign.land_depth}m) · Tổng sàn{' '}
+                              <strong>~{pickedDesign.total_floor_area_m2 || 0} m²</strong>
+                              {pickedDesign.estimated_turnkey_vnd ? (
+                                <>
+                                  {' · '}Trọn gói <strong>{formatVnd(pickedDesign.estimated_turnkey_vnd)}</strong>
+                                  {' · '}Phần thô <strong>{formatVnd(pickedDesign.estimated_rough_vnd || 0)}</strong>
+                                </>
+                              ) : null}
+                            </div>
+                          </div>
+                        </div>
+                        {priceDiffers && suggestedPricing && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextContract = String(suggestedPricing.contractValue);
+                              const nextCost = String(suggestedPricing.estimatedCost);
+                              setAutoFilledSnapshot({
+                                designId: pickedDesign.id,
+                                name: projectModal.name,
+                                contractValue: nextContract,
+                                estimatedCost: nextCost,
+                              });
+                              setProjectModal({
+                                ...projectModal,
+                                contract_value: nextContract,
+                                estimated_cost: nextCost,
+                              });
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer shrink-0"
+                          >
+                            Áp dụng lại giá dự toán ({formatVnd(suggestedPricing.contractValue)})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* SECTION 2: BASIC INFO */}
               <div className="rounded-2xl bg-stone-50 border border-stone-200 p-4 space-y-3.5">
                 <div className="font-extrabold text-stone-900 text-sm">
-                  1 · Tên công trình, Loại thi công &amp; Thời gian
+                  2 · Tên công trình, Loại thi công &amp; Thời gian
                 </div>
 
                 <div>
@@ -2167,7 +2499,7 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                         <button
                           key={k}
                           type="button"
-                          onClick={() => setProjectModal({ ...projectModal, contract_type: k })}
+                          onClick={() => handleProjectContractTypeChange(k)}
                           className={`p-2.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
                             active
                               ? 'border-stone-900 bg-stone-900 text-white'
@@ -2265,110 +2597,12 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                     />
                   </div>
                 </div>
-
-                {/* Dán link bản thiết kế hoặc chọn nhanh mẫu 3D đã lưu */}
-                <div className="rounded-xl bg-amber-50/80 border border-amber-200 p-3 space-y-2.5">
-                  <div className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
-                    <Link2 className="w-4 h-4 text-amber-700" />
-                    Gắn link bản thiết kế ngôi nhà (không bắt buộc)
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="text-[11px] font-bold text-stone-700 block mb-1">
-                        Dán link thiết kế 3D hoặc link hồ sơ bản vẽ
-                      </label>
-                      <input
-                        value={projectModal.design_url}
-                        onChange={(e) =>
-                          setProjectModal({
-                            ...projectModal,
-                            design_url: e.target.value,
-                            design_id: '',
-                          })
-                        }
-                        placeholder="Dán link https://.../design/... hoặc Google Drive..."
-                        className="w-full px-3 py-2 rounded-xl border-2 border-amber-300 bg-white text-xs font-medium focus:border-amber-500 focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[11px] font-bold text-stone-700 block mb-1">
-                        Hoặc chọn nhanh thiết kế 3D đã lưu
-                      </label>
-                      <select
-                        value={projectModal.design_id}
-                        onChange={(e) => {
-                          const id = e.target.value;
-                          const picked = designsPicker.find((d) => d.id === id);
-                          setProjectModal({
-                            ...projectModal,
-                            design_id: id,
-                            design_url: id ? `${window.location.origin}/design/${id}` : projectModal.design_url,
-                            ...(picked
-                              ? {
-                                  floors: picked.floors || projectModal.floors,
-                                  land_area_m2: String(picked.land_area_m2 || ''),
-                                  total_floor_area_m2: picked.total_floor_area_m2
-                                    ? String(picked.total_floor_area_m2)
-                                    : projectModal.total_floor_area_m2,
-                                }
-                              : {}),
-                          });
-                        }}
-                        className="w-full px-3 py-2 rounded-xl border-2 border-stone-200 bg-white text-xs font-semibold"
-                      >
-                        <option value="">-- Chọn từ danh sách thiết kế 3D --</option>
-                        {designsPicker.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            🏠 {d.name} ({d.land_width}×{d.land_depth}m · {d.floors} tầng
-                            {d.total_floor_area_m2 ? ` · ${d.total_floor_area_m2}m² sàn` : ''})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                  {(() => {
-                    const picked = designsPicker.find((d) => d.id === projectModal.design_id);
-                    if (!picked || !picked.estimated_turnkey_vnd) return null;
-                    const suggestedContract =
-                      projectModal.contract_type === 'rough_only'
-                        ? picked.estimated_rough_vnd || picked.estimated_turnkey_vnd
-                        : picked.estimated_turnkey_vnd;
-                    const suggestedCost = Math.round((suggestedContract * 0.82) / 1000000) * 1000000;
-                    return (
-                      <div className="rounded-xl bg-emerald-50 border border-emerald-300 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-xs text-emerald-950">
-                          <div className="font-extrabold">
-                            📐 Dự toán tự tính từ mẫu 3D theo đơn giá của bạn:
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-emerald-900">
-                            Tổng sàn ~<strong>{picked.total_floor_area_m2 || 0} m²</strong> · Trọn gói:{' '}
-                            <strong>{formatVnd(picked.estimated_turnkey_vnd)}</strong> · Phần thô:{' '}
-                            <strong>{formatVnd(picked.estimated_rough_vnd || 0)}</strong>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setProjectModal({
-                              ...projectModal,
-                              contract_value: String(suggestedContract),
-                              estimated_cost: String(suggestedCost),
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer shrink-0"
-                        >
-                          Áp dụng vào giá hợp đồng
-                        </button>
-                      </div>
-                    );
-                  })()}
-                </div>
               </div>
 
-              {/* SECTION 2: CONTRACT VALUE & BUDGET */}
+              {/* SECTION 3: CONTRACT VALUE & BUDGET */}
               <div className="rounded-2xl bg-amber-50/60 border border-amber-200 p-4 space-y-3">
                 <div className="font-extrabold text-amber-950 text-sm">
-                  2 · Giá trị hợp đồng &amp; Ngân sách dự chi (VNĐ)
+                  3 · Giá trị hợp đồng &amp; Ngân sách dự chi (VNĐ)
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -2412,10 +2646,10 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                 </div>
               </div>
 
-              {/* SECTION 3: CUSTOMER (MY_CONTACTS) */}
+              {/* SECTION 4: CUSTOMER */}
               <div className="rounded-2xl bg-stone-50 border border-stone-200 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-extrabold text-stone-900 text-sm">3 · Khách hàng (Chủ nhà)</div>
+                  <div className="font-extrabold text-stone-900 text-sm">4 · Khách hàng (Chủ nhà)</div>
                   <button
                     type="button"
                     onClick={() => {
@@ -2473,12 +2707,12 @@ export const CompanyPortalPage: React.FC<CompanyPortalPageProps> = ({
                 )}
               </div>
 
-              {/* SECTION 4: MULTI-SUPPLIERS SELECTION */}
+              {/* SECTION 5: MULTI-SUPPLIERS SELECTION */}
               <div className="rounded-2xl bg-stone-50 border border-stone-200 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-extrabold text-stone-900 text-sm">
-                      4 · Nhà cung cấp VLXD &amp; Đội thợ (chọn 1 hoặc nhiều)
+                      5 · Nhà cung cấp VLXD &amp; Đội thợ (chọn 1 hoặc nhiều)
                     </div>
                     <div className="text-[11px] text-stone-500">
                       Bấm chọn các nhà cung cấp sắt thép, bê tông, gạch ốp, điện nước phục vụ công trình này

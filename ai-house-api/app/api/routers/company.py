@@ -685,24 +685,8 @@ def delete_my_contact(
 
 # ==================== 3. SAVED 3D DESIGNS PICKER ====================
 
-@router.get("/designs-picker")
-def list_designs_for_project_picker(
-    q: str = Query(default=""),
-    current_user: User = Depends(require_company_or_admin),
-    db: Session = Depends(get_db),
-):
-    """Danh sách bản thiết kế 3D kèm diện tích sàn & dự toán tự tính theo đơn giá hiệu lực của Công ty."""
-    owner_id = _owner_scope(current_user)
-    # Cô lập dữ liệu tuyệt đối: CHỈ hiển thị bản thiết kế đã lưu thuộc chính tài khoản hiện tại (khớp 100% với hạn mức Thiết kế X/Y)
-    query = db.query(HouseDesign).filter(
-        HouseDesign.user_id == owner_id,
-        HouseDesign.status != "draft",
-    )
-    if q.strip():
-        query = query.filter(HouseDesign.name.ilike(f"%{q.strip()}%"))
-    rows = query.order_by(HouseDesign.updated_at.desc()).limit(30).all()
-
-    # Tải bảng đơn giá hiệu lực của công ty (ưu tiên giá công ty, fallback giá chuẩn hệ thống)
+def _load_company_pricing_map(db: Session, owner_id: str) -> Dict[str, float]:
+    """Tải bảng đơn giá hiệu lực của công ty (ưu tiên giá công ty, fallback giá chuẩn hệ thống)."""
     pricing_rows = (
         db.query(PricingMaterial)
         .filter(
@@ -720,7 +704,10 @@ def list_designs_for_project_picker(
     for pr in pricing_rows:
         if pr.code not in price_by_code or pr.owner_company_id == owner_id:
             price_by_code[pr.code] = float(pr.unit_price or 0.0)
+    return price_by_code
 
+
+def _serialize_design_picker_item(d: HouseDesign, price_by_code: Dict[str, float]) -> Dict[str, Any]:
     turnkey_min = price_by_code.get("build_turnkey_min_m2") or 5800000.0
     turnkey_max = price_by_code.get("build_turnkey_max_m2") or 6800000.0
     turnkey_mid = (turnkey_min + turnkey_max) / 2.0
@@ -730,51 +717,105 @@ def list_designs_for_project_picker(
     addon_solar = price_by_code.get("addon_solar_panels") or 120000000.0
     addon_pool = price_by_code.get("addon_pool") or 220000000.0
 
-    results = []
-    for d in rows:
-        cfg = d.config_json or {}
-        w = float(cfg.get("landWidth") or 5)
-        dep = float(cfg.get("landDepth") or 16)
-        fl = int(cfg.get("floors") or 2)
-        front_setback = float(cfg.get("frontSetback") or 0)
-        back_setback = float(cfg.get("backSetback") or 0)
-        build_depth = max(3.0, dep - front_setback - back_setback)
-        footprint = round(w * build_depth, 1)
-        has_tum = bool(cfg.get("hasTum"))
-        has_mez = bool(cfg.get("hasMezzanine"))
-        has_base = bool(cfg.get("hasBasement"))
-        total_floor_m2 = round(
-            footprint * (fl + (0.45 if has_tum else 0.0) + (0.55 if has_mez else 0.0) + (1.0 if has_base else 0.0)),
-            1,
-        )
-        billed_m2 = total_floor_m2 + footprint * factor_extra
-        addons_total = 0.0
-        if cfg.get("hasElevator"):
-            addons_total += addon_elevator
-        if cfg.get("hasSolarPanels"):
-            addons_total += addon_solar
-        if cfg.get("hasPool"):
-            addons_total += addon_pool
+    cfg = d.config_json or {}
+    w = float(cfg.get("landWidth") or 5)
+    dep = float(cfg.get("landDepth") or 16)
+    fl = int(cfg.get("floors") or 2)
+    front_setback = float(cfg.get("frontSetback") or 0)
+    back_setback = float(cfg.get("backSetback") or 0)
+    build_depth = max(3.0, dep - front_setback - back_setback)
+    footprint = round(w * build_depth, 1)
+    has_tum = bool(cfg.get("hasTum"))
+    has_mez = bool(cfg.get("hasMezzanine"))
+    has_base = bool(cfg.get("hasBasement"))
+    total_floor_m2 = round(
+        footprint * (fl + (0.45 if has_tum else 0.0) + (0.55 if has_mez else 0.0) + (1.0 if has_base else 0.0)),
+        1,
+    )
+    billed_m2 = total_floor_m2 + footprint * factor_extra
+    addons_total = 0.0
+    if cfg.get("hasElevator"):
+        addons_total += addon_elevator
+    if cfg.get("hasSolarPanels"):
+        addons_total += addon_solar
+    if cfg.get("hasPool"):
+        addons_total += addon_pool
 
-        est_turnkey = round((billed_m2 * turnkey_mid + addons_total) / 1000000.0) * 1000000.0
-        est_rough = round((billed_m2 * rough_m2) / 1000000.0) * 1000000.0
+    est_turnkey = round((billed_m2 * turnkey_mid + addons_total) / 1000000.0) * 1000000.0
+    est_rough = round((billed_m2 * rough_m2) / 1000000.0) * 1000000.0
+    est_finishing = max(0.0, round((est_turnkey - est_rough) / 1000000.0) * 1000000.0)
+    suggested_months = max(3, min(14, 3 + fl + (1 if has_base else 0)))
 
-        results.append(
-            {
-                "id": str(d.id),
-                "name": d.name,
-                "floors": fl,
-                "land_width": w,
-                "land_depth": dep,
-                "land_area_m2": round(w * dep, 1),
-                "total_floor_area_m2": total_floor_m2,
-                "estimated_turnkey_vnd": est_turnkey,
-                "estimated_rough_vnd": est_rough,
-                "thumbnail_url": d.thumbnail_url or d.composite_image_url,
-                "updated_at": d.updated_at.isoformat() if d.updated_at else None,
-            }
+    return {
+        "id": str(d.id),
+        "name": d.name,
+        "floors": fl,
+        "land_width": w,
+        "land_depth": dep,
+        "land_area_m2": round(w * dep, 1),
+        "total_floor_area_m2": total_floor_m2,
+        "estimated_turnkey_vnd": est_turnkey,
+        "estimated_rough_vnd": est_rough,
+        "estimated_finishing_vnd": est_finishing,
+        "suggested_months": suggested_months,
+        "thumbnail_url": d.thumbnail_url or d.composite_image_url,
+        "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+    }
+
+
+@router.get("/designs-picker")
+def list_designs_for_project_picker(
+    q: str = Query(default=""),
+    current_user: User = Depends(require_company_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Danh sách bản thiết kế 3D kèm diện tích sàn & dự toán tự tính theo đơn giá hiệu lực của Công ty."""
+    owner_id = _owner_scope(current_user)
+    # Cô lập dữ liệu tuyệt đối: CHỈ hiển thị bản thiết kế đã lưu thuộc chính tài khoản hiện tại (khớp 100% với hạn mức Thiết kế X/Y)
+    query = db.query(HouseDesign).filter(
+        HouseDesign.user_id == owner_id,
+        HouseDesign.status != "draft",
+    )
+    if q.strip():
+        query = query.filter(HouseDesign.name.ilike(f"%{q.strip()}%"))
+    rows = query.order_by(HouseDesign.updated_at.desc()).limit(30).all()
+
+    price_by_code = _load_company_pricing_map(db, owner_id)
+    return [_serialize_design_picker_item(d, price_by_code) for d in rows]
+
+
+@router.get("/designs-picker/resolve")
+def resolve_design_for_project_picker(
+    url_or_id: str = Query(..., min_length=1),
+    current_user: User = Depends(require_company_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Nhận diện link /design/<uuid> (hoặc UUID) thuộc hệ thống để tự động điền thông số & dự toán."""
+    owner_id = _owner_scope(current_user)
+    raw = (url_or_id or "").strip()
+    m = re.search(r"/design/([0-9a-fA-F-]{36})", raw)
+    candidate_str = m.group(1) if m else raw
+    try:
+        uid = UUID(candidate_str)
+    except Exception:
+        return {"found": False, "item": None}
+
+    d = (
+        db.query(HouseDesign)
+        .filter(
+            HouseDesign.id == uid,
+            or_(
+                HouseDesign.user_id == owner_id,
+                HouseDesign.is_public.is_(True),
+            ),
         )
-    return results
+        .first()
+    )
+    if not d:
+        return {"found": False, "item": None}
+
+    price_by_code = _load_company_pricing_map(db, owner_id)
+    return {"found": True, "item": _serialize_design_picker_item(d, price_by_code)}
 
 
 # ==================== 4. CONSTRUCTION PROJECTS ====================

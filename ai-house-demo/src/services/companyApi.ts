@@ -518,6 +518,8 @@ export interface DesignPickerItem {
   total_floor_area_m2?: number;
   estimated_turnkey_vnd?: number;
   estimated_rough_vnd?: number;
+  estimated_finishing_vnd?: number;
+  suggested_months?: number;
   thumbnail_url?: string | null;
   updated_at?: string | null;
 }
@@ -734,6 +736,19 @@ export async function fetchDesignPicker(q = ''): Promise<DesignPickerItem[]> {
     headers: authHeaders(),
     cache: 'no-store',
   });
+  return handleApiResponse(res);
+}
+
+export async function resolveDesignPickerLink(
+  urlOrId: string
+): Promise<{ found: boolean; item: DesignPickerItem | null }> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/company/designs-picker/resolve?url_or_id=${encodeURIComponent(urlOrId)}`,
+    {
+      headers: authHeaders(),
+      cache: 'no-store',
+    }
+  );
   return handleApiResponse(res);
 }
 
