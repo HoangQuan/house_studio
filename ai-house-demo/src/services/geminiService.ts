@@ -867,6 +867,94 @@ export function parseLocalVietnameseEdit(message: string, current: HouseConfig):
     patch.roomActions = roomActions;
   }
 
+  // Paint color commands (exterior mainWall/accentWall/trim/roof/gate + interiorWallColor)
+  const colorPaletteMatch: Array<[RegExp, string, string]> = [
+    [/kem\s*ấm|màu\s*kem|trắng\s*kem/, '#F3E9D2', 'Kem ấm (#F3E9D2)'],
+    [/trắng\s*sứ|trắng\s*tinh|màu\s*trắng/, '#F8F9FA', 'Trắng sứ (#F8F9FA)'],
+    [/vàng\s*nhạt|vàng\s*kem|vàng\s*nhẹ/, '#F6E5B8', 'Vàng kem (#F6E5B8)'],
+    [/màu\s*be\b|be\s*sáng|màu\s*cát/, '#E6DBC9', 'Be cát (#E6DBC9)'],
+    [/xám\s*đậm|ghi\s*đậm|xám\s*than/, '#4B5563', 'Xám đậm (#4B5563)'],
+    [/xám\s*nhạt|xám\s*ghi|màu\s*xám|màu\s*ghi/, '#D1D5DB', 'Xám ghi (#D1D5DB)'],
+    [/xanh\s*rêu|xanh\s*olive/, '#4F6D5A', 'Xanh rêu (#4F6D5A)'],
+    [/xanh\s*mint|xanh\s*bạc\s*hà|xanh\s*lá\s*nhạt/, '#CFE3D8', 'Xanh mint (#CFE3D8)'],
+    [/xanh\s*dương|xanh\s*pastel|xanh\s*da\s*trời|màu\s*xanh/, '#B8D4E8', 'Xanh pastel (#B8D4E8)'],
+    [/hồng\s*phấn|hồng\s*pastel|màu\s*hồng/, '#F2D7D9', 'Hồng phấn (#F2D7D9)'],
+    [/nâu\s*đất|nâu\s*gỗ|màu\s*nâu/, '#8B5E3C', 'Nâu gỗ (#8B5E3C)'],
+    [/đỏ\s*ngói|đỏ\s*đô|màu\s*đỏ/, '#9B3A2B', 'Đỏ ngói (#9B3A2B)'],
+    [/màu\s*đen|đen\s*nhám/, '#26292E', 'Đen nhám (#26292E)'],
+  ];
+  const wantsPaintChange = /sơn|màu\s*tường|tường\s*màu|đổi\s*màu|mái\s*màu|cổng\s*màu|phào\s*màu/.test(text);
+  if (wantsPaintChange) {
+    const foundColor = colorPaletteMatch.find(([rx]) => rx.test(text));
+    if (foundColor) {
+      const [, hex, colorName] = foundColor;
+      const paintPatch: NonNullable<HouseConfigPatch['paint']> = { ...(patch.paint || {}) };
+      if (/mái|ngói/.test(text)) {
+        paintPatch.roof = hex;
+        patch.paint = paintPatch;
+        changes.push(`Đổi màu mái sang ${colorName}`);
+      } else if (/cổng|hàng\s*rào/.test(text)) {
+        paintPatch.gate = hex;
+        patch.paint = paintPatch;
+        changes.push(`Đổi màu cổng/rào sang ${colorName}`);
+      } else if (/phào|viền/.test(text)) {
+        paintPatch.trim = hex;
+        patch.paint = paintPatch;
+        changes.push(`Đổi màu phào chỉ sang ${colorName}`);
+      } else if (/tường\s*nhấn|điểm\s*nhấn/.test(text)) {
+        paintPatch.accentWall = hex;
+        patch.paint = paintPatch;
+        changes.push(`Đổi màu tường nhấn sang ${colorName}`);
+      } else if (/trong\s*nhà|nội\s*thất|trong\s*phòng/.test(text)) {
+        patch.interiorWallColor = hex;
+        changes.push(`Đổi màu sơn tường trong nhà sang ${colorName}`);
+      } else {
+        // Default "sơn tường màu ..." updates BOTH exterior mainWall & interiorWallColor so user sees instant result in every view!
+        paintPatch.mainWall = hex;
+        patch.paint = paintPatch;
+        patch.interiorWallColor = hex;
+        changes.push(`Đổi màu sơn tường chính & trong nhà sang ${colorName}`);
+      }
+    }
+  }
+
+  // TV mount replacement ("thay tivi bằng tivi dán tường / treo tường")
+  if (/(tivi|tv).*(dán\s*tường|treo\s*tường|áp\s*tường)/.test(text)) {
+    patch.interior = { ...(patch.interior || {}), tvMount: 'wall' };
+    changes.push('Đổi Tivi sang dạng treo / dán tường');
+  } else if (/(tivi|tv).*(đặt\s*kệ|chân\s*đứng|để\s*bàn)/.test(text)) {
+    patch.interior = { ...(patch.interior || {}), tvMount: 'stand' };
+    changes.push('Đổi Tivi sang đặt kệ đứng');
+  }
+
+  // Local furnitureActions shortcuts ("thêm bồn tắm vào nhà vệ sinh", "thêm máy giặt")
+  const localFurnitureActions: NonNullable<HouseConfigPatch['furnitureActions']> = [...(patch.furnitureActions || [])];
+  if (/(thêm|lắp|đặt|có)\s+.*bồn\s*tắm/.test(text)) {
+    localFurnitureActions.push({
+      action: 'add',
+      kind: 'bathtub',
+      floor: targetFloorNum || 1,
+      roomMatch: 'wc',
+      wallSide: 'back',
+      label: 'Bồn tắm nằm',
+    });
+    changes.push(`Thêm bồn tắm nằm vào WC Tầng ${targetFloorNum || 1}`);
+  }
+  if (/(thêm|lắp|đặt)\s+.*máy\s*giặt/.test(text)) {
+    localFurnitureActions.push({
+      action: 'add',
+      kind: 'washing-machine',
+      floor: targetFloorNum || current.floors,
+      roomMatch: 'giặt',
+      wallSide: 'left',
+      label: 'Máy giặt',
+    });
+    changes.push(`Thêm máy giặt vào Tầng ${targetFloorNum || current.floors}`);
+  }
+  if (localFurnitureActions.length > 0) {
+    patch.furnitureActions = localFurnitureActions;
+  }
+
   // Rooftop garden
   if (text.includes('vườn sân thượng') || text.includes('cây sân thượng')) {
     patch.hasRooftopGarden = true;
@@ -1391,7 +1479,9 @@ QUAN TRỌNG:
 - Nếu người dùng đòi thêm cửa sổ / cửa kính / lấy sáng -> tăng sideWindowCount (tối đa 4), đặt frontExtraWindows: true và windowStyle: "large".
 - Nếu người dùng đòi thêm ô tô / chỗ để ô tô / gara -> đặt hasGarage: true, hasCar: true và nếu frontSetback < 4.5 thì tăng frontSetback: 4.5.
 - Nếu người dùng đòi hồ bơi / hồ cá -> đặt hasPool: true.
-- Nếu người dùng đòi sơn màu bên trong phòng -> đặt interiorWallColor: "#HEX".
+- Nếu người dùng đòi sơn màu tường / ngoại thất / mái / cổng / phào chỉ (VD: "sơn tường màu kem ấm", "mái ngói đỏ", "tường nhấn xanh rêu") -> BẮT BUỘC đặt "paint": { "mainWall": "#HEX", "accentWall": "#HEX", "trim": "#HEX", "roof": "#HEX", "gate": "#HEX" } (chỉ điền vùng cần đổi) VÀ đặt "interiorWallColor": "#HEX" nếu sơn tường trong nhà hoặc sơn toàn bộ tường!
+- Nếu người dùng muốn thay tivi sang tivi treo/dán tường -> đặt "interior": { "tvMount": "wall" } (hoặc "stand" nếu đặt kệ).
+- Nếu người dùng muốn thêm bồn tắm vào WC / nhà vệ sinh -> thêm { "action": "add", "kind": "bathtub", "floor": <tầng>, "roomMatch": "wc", "label": "Bồn tắm nằm" } vào "furnitureActions".
 - Nếu người dùng muốn mái lửng / nửa mái nửa sân phơi / mái có chỗ phơi quần áo -> PHẢI đặt roofType: "half-terrace" trong patch!
 - Nếu người dùng muốn tầng tum + sân thượng rộng / sân phơi rộng / trồng cây tầng thượng / tầng trên chỉ có phòng để đồ và sân phơi -> PHẢI đặt roofType: "tum-terrace" VÀ chọn đúng "tumStyle" phù hợp nhất từ danh sách Tum bên dưới (VD: nói "không mái che / mở 100%" -> tumStyle: "open-stairbox"; nói "giàn lam pergola" -> "pergola-garden"; nói "tum mái Nhật" -> "japanese-tum"; nói "tum giữa" -> "center-split"; nói "tum góc L" -> "corner-l"; mặc định -> "rear-open")!
 - CHỈ đặt hasMezzanine: true khi người dùng NÓI RÕ "gác lửng / tầng lửng / thông tầng" (MẶC ĐỊNH LUÔN LÀ hasMezzanine: false!). Nếu người dùng muốn xóa/bỏ gác lửng -> đặt hasMezzanine: false!
@@ -1413,6 +1503,8 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không markdown, không
     // roofType ("flat"|"japanese"|"thai"|"half-terrace"|"tum-terrace"), tumStyle ("rear-open"|"open-stairbox"|"pergola-garden"|"japanese-tum"|"center-split"|"corner-l"|...), hasBalcony (boolean), hasWoodSlats (boolean),
     // hasGate (boolean), hasGarden (boolean), hasGarage (boolean), hasCar (boolean),
     // hasPool (boolean), hasRooftopGarden (boolean), hasSolarPanels (boolean), interiorWallColor ("#HEX"),
+    // paint: { mainWall?: "#HEX", accentWall?: "#HEX", trim?: "#HEX", roof?: "#HEX", gate?: "#HEX" },
+    // interior: { tvMount?: "wall" | "stand", ceilingStyle?: "tray-led" | "flat-gypsum" | "wood-slat" | "coffered" | "linear-magnetic" | "gold-trim-neoclassic" | "starry-sky" | "curved-wave-led", floorTile?: "marble-white" | "wood-oak" | "ceramic-cream" | "marble-grey" | "terrazzo" },
     // openPlanLiving (boolean), layoutPattern ("mid-stair"|"rear-stair"|"side-villa"), stairPosition ("left"|"center"|"right"),
     // stairMaterial ("concrete"|"wood"|"stone"|"glass"|"steel"), stairRailing ("glass"|"wood"|"metal"|"none"),
     // floorOverrides: { "2": { frontDelta: 1.2, backDelta: 0.6, leftDelta: 0, rightDelta: 0 } },

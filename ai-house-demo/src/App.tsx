@@ -343,6 +343,12 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
     if (restPatch.sideWindowCount !== undefined && restPatch.sideWindowCount !== prev.sideWindowCount) {
       realAppliedNotes.push(`Cập nhật ${restPatch.sideWindowCount} cửa sổ/bên`);
     }
+    if (restPatch.frontExtraWindows !== undefined && restPatch.frontExtraWindows !== prev.frontExtraWindows) {
+      realAppliedNotes.push(restPatch.frontExtraWindows ? `Mở thêm cửa sổ mặt tiền` : `Đóng bớt cửa sổ phụ mặt tiền`);
+    }
+    if (restPatch.interiorWallColor && restPatch.interiorWallColor !== prev.interiorWallColor) {
+      realAppliedNotes.push(`Đổi màu sơn tường trong nhà (${restPatch.interiorWallColor})`);
+    }
   }
 
   if (interiorPatch) {
@@ -361,6 +367,11 @@ function applyConfigPatch(prev: HouseConfig, patch: HouseConfigPatch): { nextCon
           ? 'Lan can sắt sơn tĩnh điện'
           : 'Lan can gỗ';
       realAppliedNotes.push(`Đổi kiểu lan can ban công/sân thượng: ${lbl}`);
+    }
+    if (interiorPatch.tvMount && interiorPatch.tvMount !== prevInt.tvMount) {
+      realAppliedNotes.push(
+        interiorPatch.tvMount === 'wall' ? `Chuyển Tivi sang dạng treo / dán tường` : `Chuyển Tivi sang đặt kệ đứng`
+      );
     }
     const hasOtherInteriorDiff = Object.entries(interiorPatch).some(
       ([k, v]) =>
