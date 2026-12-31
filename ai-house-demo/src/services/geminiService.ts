@@ -1846,7 +1846,7 @@ async function composite3DOntoLandLocally(
   landPhotoUrl: string,
   houseSnapshotUrl: string,
   config: HouseConfig,
-  includeWatermark = true
+  includeWatermark = false
 ): Promise<string> {
   const loadImage = (src: string) =>
     new Promise<HTMLImageElement>((resolve, reject) => {
