@@ -44,6 +44,7 @@ import {
   X,
 } from 'lucide-react';
 import { AboutContactPage } from './components/AboutContactPage';
+import { RoomDecorPage } from './components/RoomDecorPage';
 import { AdminPage } from './components/AdminPage';
 import { AIDesigningOverlay } from './components/AIDesigningOverlay';
 import { ClientProgressPage } from './components/ClientProgressPage';
@@ -129,7 +130,7 @@ import {
   sanitizeOrphanedTumWindows,
   validateArchitecturalJson,
 } from './utils/roomLayout';
-import { trySafeRoomSwap, trySafeStairDepthPosition } from './utils/safeLayoutOps';
+import { tryAttachEnsuiteWcSafely, tryFlipEnsuiteSideSafely, trySafeRoomSwap, trySafeStairDepthPosition } from './utils/safeLayoutOps';
 import { computeAuxiliaryFloorLayouts, houseConfigToProgram, routeProgram } from './utils/layoutEngine';
 import {
   createCompactThumbnail,
@@ -789,7 +790,7 @@ export default function App() {
   } | null>(null);
   const [renamingRoomDraft, setRenamingRoomDraft] = useState('');
   const [renamingRoomType, setRenamingRoomType] = useState<RoomType>('living');
-  const [swappingRoomSource, setSwappingRoomSource] = useState<{ id: string; floor: number; label: string } | null>(null);
+  const [swappingRoomSource, setSwappingRoomSource] = useState<{ id: string; floor: number; label: string; type: RoomType } | null>(null);
   const [layoutGuardAlert, setLayoutGuardAlert] = useState<string | null>(null);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [facadeAccessModal, setFacadeAccessModal] = useState<{ tier: 'login' | 'paid'; label: string } | null>(null);
@@ -2551,6 +2552,7 @@ export default function App() {
           onViewTemplateDetail={(slug) => navigate(`/design/tpl-${slug}`)}
           onViewPublicDesign={(designId) => navigate(`/design/${designId}`)}
           onOpenAbout={() => navigate('/gioi-thieu')}
+          onOpenDecor={() => navigate('/decor')}
           onOpenLogin={() => setShowLoginModal(true)}
           onOpenAdmin={() => navigate('/admin')}
           onOpenCompanyPortal={() => navigate('/company')}
@@ -2567,6 +2569,31 @@ export default function App() {
               } else if (u.role === 'COMPANY_ADMIN') {
                 navigate('/company');
               }
+            }}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (routePath === '/decor' || routePath === '/decor-phong') {
+    return (
+      <>
+        <RoomDecorPage
+          currentUser={currentUser}
+          onBackHome={() => navigate('/')}
+          onOpenHouseStudio={() => {
+            goToStep1Safely();
+            navigate('/studio');
+          }}
+          onOpenLogin={() => setShowLoginModal(true)}
+        />
+        {showLoginModal && (
+          <LoginModal
+            onClose={() => setShowLoginModal(false)}
+            onSuccess={(u) => {
+              setCurrentUser(u);
+              setShowLoginModal(false);
             }}
           />
         )}
@@ -4582,7 +4609,17 @@ export default function App() {
                                   type="button"
                                   onClick={() => {
                                     if (isSwapCandidate && swappingRoomSource) {
-                                      const res = trySafeRoomSwap(config, rm.floor, swappingRoomSource.id, rm.id);
+                                      const isWcAndBed =
+                                        (swappingRoomSource.type === 'bathroom' && rm.type === 'bedroom') ||
+                                        (swappingRoomSource.type === 'bedroom' && rm.type === 'bathroom');
+                                      const res = isWcAndBed
+                                        ? tryAttachEnsuiteWcSafely(
+                                            config,
+                                            rm.floor,
+                                            swappingRoomSource.type === 'bathroom' ? swappingRoomSource.id : rm.id,
+                                            swappingRoomSource.type === 'bedroom' ? swappingRoomSource.id : rm.id
+                                          )
+                                        : trySafeRoomSwap(config, rm.floor, swappingRoomSource.id, rm.id);
                                       setSwappingRoomSource(null);
                                       if (res.ok && res.nextConfig) {
                                         setConfig(res.nextConfig);
@@ -4599,13 +4636,63 @@ export default function App() {
                                   }}
                                   title={
                                     isSwapCandidate
-                                      ? `Bấm để đổi vị trí với "${swappingRoomSource?.label}"`
+                                      ? (swappingRoomSource?.type === 'bathroom' && rm.type === 'bedroom') ||
+                                        (swappingRoomSource?.type === 'bedroom' && rm.type === 'bathroom')
+                                        ? `Bấm để gắn WC khép kín ngay cạnh "${rm.type === 'bedroom' ? rm.label : swappingRoomSource?.label}"`
+                                        : `Bấm để đổi vị trí với "${swappingRoomSource?.label}"`
                                       : `Vào xem "${rm.label}" (${rm.width}m × ${rm.depth}m = ${rm.areaM2} m²)`
                                   }
                                   className="whitespace-nowrap pl-2.5 pr-1.5 py-1 text-[11px] font-semibold cursor-pointer"
                                 >
                                   {rm.floor === 1.5 ? 'TL' : `T${rm.floor}`} • {rm.label} ({rm.areaM2}m²)
+                                  {rm.ensuiteParentId && (
+                                    <span className="ml-1 px-1 py-0.2 rounded bg-sky-600/90 text-white text-[9px] font-bold">
+                                      Khép kín
+                                    </span>
+                                  )}
                                 </button>
+                                {rm.type === 'bathroom' && rm.ensuiteParentId && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      title="Đảo WC khép kín sang trái / phải phòng ngủ (để sát cửa sổ hoặc sát giữa)"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        const res = tryFlipEnsuiteSideSafely(config, rm.floor, rm.id);
+                                        if (res.ok && res.nextConfig) {
+                                          setConfig(res.nextConfig);
+                                          setLayoutGuardAlert(null);
+                                          showToast(res.message);
+                                        } else {
+                                          setLayoutGuardAlert(res.message);
+                                          showToast(`⚠️ ${res.message}`);
+                                        }
+                                      }}
+                                      className="px-1.5 py-1 border-l border-stone-200/80 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[10px] font-bold cursor-pointer transition-colors"
+                                    >
+                                      ⇄ Trái/Phải
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Tách WC khép kín ra lại hành lang chung"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        const res = tryAttachEnsuiteWcSafely(config, rm.floor, rm.id, null);
+                                        if (res.ok && res.nextConfig) {
+                                          setConfig(res.nextConfig);
+                                          setLayoutGuardAlert(null);
+                                          showToast(res.message);
+                                        } else {
+                                          setLayoutGuardAlert(res.message);
+                                          showToast(`⚠️ ${res.message}`);
+                                        }
+                                      }}
+                                      className="px-1.5 py-1 border-l border-stone-200/80 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[10px] font-bold cursor-pointer transition-colors"
+                                    >
+                                      ↩ Tách
+                                    </button>
+                                  </>
+                                )}
                                 <button
                                   type="button"
                                   title={`Đổi tên / công năng "${rm.label}"`}
@@ -4642,7 +4729,17 @@ export default function App() {
                                         return;
                                       }
                                       if (isSwapCandidate && swappingRoomSource) {
-                                        const res = trySafeRoomSwap(config, rm.floor, swappingRoomSource.id, rm.id);
+                                        const isWcAndBed =
+                                          (swappingRoomSource.type === 'bathroom' && rm.type === 'bedroom') ||
+                                          (swappingRoomSource.type === 'bedroom' && rm.type === 'bathroom');
+                                        const res = isWcAndBed
+                                          ? tryAttachEnsuiteWcSafely(
+                                              config,
+                                              rm.floor,
+                                              swappingRoomSource.type === 'bathroom' ? swappingRoomSource.id : rm.id,
+                                              swappingRoomSource.type === 'bedroom' ? swappingRoomSource.id : rm.id
+                                            )
+                                          : trySafeRoomSwap(config, rm.floor, swappingRoomSource.id, rm.id);
                                         setSwappingRoomSource(null);
                                         if (res.ok && res.nextConfig) {
                                           setConfig(res.nextConfig);
@@ -4654,7 +4751,7 @@ export default function App() {
                                         }
                                         return;
                                       }
-                                      setSwappingRoomSource({ id: rm.id, floor: rm.floor, label: rm.label });
+                                      setSwappingRoomSource({ id: rm.id, floor: rm.floor, label: rm.label, type: rm.type });
                                       setLayoutGuardAlert(null);
                                     }}
                                     className={`px-1.5 py-1 border-l text-[11px] font-bold cursor-pointer transition-colors ${
@@ -4740,7 +4837,10 @@ export default function App() {
                         {swappingRoomSource && (
                           <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-300 text-[11px] text-indigo-950">
                             <span>
-                              ⇄ Đang chọn <strong>{swappingRoomSource.label}</strong> (Tầng {swappingRoomSource.floor}) — bấm vào phòng khác cùng tầng để đổi vị trí an toàn (có kiểm tra validate).
+                              ⇄ Đang chọn <strong>{swappingRoomSource.label}</strong> (Tầng {swappingRoomSource.floor}) —{' '}
+                              {swappingRoomSource.type === 'bathroom'
+                                ? 'bấm vào phòng ngủ bất kỳ cùng tầng để gắn WC khép kín ngay cạnh/trong phòng ngủ, hoặc bấm vào WC khác để đổi chỗ.'
+                                : 'bấm vào phòng khác cùng tầng để đổi vị trí an toàn (hoặc bấm vào WC để gắn WC khép kín vào phòng ngủ này).'}
                             </span>
                             <button
                               type="button"

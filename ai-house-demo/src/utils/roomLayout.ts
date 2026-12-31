@@ -355,6 +355,27 @@ export function applyRoomActionsWithValidation(
           break;
         }
       }
+    } else if (act.action === 'attach_ensuite') {
+      const wcKey = (act.wcMatch || 'wc').toLowerCase();
+      const parentKey = (act.parentMatch || 'master').toLowerCase();
+      const floorsToSearch = act.floor ? [act.floor] : [2, 3, 4, 5, 1].filter((f) => f <= nextFloors);
+      for (const fl of floorsToSearch) {
+        const list = byFloor[fl] || [];
+        const parentRoom =
+          list.find((r) => r.type === 'bedroom' && r.label.toLowerCase().includes(parentKey)) ||
+          list.find((r) => r.type === 'bedroom');
+        const wcRoom =
+          list.find((r) => r.type === 'bathroom' && r.label.toLowerCase().includes(wcKey)) ||
+          list.find((r) => r.type === 'bathroom');
+        if (parentRoom && wcRoom) {
+          byFloor[fl] = list.map((r) =>
+            r.id === wcRoom.id ? { ...r, ensuiteParentId: parentRoom.id } : r
+          );
+          modifiedFloors.add(fl);
+          appliedNotes.push(`Gắn "${wcRoom.label}" khép kín cạnh "${parentRoom.label}" (Tầng ${fl})`);
+          break;
+        }
+      }
     } else if (act.action === 'set_floor_rooms' && Array.isArray(act.rooms) && act.rooms.length > 0) {
       const isMez = isMezFloor(act.floor);
       const targetFloor = isMez ? 1.5 : Math.max(1, Math.min(5, Math.round(Number(act.floor) || 1)));
@@ -371,12 +392,25 @@ export function applyRoomActionsWithValidation(
         }
         return true;
       });
-      byFloor[targetFloor] = dedupedRooms.slice(0, maxRooms).map((rm, idx) => ({
+      const mapped = dedupedRooms.slice(0, maxRooms).map((rm, idx) => ({
         id: `${isMez ? 'fm' : `f${targetFloor}`}-${rm.type}-${idx}-${Date.now()}`,
         type: rm.type,
         label: rm.label || 'Phòng',
         weight: Math.max(0.55, Math.min(2.2, rm.weight ?? 1.0)),
+        _ensuiteParentMatch: rm.ensuiteParentMatch,
       }));
+      byFloor[targetFloor] = mapped.map(({ _ensuiteParentMatch, ...spec }) => {
+        if (spec.type === 'bathroom' && _ensuiteParentMatch) {
+          const pKey = _ensuiteParentMatch.toLowerCase();
+          const parent =
+            mapped.find((m) => m.type === 'bedroom' && m.label.toLowerCase().includes(pKey)) ||
+            mapped.find((m) => m.type === 'bedroom');
+          if (parent) {
+            return { ...spec, ensuiteParentId: parent.id };
+          }
+        }
+        return spec;
+      });
       modifiedFloors.add(targetFloor);
       appliedNotes.push(
         `Sắp xếp lại ${isMez ? 'Tầng lửng' : `Tầng ${targetFloor}`}: ${byFloor[targetFloor].map((r) => r.label).join(' → ')}`
@@ -765,6 +799,42 @@ function buildFloorDoorsWindowsAndValidate(
     const doorW = r.type === 'bathroom' ? 0.78 : 0.9;
 
     let placed = false;
+    // En-suite WC carved inside/beside its parent bedroom: place doorway directly on the shared wall between parent bedroom & WC!
+    if (r.type === 'bathroom' && r.ensuiteParentId) {
+      const parent = rooms.find((p) => p.id === r.ensuiteParentId);
+      if (parent) {
+        const pMinX = parent.cx - parent.width / 2;
+        const pMaxX = parent.cx + parent.width / 2;
+        const pMinZ = parent.cz - parent.depth / 2;
+        const pMaxZ = parent.cz + parent.depth / 2;
+        if (Math.abs(rMinX - pMaxX) < eps) {
+          const ov = segOverlap(rMinZ, rMaxZ, pMinZ, pMaxZ);
+          if (ov) {
+            doors.push({ id: `door-${r.id}`, kind: 'interior', fromId: parent.id, toId: r.id, axis: 'z', x: rMinX, z: ov.mid, width: Math.min(doorW, round1(ov.len - 0.16)), swingDir: 1 });
+            placed = true;
+          }
+        } else if (Math.abs(rMaxX - pMinX) < eps) {
+          const ov = segOverlap(rMinZ, rMaxZ, pMinZ, pMaxZ);
+          if (ov) {
+            doors.push({ id: `door-${r.id}`, kind: 'interior', fromId: parent.id, toId: r.id, axis: 'z', x: rMaxX, z: ov.mid, width: Math.min(doorW, round1(ov.len - 0.16)), swingDir: -1 });
+            placed = true;
+          }
+        } else if (Math.abs(rMinZ - pMaxZ) < eps) {
+          const ov = segOverlap(rMinX, rMaxX, pMinX, pMaxX);
+          if (ov) {
+            doors.push({ id: `door-${r.id}`, kind: 'interior', fromId: parent.id, toId: r.id, axis: 'x', x: ov.mid, z: rMinZ, width: Math.min(doorW, round1(ov.len - 0.16)), swingDir: 1 });
+            placed = true;
+          }
+        } else if (Math.abs(rMaxZ - pMinZ) < eps) {
+          const ov = segOverlap(rMinX, rMaxX, pMinX, pMaxX);
+          if (ov) {
+            doors.push({ id: `door-${r.id}`, kind: 'interior', fromId: parent.id, toId: r.id, axis: 'x', x: ov.mid, z: rMaxZ, width: Math.min(doorW, round1(ov.len - 0.16)), swingDir: -1 });
+            placed = true;
+          }
+        }
+      }
+    }
+    if (!placed)
     for (const pz of publicZones) {
       if (pz.id === r.id) continue;
       // Check bottom/back wall (rMinZ) touching pz.maxZ
@@ -980,15 +1050,24 @@ function buildFloorDoorsWindowsAndValidate(
   const startNodes = floorNum === 1 ? ['front-yard'] : corridor ? ['corridor', 'stair'] : ['stair'];
   const visited = new Set<string>(startNodes);
   const queue = [...startNodes];
+  const ensuiteParentsByWc = new Map<string, string>();
+  rooms.forEach((r) => {
+    if (r.type === 'bathroom' && r.ensuiteParentId) ensuiteParentsByWc.set(r.id, r.ensuiteParentId);
+  });
   while (queue.length > 0) {
     const cur = queue.shift()!;
     const neighbors = adj.get(cur);
     if (!neighbors) continue;
     neighbors.forEach((nxt) => {
       if (!visited.has(nxt)) {
+        // Public/circulation nodes can reach any adjacent room; a private bedroom may ONLY reach its own en-suite WC!
+        const isPublicCur = publicNodeIds.has(cur) || startNodes.includes(cur);
+        const isOwnEnsuite = ensuiteParentsByWc.get(nxt) === cur;
+        if (!isPublicCur && !isOwnEnsuite) return;
         visited.add(nxt);
-        // Only expand further if nxt is a public/circulation node (forbids traversing THROUGH a bedroom or WC!)
-        if (publicNodeIds.has(nxt)) {
+        // Only expand further if nxt is a public/circulation node OR a parent bedroom with an en-suite WC
+        const hasOwnEnsuite = rooms.some((rm) => rm.ensuiteParentId === nxt);
+        if (publicNodeIds.has(nxt) || hasOwnEnsuite) {
           queue.push(nxt);
         }
       }
@@ -1626,15 +1705,139 @@ function applyRoomSwapsToFloorLayout(
 }
 
 /**
+ * Carves opt-in en-suite WC(s) (`spec.ensuiteParentId`) cleanly inside/beside their parent bedroom
+ * along a full-width or full-depth slice so BOTH rooms remain crisp, gap-free rectangles with ZERO L-void!
+ */
+function carveEnsuiteBathrooms(
+  rooms: RoomRect[],
+  ensuiteSpecs: ExplicitRoomSpec[],
+  floorNum: number,
+  floorCenterX: number,
+  corridor?: FloorLayout['corridor']
+): void {
+  if (ensuiteSpecs.length === 0) return;
+  for (const wcSpec of ensuiteSpecs) {
+    const parent = rooms.find((r) => r.id === wcSpec.ensuiteParentId);
+    if (!parent) continue;
+    const wScale = Math.max(0.75, Math.min(1.5, wcSpec.weight ?? 1.0));
+    const pMinX = parent.cx - parent.width / 2;
+    const pMaxX = parent.cx + parent.width / 2;
+    const pMinZ = parent.cz - parent.depth / 2;
+    const pMaxZ = parent.cz + parent.depth / 2;
+
+    // Choose split axis that keeps BOTH parent bedroom (>= 2.35m min side) and en-suite WC (>= 1.5m wide, >= 3.0m²) ergonomic
+    const forceZ = wcSpec.ensuiteSide === 'back' || wcSpec.ensuiteSide === 'front';
+    const forceX = wcSpec.ensuiteSide === 'left' || wcSpec.ensuiteSide === 'right';
+    const splitAlongX = forceX
+      ? parent.width >= 3.8
+      : forceZ
+      ? false
+      : parent.width >= parent.depth
+      ? parent.width >= 3.9
+      : parent.depth < 3.9 && parent.width >= 3.9;
+    if (splitAlongX) {
+      const targetWcW = Math.min(2.5, Math.max(1.55, 1.85 * wScale));
+      const wcW = round1(Math.min(targetWcW, parent.width - 2.35));
+      const remW = round1(parent.width - wcW);
+      if (wcW >= 1.45 && remW >= 2.3 && wcW * parent.depth >= 2.8) {
+        // Respect user's explicit left/right choice, defaulting to the interior/center side
+        const putOnRight =
+          wcSpec.ensuiteSide === 'right'
+            ? true
+            : wcSpec.ensuiteSide === 'left'
+            ? false
+            : parent.cx <= floorCenterX;
+        const wcCx = putOnRight ? pMaxX - wcW / 2 : pMinX + wcW / 2;
+        const newParentCx = putOnRight ? pMinX + remW / 2 : pMaxX - remW / 2;
+        parent.width = remW;
+        parent.cx = round1(newParentCx);
+        parent.areaM2 = round1(parent.width * parent.depth);
+        rooms.push({
+          id: wcSpec.id,
+          floor: floorNum,
+          type: 'bathroom',
+          label: wcSpec.label,
+          cx: round1(wcCx),
+          cz: parent.cz,
+          width: wcW,
+          depth: parent.depth,
+          areaM2: round1(wcW * parent.depth),
+          ensuiteParentId: parent.id,
+        });
+        continue;
+      }
+    }
+
+    // Otherwise split along Z (front/back slice, respecting user's back/front choice or defaulting to corridor side)
+    const targetWcD = Math.min(2.5, Math.max(1.55, 1.85 * wScale));
+    const wcD = round1(Math.min(targetWcD, parent.depth - 2.35));
+    const remD = round1(parent.depth - wcD);
+    if (wcD >= 1.45 && remD >= 2.3 && parent.width * wcD >= 2.8) {
+      const putOnBack =
+        wcSpec.ensuiteSide === 'back'
+          ? true
+          : wcSpec.ensuiteSide === 'front'
+          ? false
+          : corridor
+          ? Math.abs(pMinZ - (corridor.cz + corridor.depth / 2)) < Math.abs(pMaxZ - (corridor.cz - corridor.depth / 2))
+          : true;
+      const wcCz = putOnBack ? pMinZ + wcD / 2 : pMaxZ - wcD / 2;
+      const newParentCz = putOnBack ? pMaxZ - remD / 2 : pMinZ + remD / 2;
+      parent.depth = remD;
+      parent.cz = round1(newParentCz);
+      parent.areaM2 = round1(parent.width * parent.depth);
+      rooms.push({
+        id: wcSpec.id,
+        floor: floorNum,
+        type: 'bathroom',
+        label: wcSpec.label,
+        cx: parent.cx,
+        cz: round1(wcCz),
+        width: parent.width,
+        depth: wcD,
+        areaM2: round1(parent.width * wcD),
+        ensuiteParentId: parent.id,
+      });
+    }
+  }
+}
+
+/**
  * Deterministic Single-Source-of-Truth architectural room layout generator.
  * Packs explicit rooms per floor with zero overlap, explicit door/window graph & 100% boundary compliance!
  */
 export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
   const applyAnySwaps = (list: FloorLayout[]): FloorLayout[] => {
-    if (!config.roomSwapsByFloor || Object.keys(config.roomSwapsByFloor).length === 0) return list;
+    const hasSwaps = Boolean(config.roomSwapsByFloor && Object.keys(config.roomSwapsByFloor).length > 0);
     return list.map((fl) => {
-      const swaps = config.roomSwapsByFloor?.[fl.floor];
-      return swaps && swaps.length > 0 ? applyRoomSwapsToFloorLayout(fl, swaps, config) : fl;
+      const swaps = hasSwaps ? config.roomSwapsByFloor?.[fl.floor] : undefined;
+      const swappedFl = swaps && swaps.length > 0 ? applyRoomSwapsToFloorLayout(fl, swaps, config) : fl;
+      // Carve opt-in en-suite WCs AFTER any room swaps so the WC ALWAYS carves inside the parent bedroom's TRUE current position!
+      const floorSpecs = config.customRoomsByFloor?.[fl.floor] || [];
+      const ensuiteSpecs = floorSpecs.filter(
+        (s) => s.type === 'bathroom' && s.ensuiteParentId && swappedFl.rooms.some((p) => p.id === s.ensuiteParentId)
+      );
+      if (ensuiteSpecs.length === 0) return swappedFl;
+      const roomsCopy = swappedFl.rooms
+        .filter((r) => !ensuiteSpecs.some((e) => e.id === r.id))
+        .map((r) => ({ ...r }));
+      const flCx = (swappedFl.bounds.minX + swappedFl.bounds.maxX) / 2;
+      carveEnsuiteBathrooms(roomsCopy, ensuiteSpecs, fl.floor, flCx, swappedFl.corridor);
+      const { doors, windows, graphValidation } = buildFloorDoorsWindowsAndValidate(
+        config,
+        fl.floor,
+        swappedFl.bounds,
+        roomsCopy,
+        swappedFl.corridor,
+        swappedFl.stairwell
+      );
+      return {
+        ...swappedFl,
+        rooms: roomsCopy,
+        doors,
+        windows,
+        graphValidation,
+      };
     });
   };
 
@@ -1707,7 +1910,7 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         layouts.push(baseFloor);
         continue;
       }
-      if (baseFloor && hasCustomForThisFloor && customSpecsForFloor) {
+      if (baseFloor && hasCustomForThisFloor && customSpecsForFloor && !customSpecsForFloor.some((s) => s.ensuiteParentId)) {
         const patchedInPlace = tryPatchParametricFloorInPlace(baseFloor, customSpecsForFloor, config);
         if (patchedInPlace) {
           layouts.push(patchedInPlace);
@@ -1741,7 +1944,11 @@ export function computeBuildingLayout(config: HouseConfig): FloorLayout[] {
         ? config.customRoomsByFloor[floorNum]
         : defaultSpecsByFloor[floorNum] || [];
 
-    const bathrooms = specs.filter((s) => s.type === 'bathroom');
+    const ensuiteBathrooms = specs.filter(
+      (s) => s.type === 'bathroom' && s.ensuiteParentId && specs.some((p) => p.id === s.ensuiteParentId)
+    );
+    const ensuiteIdSet = new Set(ensuiteBathrooms.map((b) => b.id));
+    const bathrooms = specs.filter((s) => s.type === 'bathroom' && !ensuiteIdSet.has(s.id));
     const mainRooms = specs.filter((s) => s.type !== 'bathroom');
     const rooms: RoomRect[] = [];
 

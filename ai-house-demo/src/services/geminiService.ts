@@ -1033,6 +1033,8 @@ Trả về DUY NHẤT một JSON object hợp lệ (không markdown):
     // "hallway" (Hành lang / Sảnh chung), "pool" (Bể bơi trong nhà / trên tầng), "wooden-pavilion" (Nhà sàn bằng gỗ / Chòi gỗ truyền thống).
     // QUY TẮC BỐ TRÍ PHÒNG ĐẸP & THỰC TẾ:
     // - Phần tử ĐẦU TIÊN (index 0) luôn nằm ở MẶT TIỀN phía cửa chính; phần tử cuối ở phía sau.
+    // - Nếu chủ nhà yêu cầu WC khép kín BÊN TRONG / SÁT CẠNH phòng ngủ (VD: "đưa phòng vệ sinh vào cạnh/trong phòng ngủ Master", "WC khép kín trong Master"):
+    //   Hãy gắn "ensuiteParentMatch": "Master" vào object phòng bathroom trong set_floor_rooms, HOẶC dùng action { "action": "attach_ensuite", "floor": 2, "wcMatch": "WC Master", "parentMatch": "Master" } để 3D cắt WC khép kín ngay cạnh/trong phòng ngủ đó!
     // - QUAN TRỌNG: NẾU chủ nhà chỉ định RÕ công năng từng tầng (VD: "Tầng 1 gara; Tầng 2 bể bơi + phòng tập; Tầng 3: 3PN; Tầng 4: Khách + bếp; Tầng 5: gian thờ + nhà sàn gỗ") -> PHẢI TUÂN THỦ TUYỆT ĐỐI 100% đúng tầng chủ nhà ghi (KHÔNG tự kéo phòng khách xuống tầng 1, KHÔNG đặt hasPool=true sân trước khi bể bơi nằm ở tầng 2, KHÔNG ép frontSetback=4.5 khi chủ nhà ghi "làm hết đất"!).
     // - Chỉ khi chủ nhà KHÔNG phân tầng chi tiết mới áp dụng bố cục chuẩn (Tầng 1 Khách → Bếp → WC; tầng trên Phòng ngủ + WC + Phòng thờ tầng cao nhất).
     // - Đảm bảo tổng số phòng ngủ & WC khớp chính xác yêu cầu chủ nhà, không bỏ sót bất kỳ mong muốn nào trong userNotes!
@@ -1366,10 +1368,12 @@ QUAN TRỌNG:
       { "type": "bathroom", "label": "WC 1", "weight": 1.0 }
     ]},
     { "action": "swap", "floor": 1, "labelA": "Phòng ăn", "labelB": "Phòng thờ" },
+    { "action": "attach_ensuite", "floor": 2, "wcMatch": "WC Master", "parentMatch": "Master" },
     { "action": "add", "floor": 3, "type": "study", "label": "Phòng đọc sách", "weight": 1.0 },
     { "action": "add", "floor": 1.5, "type": "bedroom", "label": "Phòng ngủ tầng lửng", "weight": 1.0 },
     { "action": "remove", "floor": 2, "labelMatch": "Phòng ngủ 2" }
   ]
+  LƯU Ý WC KHÉP KÍN: Khi người dùng yêu cầu "đưa phòng vệ sinh / WC vào trong / cạnh phòng ngủ Master" hoặc "WC khép kín trong phòng ngủ", BẮT BUỘC gắn thêm "ensuiteParentMatch": "Master" vào object phòng bathroom trong set_floor_rooms, HOẶC thêm action { "action": "attach_ensuite", "floor": 2, "wcMatch": "WC", "parentMatch": "Master" } để engine 3D cắt WC khép kín ngay cạnh/trong phòng ngủ đó!
   LƯU Ý TẦNG LỬNG: Khi người dùng yêu cầu thêm/xóa/sửa phòng hoặc đặt đồ lên "tầng lửng / gác lửng", BẮT BUỘC dùng "floor": 1.5 (và đặt hasMezzanine: true nếu chưa có tầng lửng)!
 - Nếu người dùng muốn THÊM / ĐẶT / TREO / BỎ / XÓA ĐỒ NỘI THẤT vào một phòng hoặc tầng cụ thể (VD: "thêm tivi vào tầng 1 ở phòng ăn, tivi treo tường", "đặt máy giặt và giàn phơi trên sân thượng tầng 3", "thêm giường và bàn làm việc lên tầng lửng", "xóa bồn tắm tầng 1") -> PHẢI dùng mảng "furnitureActions" trong patch và chọn đúng mã "kind" từ DANH SÁCH ĐỒ NỘI THẤT TỪ CƠ SỞ DỮ LIỆU ADMIN đính kèm bên dưới!
   Ví dụ furnitureActions:
@@ -1915,8 +1919,8 @@ export function buildCompositePrompt(
     ? `- IMAGE 1 is a rough 3D-on-land placement guide showing the homeowner's target house massing, floor count, facade elements, and 5-zone color scheme on the real Vietnamese land plot (${isOblique34 ? obliqueDirLabel : 'straight-on street elevation'}).
 - YOUR JOB IS FULL IMAGE-TO-IMAGE PHOTOREALISTIC ENHANCEMENT & ARCHITECTURAL RE-RENDERING (NOT a CGI/3D overlay!): COMPLETELY transform the rough 3D model into a 100% authentic, real-life architectural photograph shot on a full-frame DSLR (24mm tilt-shift lens, natural Vietnamese sunlight). STRICTLY ELIMINATE every trace of flat 3D/CGI/SketchUp/plastic texture or pasted-cutout edges — render real matte lime-plaster wall grain, recessed window reveals with realistic interior depth and natural sky/tree reflections in glass, real architectural railings, real wood grain on timber louvers, lush real tropical plants, and physically grounded daylight shadows!`
     : has3DRef
-    ? `- IMAGE 1 is the real uploaded photograph of an empty plot of land in Vietnam.
-- IMAGE 2 is the homeowner's 3D architectural design blueprint (${isOblique34 ? obliqueDirLabel : 'front elevation'}). Completely re-render this exact house design as a real-life built home photographed on IMAGE 1 (NEVER look like a 3D CGI model!).`
+    ? `- IMAGE 1 is the real uploaded photograph of an EMPTY plot of land in Vietnam. Keep 100% of its real neighborhood, sky, road, sidewalk, trees, and lighting.
+- IMAGE 2 is ONLY a rough schematic 3D massing & color blueprint (${isOblique34 ? obliqueDirLabel : 'front elevation'}). NEVER copy-paste, trace, or preserve the flat CGI/cartoon/SketchUp surfaces from IMAGE 2! Instead, generate a BRAND-NEW, 100% REAL-LIFE constructed Vietnamese house photographed directly onto the empty land plot in IMAGE 1 with full-frame DSLR realism (24mm tilt-shift lens, real textured lime-plaster walls, real individual ceramic/terracotta roof tiles with shadows, real recessed aluminum-glass windows reflecting the sky and trees, real architectural railings, real concrete/stone driveway, and natural daylight shadows) while faithfully matching IMAGE 2's exact floor count, roof/Tum structure, facade silhouette, and 5-zone color palette.`
     : `- IMAGE 1 is the real uploaded photograph of an empty plot of land in Vietnam.`;
 
   return `ULTRA-PHOTOREALISTIC ARCHITECTURAL PHOTOGRAPHY COMPOSITING TASK:
@@ -1996,25 +2000,12 @@ export async function generateLandComposite(
       const ref3DMatch = houseSnapshotUrl?.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
       const has3DRef = Boolean(ref3DMatch);
 
-      // Build a clean, watermark-free pre-composited 3D-on-land conditioning image!
-      // This guarantees even single-image backends (Muse image_base64) see BOTH the real land photo AND the exact latest 3D house geometry!
-      let preCompositeUrl: string | null = null;
-      if (has3DRef && houseSnapshotUrl) {
-        try {
-          preCompositeUrl = await composite3DOntoLandLocally(resolvedLandPhoto, houseSnapshotUrl, config, false);
-        } catch {
-          preCompositeUrl = null;
-        }
-      }
-      const preCompMatch = preCompositeUrl?.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-      const hasPreComposite = Boolean(preCompMatch);
-
-      const prompt = buildCompositePrompt(config, has3DRef, hasPreComposite, customPromptNote, angleMode);
+      // IMPORTANT: Do NOT pass a locally pasted 3D-on-land pre-composite as IMAGE 1!
+      // Image-editing AI preserves pixels of IMAGE 1, so pasting cartoon Three.js geometry onto the grass causes cartoon-looking output.
+      // Instead, send the CLEAN empty land photo as IMAGE 1 + the 3D blueprint as IMAGE 2 so AI generates a brand-new 100% photorealistic house!
+      const prompt = buildCompositePrompt(config, has3DRef, false, customPromptNote, angleMode);
 
       const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [{ text: prompt }];
-      if (preCompMatch) {
-        parts.push({ inlineData: { mimeType: preCompMatch[1], data: preCompMatch[2] } });
-      }
       parts.push({ inlineData: { mimeType, data: base64Data } });
       if (ref3DMatch) {
         parts.push({ inlineData: { mimeType: ref3DMatch[1], data: ref3DMatch[2] } });
@@ -2025,7 +2016,7 @@ export async function generateLandComposite(
         prompt,
         land_photo_url: resolvedLandPhoto,
         house_snapshot_url: houseSnapshotUrl,
-        pre_composite_url: preCompositeUrl,
+        pre_composite_url: null,
         design_id: getSavedServerDesignId(),
       });
       if (backendComp) {

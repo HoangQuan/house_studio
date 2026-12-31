@@ -62,15 +62,20 @@ export interface ExplicitRoomSpec {
   type: RoomType;
   label: string;
   weight?: number; // relative size weight (0.5 - 2.2, default 1)
+  /** Optional parent bedroom ID when this WC is an en-suite bathroom carved directly inside/beside that bedroom. */
+  ensuiteParentId?: string;
+  /** Optional side of the parent bedroom where the en-suite WC is carved ('left' | 'right' | 'back' | 'front'). */
+  ensuiteSide?: 'left' | 'right' | 'back' | 'front';
 }
 
 export type RoomAction =
-  | { action: 'add'; floor: number; type: RoomType; label: string; weight?: number }
+  | { action: 'add'; floor: number; type: RoomType; label: string; weight?: number; ensuiteParentMatch?: string }
   | { action: 'remove'; floor?: number; labelMatch: string }
   | { action: 'resize'; floor?: number; labelMatch: string; weight: number }
   | { action: 'rename'; floor?: number; labelMatch: string; newLabel: string; newType?: RoomType }
   | { action: 'swap'; floor?: number; labelA: string; labelB: string }
-  | { action: 'set_floor_rooms'; floor: number; rooms: Array<{ type: RoomType; label: string; weight?: number }> };
+  | { action: 'attach_ensuite'; floor?: number; wcMatch: string; parentMatch: string }
+  | { action: 'set_floor_rooms'; floor: number; rooms: Array<{ type: RoomType; label: string; weight?: number; ensuiteParentMatch?: string }> };
 export type FloorTileType = 'ceramic-cream' | 'marble-white' | 'marble-grey' | 'terrazzo' | 'wood-oak';
 export type CeilingStyle =
   | 'flat-gypsum'
@@ -178,6 +183,8 @@ export interface DoorSegmentCustom {
   open?: boolean;
   mechanism?: DoorMechanism;
   material?: DoorMaterial;
+  /** Per-door slide offset along its own wall (-1 = start of wall, 0 = center, +1 = end of wall). */
+  slideOffset?: number;
 }
 
 export interface WindowSegmentCustom {
@@ -286,6 +293,8 @@ export interface RoomRect {
   areaM2: number;
   /** Optional exact polygon footprint in world meters (used by Solver V2.2 direct-polygon partitioning so rooms flush cleanly to slanted walls). */
   polygon?: Array<{ x: number; z: number }>;
+  /** Set on an en-suite WC carved directly inside/beside its parent bedroom. */
+  ensuiteParentId?: string;
 }
 
 export interface FloorWallOverride {

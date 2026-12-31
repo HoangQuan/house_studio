@@ -2708,6 +2708,7 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
           mechanism: dc?.mechanism ?? interiorCfg.doorMechanism,
           material: dc?.material ?? interiorCfg.doorMaterial,
           panelMat: dc?.material ? makeDoorMatByType(dc.material) : doorPanelMat,
+          slideOffset: dc?.slideOffset,
         };
       };
       const doorHandleMat = new THREE.MeshStandardMaterial({ color: '#D4AF37', roughness: 0.25, metalness: 0.85 });
@@ -3145,6 +3146,17 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
         ramp.rotation.x = 0.22;
         houseGroup.add(ramp);
       }
+
+      // Tracks exact 3D Tum roof surface (for floors >= 2 with roofType === 'tum-terrace') so rooftop solar panels sit FLUSH on the real Tum roof!
+      let tumSolarAnchor: {
+        cx: number;
+        cz: number;
+        w: number;
+        d: number;
+        topY: number;
+        isPitched: boolean;
+        slopeAngle: number;
+      } | null = null;
 
       // ================= BUILD FLOORS WITH PER-FLOOR CANTILEVER / SETBACK WALLS + RICH INTERIOR =================
       for (let f = 0; f < visibleFloors; f++) {
@@ -4551,11 +4563,36 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               jMesh.userData.interiorObject = 'roof';
               houseGroup.add(jMesh);
               addBox(houseGroup, tumW + ov * 2, 0.14, tumD + ov * 2, tumCenterX, yBase + fH + 0.05, tumCenterZ, woodMat, 'trim', 'roof');
+              tumSolarAnchor = {
+                cx: tumCenterX,
+                cz: tumCenterZ + tumD * 0.22,
+                w: tumW,
+                d: Math.max(1.2, tumD * 0.48),
+                topY: yBase + fH + jRoofH * 0.54 + 0.12,
+                isPitched: true,
+                slopeAngle: Math.atan2(jRoofH, (tumD + ov * 2) / 2),
+              };
             } else {
+              let bestRectArea = -1;
               tumClosedRects.forEach((cr) => {
                 const rw = cr.maxX - cr.minX + 0.4;
                 const rd = cr.maxZ - cr.minZ + 0.45;
-                addBox(houseGroup, rw, 0.22, rd, (cr.minX + cr.maxX) / 2, yBase + fH + 0.11, (cr.minZ + cr.maxZ) / 2 + 0.08, roofMat, 'roof', 'roof');
+                const rcx = (cr.minX + cr.maxX) / 2;
+                const rcz = (cr.minZ + cr.maxZ) / 2 + 0.08;
+                addBox(houseGroup, rw, 0.22, rd, rcx, yBase + fH + 0.11, rcz, roofMat, 'roof', 'roof');
+                const area = rw * rd;
+                if (area > bestRectArea) {
+                  bestRectArea = area;
+                  tumSolarAnchor = {
+                    cx: rcx,
+                    cz: rcz,
+                    w: Math.max(1.4, cr.maxX - cr.minX),
+                    d: Math.max(1.4, cr.maxZ - cr.minZ),
+                    topY: yBase + fH + 0.22,
+                    isPitched: false,
+                    slopeAngle: 0.22,
+                  };
+                }
               });
               if (hasWaterTank) {
                 const inoxMat = new THREE.MeshStandardMaterial({ color: '#CBD5E1', roughness: 0.22, metalness: 0.88 });
@@ -7307,10 +7344,13 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   addPartitionSegment(`${wallId}-front`, 'x', room.cx, partZ, rw, room.id);
                 } else {
                   const availWall = Math.max(0.2, rw - doorGapW);
+                  const roomDoorSt = getDoorState(roomDoorId);
                   // If this room's front wall borders the Central Stair Landing / Corridor, align the doorway DIRECTLY with the corridor!
                   const frontFacesCorr = Boolean(corr && Math.abs(partZ - (corr.cz - corr.depth / 2)) < 0.45);
                   let leftSegW: number;
-                  if (frontFacesCorr && corr) {
+                  if (roomDoorSt.slideOffset !== undefined) {
+                    leftSegW = availWall * (0.5 + roomDoorSt.slideOffset * 0.44);
+                  } else if (frontFacesCorr && corr) {
                     const desiredDoorCenter = Math.max(
                       room.cx - rw / 2 + doorGapW / 2 + 0.12,
                       Math.min(room.cx + rw / 2 - doorGapW / 2 - 0.12, corr.cx)
@@ -7346,7 +7386,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   }
 
                   // Interior Room Door Leaf placed right inside the movable doorway gap
-                  const roomDoorSt = getDoorState(roomDoorId);
                   const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                   const intPivot = new THREE.Group();
                   const hingeX = room.cx - rw / 2 + clampedLeftSeg;
@@ -7394,13 +7433,18 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 if (facesCorridor && !isBackDoorRemoved) {
                   // Front-Row room bordering the Central Corridor -> ALWAYS gets a real doorway + door leaf aligned with the Stair Landing!
                   const availWall = Math.max(0.2, rw - doorGapW);
+                  const backDoorSt = getDoorState(backDoorId);
                   const desiredDoorCenter = corr
                     ? Math.max(
                         room.cx - rw / 2 + doorGapW / 2 + 0.12,
                         Math.min(room.cx + rw / 2 - doorGapW / 2 - 0.12, corr.cx)
                       )
                     : room.cx;
-                  const leftW = Math.max(0, Math.min(availWall, desiredDoorCenter - doorGapW / 2 - (room.cx - rw / 2)));
+                  const rawLeftW =
+                    backDoorSt.slideOffset !== undefined
+                      ? availWall * (0.5 + backDoorSt.slideOffset * 0.44)
+                      : desiredDoorCenter - doorGapW / 2 - (room.cx - rw / 2);
+                  const leftW = Math.max(0, Math.min(availWall, rawLeftW));
                   const rightW = Math.max(0, availWall - leftW);
                   if (leftW > 0.12) {
                     addPartitionSegment(`${wallId}-back-L`, 'x', room.cx - rw / 2 + leftW / 2, backZ, leftW, room.id);
@@ -7408,7 +7452,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   if (rightW > 0.12) {
                     addPartitionSegment(`${wallId}-back-R`, 'x', room.cx + rw / 2 - rightW / 2, backZ, rightW, room.id);
                   }
-                  const backDoorSt = getDoorState(backDoorId);
                   const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                   const intPivot = new THREE.Group();
                   const hingeX = room.cx - rw / 2 + leftW;
@@ -7465,7 +7508,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   addPartitionSegment(`${wallId}-left`, 'z', wallLeftX, room.cz, rd, room.id);
                 } else {
                   const availD = Math.max(0.15, rd - sideDoorW);
-                  const backSegD = availD / 2;
+                  const sideDoorStL = getDoorState(sideDoorId);
+                  const backSegD = Math.max(0.08, Math.min(availD - 0.08, availD * (0.5 + (sideDoorStL.slideOffset ?? 0) * 0.44)));
                   const frontSegD = availD - backSegD;
                   if (backSegD > 0.1) {
                     addPartitionSegment(`${wallId}-left-B`, 'z', wallLeftX, room.cz - rd / 2 + backSegD / 2, backSegD, room.id);
@@ -7473,7 +7517,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   if (frontSegD > 0.1) {
                     addPartitionSegment(`${wallId}-left-F`, 'z', wallLeftX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
                   }
-                  const sideDoorStL = getDoorState(sideDoorId);
                   const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                   const intPivot = new THREE.Group();
                   intPivot.position.set(wallLeftX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
@@ -7499,7 +7542,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     addPartitionSegment(`${wallId}-right`, 'z', wallRightX, room.cz, rd, room.id);
                   } else {
                     const availD = Math.max(0.15, rd - sideDoorW);
-                    const backSegD = availD / 2;
+                    const sideDoorStR = getDoorState(sideDoorId);
+                    const backSegD = Math.max(0.08, Math.min(availD - 0.08, availD * (0.5 + (sideDoorStR.slideOffset ?? 0) * 0.44)));
                     const frontSegD = availD - backSegD;
                     if (backSegD > 0.1) {
                       addPartitionSegment(`${wallId}-right-B`, 'z', wallRightX, room.cz - rd / 2 + backSegD / 2, backSegD, room.id);
@@ -7507,7 +7551,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     if (frontSegD > 0.1) {
                       addPartitionSegment(`${wallId}-right-F`, 'z', wallRightX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
                     }
-                    const sideDoorStR = getDoorState(sideDoorId);
                     const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                     const intPivot = new THREE.Group();
                     intPivot.position.set(wallRightX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
@@ -7518,7 +7561,10 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                     houseGroup.add(intPivot);
                   }
                 } else {
-                  addPartitionSegment(`${wallId}-right`, 'z', wallRightX, room.cz, rd, adjBath ? adjBath.id : room.id);
+                  const isOwnEnsuiteOnRight = Boolean(adjBath && adjBath.ensuiteParentId === room.id);
+                  if (!isOwnEnsuiteOnRight) {
+                    addPartitionSegment(`${wallId}-right`, 'z', wallRightX, room.cz, rd, adjBath ? adjBath.id : room.id);
+                  }
                 }
                 if (isCutawayTop && onResizeRoomWeightRef.current && !removedWallSet.has(`${wallId}-right`)) {
                   const hY = yBase + partH + 0.16;
@@ -7549,7 +7595,15 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 }
               }
               if (!roomLeftFacesCorr && room.cx - rw / 2 > fLeftX + 0.45) {
-                addPartitionSegment(`${wallId}-left`, 'z', room.cx - rw / 2, room.cz, rd, room.id);
+                const ownEnsuiteOnLeft = floorLayout.rooms.find(
+                  (r2) =>
+                    r2.type === 'bathroom' &&
+                    r2.ensuiteParentId === room.id &&
+                    Math.abs(r2.cx + r2.width / 2 - (room.cx - rw / 2)) < 0.35
+                );
+                if (!ownEnsuiteOnLeft) {
+                  addPartitionSegment(`${wallId}-left`, 'z', room.cx - rw / 2, room.cz, rd, room.id);
+                }
                 if (isCutawayTop && onResizeRoomWeightRef.current && !removedWallSet.has(`${wallId}-left`)) {
                   const hY = yBase + partH + 0.16;
                   const lh = addBox(houseGroup, 0.22, 0.13, Math.min(1.5, rd * 0.42), room.cx - rw / 2, hY, room.cz, wallHandleMat);
@@ -7574,9 +7628,95 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 w1.userData.wallId = wallId;
                 w2.userData.wallId = wallId;
               }
+            } else if (!v2Solve3D && !isWallRemoved && f > 0 && sw && (room.type === 'altar' || room.type === 'tea-room' || room.type === 'living' || room.type === 'kitchen')) {
+              // When an open-plan room (e.g. Phòng thờ) sits right beside the upper-floor stairwell shaft,
+              // enclose the shared stairwell edge so the room never drops straight into the open staircase void!
+              const swL = sw.cx - sw.width / 2;
+              const swR = sw.cx + sw.width / 2;
+              const swMinZ = sw.cz - sw.depth / 2;
+              const swMaxZ = sw.cz + sw.depth / 2;
+              const ovZ1 = Math.max(room.cz - rd / 2, swMinZ);
+              const ovZ2 = Math.min(room.cz + rd / 2, swMaxZ);
+              if (ovZ2 - ovZ1 > 0.4) {
+                if (Math.abs(room.cx + rw / 2 - swL) < 0.38) {
+                  addPartitionSegment(`${wallId}-sw-right`, 'z', room.cx + rw / 2, (ovZ1 + ovZ2) / 2, ovZ2 - ovZ1, room.id);
+                } else if (Math.abs(room.cx - rw / 2 - swR) < 0.38) {
+                  addPartitionSegment(`${wallId}-sw-left`, 'z', room.cx - rw / 2, (ovZ1 + ovZ2) / 2, ovZ2 - ovZ1, room.id);
+                }
+              }
             }
             // Partition walls for bathroom (regular plots only — V2.2 renders exact polygonal WC partitions via getV2SharedInteriorWallsM!)
-            if (!v2Solve3D && room.type === 'bathroom') {
+            if (!v2Solve3D && room.type === 'bathroom' && room.ensuiteParentId) {
+              // En-suite WC carved inside/beside its parent bedroom: enclose all interior edges and place door directly into parent bedroom!
+              const parentBed = floorLayout.rooms.find((p) => p.id === room.ensuiteParentId);
+              const wcLeftX = room.cx - rw / 2;
+              const wcRightX = room.cx + rw / 2;
+              const wcBackZ = room.cz - rd / 2;
+              const wcFrontZ = room.cz + rd / 2;
+              const esDoorW = Math.min(0.8, Math.max(0.68, Math.min(rw, rd) * 0.42));
+              const esDoorId = `door-${room.id}-ensuite`;
+              const esDoorSt = getDoorState(esDoorId);
+              const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
+              const touchesParentLeft = Boolean(parentBed && Math.abs(wcLeftX - (parentBed.cx + parentBed.width / 2)) < 0.35);
+              const touchesParentRight = Boolean(parentBed && Math.abs(wcRightX - (parentBed.cx - parentBed.width / 2)) < 0.35);
+              const touchesParentBack = Boolean(parentBed && Math.abs(wcBackZ - (parentBed.cz + parentBed.depth / 2)) < 0.35);
+              const touchesParentFront = Boolean(parentBed && Math.abs(wcFrontZ - (parentBed.cz - parentBed.depth / 2)) < 0.35);
+
+              const drawEnsuiteWall = (
+                segKey: string,
+                axis: 'x' | 'z',
+                fixedPos: number,
+                centerAlong: number,
+                spanLen: number,
+                hasDoor: boolean,
+                swingSign: 1 | -1
+              ) => {
+                if (hasDoor && !removedDoorSet.has(esDoorId) && spanLen > esDoorW + 0.16) {
+                  const avail = spanLen - esDoorW;
+                  const seg1 = Math.max(0.08, Math.min(avail - 0.08, avail * (0.5 + (esDoorSt.slideOffset ?? 0) * 0.44)));
+                  const seg2 = avail - seg1;
+                  if (seg1 > 0.1) {
+                    addPartitionSegment(
+                      `${segKey}-A`,
+                      axis,
+                      axis === 'x' ? centerAlong - spanLen / 2 + seg1 / 2 : fixedPos,
+                      axis === 'x' ? fixedPos : centerAlong - spanLen / 2 + seg1 / 2,
+                      seg1,
+                      room.id
+                    );
+                  }
+                  if (seg2 > 0.1) {
+                    addPartitionSegment(
+                      `${segKey}-B`,
+                      axis,
+                      axis === 'x' ? centerAlong + spanLen / 2 - seg2 / 2 : fixedPos,
+                      axis === 'x' ? fixedPos : centerAlong + spanLen / 2 - seg2 / 2,
+                      seg2,
+                      room.id
+                    );
+                  }
+                  const intPivot = new THREE.Group();
+                  const hingePos = centerAlong - spanLen / 2 + seg1;
+                  intPivot.position.set(
+                    axis === 'x' ? hingePos : fixedPos,
+                    yBase + 0.1 + intDoorH / 2,
+                    axis === 'x' ? fixedPos : hingePos
+                  );
+                  if (esDoorSt.mechanism === 'swing' && esDoorSt.open) {
+                    intPivot.rotation.y = swingSign * 1.3;
+                  }
+                  populateInteriorDoorLeaf(intPivot, axis, esDoorW, intDoorH, esDoorId, esDoorSt);
+                  houseGroup.add(intPivot);
+                } else {
+                  addPartitionSegment(segKey, axis, axis === 'x' ? centerAlong : fixedPos, axis === 'x' ? fixedPos : centerAlong, spanLen, room.id);
+                }
+              };
+
+              if (wcLeftX > fLeftX + 0.35) drawEnsuiteWall(`${wallId}-left`, 'z', wcLeftX, room.cz, rd, touchesParentLeft, 1);
+              if (wcRightX < fRightX - 0.35) drawEnsuiteWall(`${wallId}-right`, 'z', wcRightX, room.cz, rd, touchesParentRight, -1);
+              if (wcBackZ > fBackZ + 0.35) drawEnsuiteWall(`${wallId}-back`, 'x', wcBackZ, room.cx, rw, touchesParentBack, 1);
+              if (wcFrontZ < fFrontZ - 0.35) drawEnsuiteWall(`${wallId}-front`, 'x', wcFrontZ, room.cx, rw, touchesParentFront, -1);
+            } else if (!v2Solve3D && room.type === 'bathroom') {
               const wcLeftX = room.cx - rw / 2;
               const wcRightX = room.cx + rw / 2;
               const wcLeftFacesCorr = Boolean(
@@ -7596,7 +7736,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
               if (wcLeftFacesCorr && !isWcSideDoorRemoved) {
                 const availD = Math.max(0.16, rd - wcDoorW);
-                const backSegD = availD / 2;
+                const wcDoorSt = getDoorState(wcSideDoorId);
+                const backSegD = Math.max(0.08, Math.min(availD - 0.08, availD * (0.5 + (wcDoorSt.slideOffset ?? 0) * 0.44)));
                 const frontSegD = availD - backSegD;
                 if (backSegD > 0.1) {
                   addPartitionSegment(`${wallId}-left-B`, 'z', wcLeftX, room.cz - rd / 2 + backSegD / 2, backSegD, room.id);
@@ -7604,7 +7745,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 if (frontSegD > 0.1) {
                   addPartitionSegment(`${wallId}-left-F`, 'z', wcLeftX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
                 }
-                const wcDoorSt = getDoorState(wcSideDoorId);
                 const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                 const intPivot = new THREE.Group();
                 intPivot.position.set(wcLeftX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
@@ -7619,7 +7759,8 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
 
               if (wcRightFacesCorr && !isWcSideDoorRemoved) {
                 const availD = Math.max(0.16, rd - wcDoorW);
-                const backSegD = availD / 2;
+                const wcDoorSt = getDoorState(wcSideDoorId);
+                const backSegD = Math.max(0.08, Math.min(availD - 0.08, availD * (0.5 + (wcDoorSt.slideOffset ?? 0) * 0.44)));
                 const frontSegD = availD - backSegD;
                 if (backSegD > 0.1) {
                   addPartitionSegment(`${wallId}-right-B`, 'z', wcRightX, room.cz - rd / 2 + backSegD / 2, backSegD, room.id);
@@ -7627,7 +7768,6 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 if (frontSegD > 0.1) {
                   addPartitionSegment(`${wallId}-right-F`, 'z', wcRightX, room.cz + rd / 2 - frontSegD / 2, frontSegD, room.id);
                 }
-                const wcDoorSt = getDoorState(wcSideDoorId);
                 const intDoorH = Math.min(partH - 0.08, Math.max(1.9, interiorCfg.doorHeight - 0.3));
                 const intPivot = new THREE.Group();
                 intPivot.position.set(wcRightX, yBase + 0.1 + intDoorH / 2, room.cz - rd / 2 + backSegD);
@@ -7638,9 +7778,9 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                 houseGroup.add(intPivot);
               }
 
-              // Enclose front, back & non-corridor side walls of mid-band WC cleanly so WC is fully enclosed with its door opening to Hành lang!
-              if (isMidBandWc && !isWallRemoved) {
-                if (room.cz + rd / 2 < fFrontZ - 0.35) {
+              // Enclose ALL interior non-corridor edges of a standard WC cleanly (fixes missing right wall when WC sits on back-left next to open-plan Phòng thờ/Living!)
+              if (!isWallRemoved) {
+                if (isMidBandWc && room.cz + rd / 2 < fFrontZ - 0.35) {
                   addPartitionSegment(`${wallId}-front`, 'x', room.cx, room.cz + rd / 2, rw, room.id);
                 }
                 if (room.cz - rd / 2 > fBackZ + 0.35) {
@@ -10624,16 +10764,41 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
               }
             }
           } else if (config.roofType === 'tum-terrace') {
-            const tumW = Math.max(2.6, topW * 0.72);
-            const tumD = Math.max(2.6, topD * 0.44);
-            const tumH = 2.65;
-            const cols = Math.max(2, Math.min(3, Math.floor((tumW - 0.4) / 1.15)));
-            const panelW = (tumW - 0.5 - (cols - 1) * 0.12) / cols;
-            const panelD = Math.min(1.4, tumD * 0.68);
-            const totalW = cols * panelW + (cols - 1) * 0.12;
-            for (let c = 0; c < cols; c++) {
-              const px = topCx - totalW / 2 + panelW / 2 + c * (panelW + 0.12);
-              addSolarPanel(px, roofBaseY + tumH + 0.38, topCz, panelW, panelD, 0.24, 0, true);
+            if (tumSolarAnchor) {
+              // Floors >= 2: mount FLUSH directly on the real Tum roof slab / pitched Tum slope!
+              const a = tumSolarAnchor;
+              const cols = Math.max(2, Math.min(3, Math.floor((a.w - 0.35) / 1.15)));
+              const panelW = Math.min(1.45, Math.max(0.75, (a.w - 0.45 - (cols - 1) * 0.12) / cols));
+              const panelD = Math.min(1.35, Math.max(0.85, a.d * (a.isPitched ? 0.72 : 0.62)));
+              const totalW = cols * panelW + (cols - 1) * 0.12;
+              const panelY = a.isPitched ? a.topY : a.topY + 0.34;
+              for (let c = 0; c < cols; c++) {
+                const px = a.cx - totalW / 2 + panelW / 2 + c * (panelW + 0.12);
+                addSolarPanel(px, panelY, a.cz, panelW, panelD, a.slopeAngle, 0, !a.isPitched);
+              }
+            } else if (config.floors < 2) {
+              // 1-story house with Tum penthouse box (top of Tum slab = roofBaseY + 2.75 + 0.22)
+              const tumW = topW * 0.78;
+              const tumD = topD * 0.42;
+              const tumCz = topCz - topD * 0.04;
+              const cols = Math.max(2, Math.min(3, Math.floor((tumW - 0.4) / 1.15)));
+              const panelW = Math.min(1.45, (tumW - 0.5 - (cols - 1) * 0.12) / cols);
+              const panelD = Math.min(1.35, tumD * 0.66);
+              const totalW = cols * panelW + (cols - 1) * 0.12;
+              for (let c = 0; c < cols; c++) {
+                const px = topCx - totalW / 2 + panelW / 2 + c * (panelW + 0.12);
+                addSolarPanel(px, roofBaseY + 2.75 + 0.22 + 0.34, tumCz, panelW, panelD, 0.22, 0, true);
+              }
+            } else {
+              // 100% open rooftop (no Tum slab): mount cleanly on the rear terrace floor slab
+              const deckY = 0.4 + (config.floors - 1) * fH + 0.12;
+              const cols = Math.max(2, Math.min(3, Math.floor((topW - 1.2) / 1.35)));
+              const panelW = Math.min(1.35, (topW - 1.4 - (cols - 1) * 0.14) / cols);
+              const totalW = cols * panelW + (cols - 1) * 0.14;
+              for (let c = 0; c < cols; c++) {
+                const px = topCx - totalW / 2 + panelW / 2 + c * (panelW + 0.14);
+                addSolarPanel(px, deckY + 0.34, topBackZ + 1.45, panelW, 1.15, 0.22, 0, true);
+              }
             }
           } else if (config.roofType === 'half-terrace') {
             const frontRoofD = topD * 0.56;
@@ -12767,27 +12932,92 @@ export const House3DViewer = forwardRef<House3DViewerHandle, House3DViewerProps>
                   </label>
                 </div>
 
-                {/* Move Main Entrance Door Left/Right + Move Interior Room Doors */}
+                {/* Move ONLY the selected door: Main Entrance Door when main-door is selected, OR THIS specific room/WC door along its wall! */}
                 <div className="pt-2 border-t border-white/10 space-y-2">
-                  <label className="block">
-                    <div className="flex justify-between text-[10px] text-stone-300 mb-0.5">
-                      <span>Dịch vị trí Cửa chính (Trái ↔ Phải)</span>
-                      <span className="font-mono text-amber-300">
-                        {(config.interior.mainDoorOffsetX || 0) === 0
-                          ? 'Chính giữa'
-                          : `${(config.interior.mainDoorOffsetX || 0) > 0 ? '+' : ''}${(config.interior.mainDoorOffsetX || 0).toFixed(1)}m`}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-Math.max(1, Number(((config.landWidth - (config.interior.doorWidth || 2.6)) / 2 - 0.35).toFixed(1)))}
-                      max={Math.max(1, Number(((config.landWidth - (config.interior.doorWidth || 2.6)) / 2 - 0.35).toFixed(1)))}
-                      step={0.1}
-                      value={config.interior.mainDoorOffsetX || 0}
-                      onChange={(e) => onUpdateInterior?.({ mainDoorOffsetX: Math.round(parseFloat(e.target.value) * 100) / 100 })}
-                      className="w-full accent-amber-400 cursor-pointer"
-                    />
-                  </label>
+                  {!curDoorId || curDoorId === 'main-door' ? (
+                    <label className="block">
+                      <div className="flex justify-between text-[10px] text-stone-300 mb-0.5">
+                        <span>Dịch vị trí Cửa chính (Trái ↔ Phải)</span>
+                        <span className="font-mono text-amber-300">
+                          {(config.interior.mainDoorOffsetX || 0) === 0
+                            ? 'Chính giữa'
+                            : `${(config.interior.mainDoorOffsetX || 0) > 0 ? '+' : ''}${(config.interior.mainDoorOffsetX || 0).toFixed(1)}m`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-Math.max(1, Number(((config.landWidth - (config.interior.doorWidth || 2.6)) / 2 - 0.35).toFixed(1)))}
+                        max={Math.max(1, Number(((config.landWidth - (config.interior.doorWidth || 2.6)) / 2 - 0.35).toFixed(1)))}
+                        step={0.1}
+                        value={config.interior.mainDoorOffsetX || 0}
+                        onChange={(e) => onUpdateInterior?.({ mainDoorOffsetX: Math.round(parseFloat(e.target.value) * 100) / 100 })}
+                        className="w-full accent-amber-400 cursor-pointer"
+                      />
+                    </label>
+                  ) : (
+                    (() => {
+                      const curSlide = config.interior.doorCustoms?.[curDoorId]?.slideOffset ?? 0;
+                      const updateThisDoorSlide = (nextOffset: number) => {
+                        const prevCustoms = config.interior.doorCustoms || {};
+                        onUpdateInterior?.({
+                          doorCustoms: {
+                            ...prevCustoms,
+                            [curDoorId]: {
+                              ...(prevCustoms[curDoorId] || {}),
+                              slideOffset: Math.round(nextOffset * 100) / 100,
+                            },
+                          },
+                        });
+                      };
+                      return (
+                        <div className="space-y-1.5">
+                          <label className="block">
+                            <div className="flex justify-between text-[10px] text-stone-300 mb-0.5">
+                              <span>Dịch vị trí cánh cửa này dọc tường</span>
+                              <span className="font-mono text-amber-300">
+                                {Math.abs(curSlide) < 0.08
+                                  ? 'Chính giữa'
+                                  : curSlide < 0
+                                  ? `Lệch đầu (${Math.round(curSlide * 100)}%)`
+                                  : `Lệch cuối (+${Math.round(curSlide * 100)}%)`}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-1}
+                              max={1}
+                              step={0.1}
+                              value={curSlide}
+                              onChange={(e) => updateThisDoorSlide(parseFloat(e.target.value))}
+                              className="w-full accent-amber-400 cursor-pointer"
+                            />
+                          </label>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                [-0.9, 'Sát đầu tường'],
+                                [0, 'Ở giữa'],
+                                [0.9, 'Sát cuối tường'],
+                              ] as const
+                            ).map(([pos, lbl]) => (
+                              <button
+                                key={pos}
+                                type="button"
+                                onClick={() => updateThisDoorSlide(pos)}
+                                className={`py-1 rounded-lg text-[10px] font-semibold cursor-pointer ${
+                                  Math.abs(curSlide - pos) < 0.15
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-white/10 text-stone-200 hover:bg-white/20'
+                                }`}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()
+                  )}
 
                   <div>
                     <span className="text-[10px] text-stone-400 block mb-1">Vị trí Cửa phòng ngủ:</span>

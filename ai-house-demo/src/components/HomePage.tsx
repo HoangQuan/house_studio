@@ -36,6 +36,7 @@ interface HomePageProps {
   onViewTemplateDetail: (slug: string) => void;
   onViewPublicDesign: (designId: string) => void;
   onOpenAbout: () => void;
+  onOpenDecor?: () => void;
   onOpenLogin: () => void;
   onOpenAdmin: () => void;
   onOpenCompanyPortal?: () => void;
@@ -68,6 +69,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onViewTemplateDetail,
   onViewPublicDesign,
   onOpenAbout,
+  onOpenDecor,
   onOpenLogin,
   onOpenAdmin,
   onOpenCompanyPortal,
@@ -160,6 +162,16 @@ export const HomePage: React.FC<HomePageProps> = ({
             <a href="#hoi-dap" className="hover:text-stone-900 transition-colors">
               Hỏi đáp
             </a>
+            {onOpenDecor && (
+              <button
+                type="button"
+                onClick={onOpenDecor}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold transition-colors cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                Decor Phòng AI
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenAbout}

@@ -1,4 +1,4 @@
-import { FloorLayout, HouseConfig, PlacedCatalogItem, RoomRect, RoomType } from '../types/house';
+import { ExplicitRoomSpec, FloorLayout, HouseConfig, PlacedCatalogItem, RoomRect, RoomType } from '../types/house';
 import { validateDesignForSave } from './calculations';
 import { isIrregularLandPolygon } from './landPolygon';
 import { computeBuildingLayout } from './roomLayout';
@@ -322,26 +322,91 @@ export function trySafeRoomSwap(
   if (!afterA || !afterB) {
     return { ok: false, message: 'Không thể hoàn tất hoán đổi vì phòng bị thiếu sau khi bố trí lại.' };
   }
+  let areaError: string | null = null;
   for (const r of [afterA, afterB]) {
     const minArea = MIN_AREA_BY_TYPE[r.type] ?? 2.2;
     if (r.areaM2 < minArea - 0.15) {
-      return {
-        ok: false,
-        message: `Không thể đổi chỗ: "${r.label}" sau khi đổi chỉ còn ${r.areaM2}m² (nhỏ hơn mức tối thiểu ${minArea}m² cho công năng này).`,
-      };
+      areaError = `Không thể đổi chỗ: "${r.label}" sau khi đổi chỉ còn ${r.areaM2}m² (nhỏ hơn mức tối thiểu ${minArea}m² cho công năng này).`;
+      break;
     }
     if (r.type === 'bathroom' && r.areaM2 > 14.0) {
-      return {
-        ok: false,
-        message: `Không thể đổi chỗ: "${r.label}" sẽ phình quá lớn (${r.areaM2}m² > 14m²), không hợp lý trong thực tế xây dựng.`,
-      };
+      areaError = `Không thể đổi chỗ: "${r.label}" sẽ phình quá lớn (${r.areaM2}m² > 14m²), không hợp lý trong thực tế xây dựng.`;
+      break;
     }
     if (r.type === 'storage' && r.areaM2 > Math.max(10.0, aFl.totalAreaM2 * 0.25)) {
-      return {
-        ok: false,
-        message: `Không thể đổi chỗ: "${r.label}" sẽ vượt giới hạn diện tích kho (${r.areaM2}m²).`,
-      };
+      areaError = `Không thể đổi chỗ: "${r.label}" sẽ vượt giới hạn diện tích kho (${r.areaM2}m²).`;
+      break;
     }
+  }
+
+  // Smart fallback for two non-bathroom rooms of unequal size (e.g. Phòng thờ 7.9m² <-> Phòng ngủ 17.5m²):
+  // reorder their specs in customRoomsByFloor while preserving each room's weight so the layout engine
+  // proportionally allocates room widths & passes all validators!
+  if (areaError && roomA.type !== 'bathroom' && roomB.type !== 'bathroom') {
+    const baseSpecs: ExplicitRoomSpec[] =
+      config.customRoomsByFloor?.[floorNum] && config.customRoomsByFloor[floorNum].length > 0
+        ? config.customRoomsByFloor[floorNum].map((s) => ({ ...s }))
+        : bFl.rooms
+            .filter((r) => r.type !== 'hallway' && r.type !== 'skylight')
+            .map((r) => ({
+              id: r.id,
+              type: r.type,
+              label: r.label,
+              weight: 1.0,
+              ...(r.ensuiteParentId ? { ensuiteParentId: r.ensuiteParentId } : {}),
+            }));
+    const idxA = baseSpecs.findIndex((s) => s.id === roomIdA);
+    const idxB = baseSpecs.findIndex((s) => s.id === roomIdB);
+    if (idxA >= 0 && idxB >= 0 && idxA !== idxB) {
+      const reordered = [...baseSpecs];
+      const tmp = reordered[idxA];
+      reordered[idxA] = reordered[idxB];
+      reordered[idxB] = tmp;
+      const reorderCandidate: HouseConfig = {
+        ...config,
+        customRoomsByFloor: {
+          ...(config.customRoomsByFloor || {}),
+          [floorNum]: reordered,
+        },
+        roomSwapsByFloor: (() => {
+          const copy = { ...(config.roomSwapsByFloor || {}) };
+          delete copy[floorNum];
+          return Object.keys(copy).length > 0 ? copy : undefined;
+        })(),
+      };
+      const rLayouts = computeBuildingLayout(reorderCandidate);
+      const rFl = rLayouts.find((fl) => fl.floor === floorNum);
+      const rA = rFl?.rooms.find((r) => r.id === roomIdA);
+      const rB = rFl?.rooms.find((r) => r.id === roomIdB);
+      if (rFl && rA && rB) {
+        const rStairOk =
+          !bFl.stairwell ||
+          !rFl.stairwell ||
+          (Math.abs(rFl.stairwell.cx - bFl.stairwell.cx) <= 0.12 &&
+            Math.abs(rFl.stairwell.cz - bFl.stairwell.cz) <= 0.12);
+        const rAreaOk = [rA, rB].every((r) => r.areaM2 >= (MIN_AREA_BY_TYPE[r.type] ?? 2.2) - 0.15);
+        const rGeoErr = checkFloorGeometryClean(rFl);
+        const rSave = validateDesignForSave(reorderCandidate);
+        if (rStairOk && rAreaOk && !rGeoErr && rSave.canSave) {
+          const shifted = shiftPlacedItemsWithMovedRooms(
+            reorderCandidate.interior?.placedItems,
+            beforeLayouts,
+            rLayouts,
+            floorNum
+          );
+          return {
+            ok: true,
+            nextConfig: shifted
+              ? { ...reorderCandidate, interior: { ...reorderCandidate.interior, placedItems: shifted } }
+              : reorderCandidate,
+            message: `✓ Đã hoán đổi vị trí "${roomA.label}" (${rA.areaM2}m²) ↔ "${roomB.label}" (${rB.areaM2}m²) trên Tầng ${floorNum} (tự cân lại diện tích đạt chuẩn)!`,
+          };
+        }
+      }
+    }
+  }
+  if (areaError) {
+    return { ok: false, message: areaError };
   }
 
   // 3. Geometry & connectivity validation on floor
@@ -384,5 +449,211 @@ export function trySafeRoomSwap(
     message: sameArea
       ? `✓ Đã đổi vị trí "${roomA.label}" ↔ "${roomB.label}" trên Tầng ${floorNum} (giữ nguyên 100% diện tích & đạt chuẩn validate)!`
       : `✓ Đã hoán đổi ô phòng "${roomA.label}" (${afterA.areaM2}m²) ↔ "${roomB.label}" (${afterB.areaM2}m²) trên Tầng ${floorNum}!`,
+  };
+}
+
+/**
+ * Safely attaches a WC directly inside/beside a bedroom (en-suite) OR detaches it back to the common corridor
+ * (`parentBedroomId = null`), validating bedroom min-area (>= 8.5m²), WC min-area (>= 2.8m²), stairwell & save-gate!
+ */
+export function tryAttachEnsuiteWcSafely(
+  config: HouseConfig,
+  floorNum: number,
+  wcId: string,
+  parentBedroomId: string | null
+): SafeLayoutOpResult {
+  if (isIrregularLandPolygon(config.landPolygon)) {
+    return {
+      ok: false,
+      message: 'Với đất méo đa giác, mặt bằng đang khóa theo ranh vát nên chưa hỗ trợ gắn WC khép kín trực tiếp.',
+    };
+  }
+
+  const beforeLayouts = computeBuildingLayout(config);
+  const bFl = beforeLayouts.find((fl) => fl.floor === floorNum);
+  if (!bFl) {
+    return { ok: false, message: `Không tìm thấy mặt bằng Tầng ${floorNum}.` };
+  }
+  const wcRoom = bFl.rooms.find((r) => r.id === wcId && r.type === 'bathroom');
+  if (!wcRoom) {
+    return { ok: false, message: 'Không tìm thấy phòng WC cần điều chỉnh trên tầng này.' };
+  }
+  const parentRoom = parentBedroomId ? bFl.rooms.find((r) => r.id === parentBedroomId && r.type === 'bedroom') : null;
+  if (parentBedroomId && !parentRoom) {
+    return { ok: false, message: 'Chỉ có thể gắn WC khép kín vào một phòng ngủ trên cùng tầng.' };
+  }
+
+  // Materialize floor specs preserving existing weights & IDs
+  const existingSpecs: ExplicitRoomSpec[] =
+    config.customRoomsByFloor?.[floorNum] && config.customRoomsByFloor[floorNum].length > 0
+      ? config.customRoomsByFloor[floorNum].map((s) => ({ ...s }))
+      : bFl.rooms
+          .filter((r) => r.type !== 'hallway' && r.type !== 'skylight')
+          .map((r) => ({
+            id: r.id,
+            type: r.type,
+            label: r.label,
+            weight: 1.0,
+            ...(r.ensuiteParentId ? { ensuiteParentId: r.ensuiteParentId } : {}),
+          }));
+
+  const nextSpecs = existingSpecs.map((s) =>
+    s.id === wcId
+      ? parentBedroomId
+        ? { ...s, ensuiteParentId: parentBedroomId }
+        : (() => {
+            const { ensuiteParentId: _omit, ...rest } = s;
+            return rest;
+          })()
+      : s
+  );
+
+  const candidate: HouseConfig = {
+    ...config,
+    customRoomsByFloor: {
+      ...(config.customRoomsByFloor || {}),
+      [floorNum]: nextSpecs,
+    },
+  };
+
+  const afterLayouts = computeBuildingLayout(candidate);
+  const aFl = afterLayouts.find((fl) => fl.floor === floorNum);
+  if (!aFl) {
+    return { ok: false, message: `Lỗi tái dựng mặt bằng Tầng ${floorNum}.` };
+  }
+
+  const afterWc = aFl.rooms.find((r) => r.id === wcId);
+  if (!afterWc) {
+    return {
+      ok: false,
+      message: parentRoom
+        ? `Không thể gắn "${wcRoom.label}" vào "${parentRoom.label}" vì phòng ngủ không đủ chiều rộng/chiều sâu tối thiểu để cắt WC khép kín.`
+        : `Không thể tách "${wcRoom.label}" ra hành lang chung.`,
+    };
+  }
+  if (afterWc.areaM2 < 2.8) {
+    return {
+      ok: false,
+      message: `Không thể gắn WC khép kín: diện tích "${afterWc.label}" chỉ còn ${afterWc.areaM2}m² (tối thiểu 2.8m²).`,
+    };
+  }
+  if (afterWc.areaM2 > 14.0) {
+    return {
+      ok: false,
+      message: `Không thể gắn WC khép kín: diện tích "${afterWc.label}" quá lớn (${afterWc.areaM2}m² > 14m²).`,
+    };
+  }
+
+  if (parentBedroomId && parentRoom) {
+    const afterParent = aFl.rooms.find((r) => r.id === parentBedroomId);
+    if (!afterParent || afterParent.areaM2 < 8.5 || Math.min(afterParent.width, afterParent.depth) < 2.25) {
+      return {
+        ok: false,
+        message: `Không thể gắn "${wcRoom.label}" vào "${parentRoom.label}": phòng ngủ sau khi cắt chỉ còn ${afterParent?.areaM2 ?? 0}m² (cần tối thiểu 8.5m² và cạnh ≥ 2.3m). Hãy kéo rộng phòng ngủ hoặc bỏ bớt 1 phòng phụ trước.`,
+      };
+    }
+  }
+
+  const geoErr = checkFloorGeometryClean(aFl);
+  if (geoErr) {
+    return { ok: false, message: `Không thể gắn WC khép kín: ${geoErr}` };
+  }
+
+  const saveCheck = validateDesignForSave(candidate);
+  if (!saveCheck.canSave) {
+    return {
+      ok: false,
+      message: `Không thể gắn WC khép kín vì vi phạm quy chuẩn: ${saveCheck.errors[0]}`,
+    };
+  }
+
+  const shiftedItems = shiftPlacedItemsWithMovedRooms(
+    candidate.interior?.placedItems,
+    beforeLayouts,
+    afterLayouts,
+    floorNum
+  );
+  const finalConfig: HouseConfig = shiftedItems
+    ? { ...candidate, interior: { ...candidate.interior, placedItems: shiftedItems } }
+    : candidate;
+
+  return {
+    ok: true,
+    nextConfig: finalConfig,
+    message: parentRoom
+      ? `✓ Đã đưa "${wcRoom.label}" (${afterWc.areaM2}m²) vào khép kín ngay cạnh "${parentRoom.label}" trên Tầng ${floorNum}!`
+      : `✓ Đã tách "${wcRoom.label}" (${afterWc.areaM2}m²) trở lại hành lang chung Tầng ${floorNum}!`,
+  };
+}
+
+/**
+ * Flips an en-suite WC to the opposite side of its parent bedroom (Left <-> Right, or Back <-> Front)
+ * so the user can place the WC against the exterior window OR on the inner side in 1 click!
+ */
+export function tryFlipEnsuiteSideSafely(
+  config: HouseConfig,
+  floorNum: number,
+  wcId: string
+): SafeLayoutOpResult {
+  const beforeLayouts = computeBuildingLayout(config);
+  const bFl = beforeLayouts.find((fl) => fl.floor === floorNum);
+  const wcRoom = bFl?.rooms.find((r) => r.id === wcId && r.type === 'bathroom' && r.ensuiteParentId);
+  if (!bFl || !wcRoom || !wcRoom.ensuiteParentId) {
+    return { ok: false, message: 'WC này hiện chưa gắn khép kín vào phòng ngủ.' };
+  }
+  const parentRoom = bFl.rooms.find((r) => r.id === wcRoom.ensuiteParentId);
+  if (!parentRoom) {
+    return { ok: false, message: 'Không tìm thấy phòng ngủ chứa WC khép kín này.' };
+  }
+
+  // Determine current side from actual 3D geometry so 1 click ALWAYS flips to the opposite side!
+  const isSideBySide = Math.abs(wcRoom.cz - parentRoom.cz) < 0.25;
+  const nextSide: 'left' | 'right' | 'back' | 'front' = isSideBySide
+    ? wcRoom.cx >= parentRoom.cx
+      ? 'left'
+      : 'right'
+    : wcRoom.cz >= parentRoom.cz
+    ? 'back'
+    : 'front';
+
+  const existingSpecs = config.customRoomsByFloor?.[floorNum] || [];
+  const nextSpecs = existingSpecs.map((s) =>
+    s.id === wcId ? { ...s, ensuiteSide: nextSide } : s
+  );
+  const candidate: HouseConfig = {
+    ...config,
+    customRoomsByFloor: {
+      ...(config.customRoomsByFloor || {}),
+      [floorNum]: nextSpecs,
+    },
+  };
+
+  const afterLayouts = computeBuildingLayout(candidate);
+  const aFl = afterLayouts.find((fl) => fl.floor === floorNum);
+  if (!aFl) return { ok: false, message: `Lỗi tái dựng mặt bằng Tầng ${floorNum}.` };
+
+  const geoErr = checkFloorGeometryClean(aFl);
+  if (geoErr) return { ok: false, message: `Không thể đảo phía WC khép kín: ${geoErr}` };
+
+  const saveCheck = validateDesignForSave(candidate);
+  if (!saveCheck.canSave) {
+    return { ok: false, message: `Không thể đảo phía WC khép kín: ${saveCheck.errors[0]}` };
+  }
+
+  const shiftedItems = shiftPlacedItemsWithMovedRooms(
+    candidate.interior?.placedItems,
+    beforeLayouts,
+    afterLayouts,
+    floorNum
+  );
+  const finalConfig: HouseConfig = shiftedItems
+    ? { ...candidate, interior: { ...candidate.interior, placedItems: shiftedItems } }
+    : candidate;
+
+  const sideVi = nextSide === 'left' ? 'bên trái' : nextSide === 'right' ? 'bên phải' : nextSide === 'back' ? 'phía sau' : 'phía trước';
+  return {
+    ok: true,
+    nextConfig: finalConfig,
+    message: `✓ Đã đảo "${wcRoom.label}" sang ${sideVi} "${parentRoom.label}" (Tầng ${floorNum})!`,
   };
 }
