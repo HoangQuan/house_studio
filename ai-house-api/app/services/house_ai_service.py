@@ -376,12 +376,32 @@ async def run_composite_ai_task(
         try:
             land_b64 = _extract_raw_base64(land_photo_url)
             house_b64 = _extract_raw_base64(house_snapshot_url)
-            # ALWAYS send the CLEAN empty land photo as primary IMAGE 1 and the 3D blueprint as IMAGE 2
-            # (NEVER send a locally pasted 3D-on-land pre-composite as IMAGE 1, or the image-edit model preserves the cartoon 3D pixels!)
-            primary_b64 = land_b64
-            imgs_list = [b for b in (land_b64, house_b64) if b]
+            pre_b64 = _extract_raw_base64(pre_composite_url)
+            # Muse AI (/ask) primarily conditions on the single `image_base64` input.
+            # If we pass only empty `land_b64`, Muse cannot see the 3D house geometry and hallucinates an unrelated villa!
+            # Passing the clean watermark-free `pre_b64` (3D-on-land placement guide) as `image_base64` ensures Muse sees BOTH
+            # the exact house geometry (width, floor count, arches, roof/Tum, gate, colors) AND the exact real land plot,
+            # while the directive below forces 100% real-life DSLR re-rendering (zero CGI/SketchUp/pasted look).
+            if pre_b64:
+                primary_b64 = pre_b64
+                muse_prompt = (
+                    "SINGLE-IMAGE ARCHITECTURAL PHOTOGRAPH RE-RENDERING MODE:\n"
+                    "The attached input image is a rough 3D SketchUp-style placement guide showing the homeowner's EXACT house design "
+                    "(exact narrow/wide proportions, floor count, arches/balconies, roof/Tum, gate, and paint colors) placed on their real Vietnamese land plot.\n"
+                    "STRICT MANDATE: Keep 100% of the EXACT building geometry, width-to-height ratio, facade shape, arches/openings, roof/Tum, gate position, "
+                    "and surrounding real street/trees/sky from this input image — DO NOT replace the house with a different or wider villa! "
+                    "At the same time, COMPLETELY transform every flat/CGI/3D surface of the house into a 100% REAL-LIFE DSLR architectural photograph "
+                    "(real textured stucco plaster, real sky-reflecting glass windows with interior depth, real metal railings, real wood/stone/concrete driveway, "
+                    "natural daylight shadows and ambient occlusion grounded on the grass/sidewalk; ZERO 3D/CGI/plastic/pasted look).\n\n"
+                    + prompt
+                )
+                imgs_list = [b for b in (pre_b64, house_b64) if b]
+            else:
+                primary_b64 = land_b64
+                muse_prompt = prompt
+                imgs_list = [b for b in (land_b64, house_b64) if b]
             muse_res = await ask_muse(
-                prompt=prompt,
+                prompt=muse_prompt,
                 image_base64=primary_b64,
                 images_base64=imgs_list if len(imgs_list) > 1 else None,
                 action="image",

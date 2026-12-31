@@ -2015,6 +2015,24 @@ export function buildCompositePrompt(
 - IMAGE 2 is ONLY a rough schematic 3D massing & color blueprint (${isOblique34 ? obliqueDirLabel : 'front elevation'}). NEVER copy-paste, trace, or preserve the flat CGI/cartoon/SketchUp surfaces from IMAGE 2! Instead, generate a BRAND-NEW, 100% REAL-LIFE constructed Vietnamese house photographed directly onto the empty land plot in IMAGE 1 with full-frame DSLR realism (24mm tilt-shift lens, real textured lime-plaster walls, real individual ceramic/terracotta roof tiles with shadows, real recessed aluminum-glass windows reflecting the sky and trees, real architectural railings, real concrete/stone driveway, and natural daylight shadows) while faithfully matching IMAGE 2's exact floor count, roof/Tum structure, facade silhouette, and 5-zone color palette.`
     : `- IMAGE 1 is the real uploaded photograph of an empty plot of land in Vietnam.`;
 
+  const facadeDescMap: Record<string, string> = {
+    'modern-box': 'clean rectangular modern box facade',
+    'tropical-curved': 'softly curved tropical facade corners and balconies',
+    'arch-classic': 'prominent arched upper-floor facade opening with slim vertical railings',
+    'breeze-block': 'decorative concrete breeze-block screen facade',
+    'neoclassical-columns': 'symmetrical neoclassical facade with crisp vertical pilasters and moldings',
+    'indochine-louvers': 'Indochine timber louver shutters and warm slatted accents',
+    'cantilever-box': 'bold cantilevered upper box volume overhanging the lower floor',
+    'full-glass-luxury': 'expansive floor-to-ceiling dark aluminum glass curtain wall facade',
+    'japanese-timber': 'warm Japanese vertical timber slats and deep minimalist eaves',
+    'green-terrace': 'stepped green balcony planters integrated into the facade',
+  };
+  const facadeDesc = facadeDescMap[config.facadeStyle || 'modern-box'] || `facade archetype "${config.facadeStyle}"`;
+  const proportionLock =
+    config.landWidth <= 6.5
+      ? `NARROW SLIM VIETNAMESE TOWNHOUSE PROPORTION (ONLY ${config.landWidth}m wide × ${config.landDepth}m deep — STRICTLY preserve the slim tall vertical facade ratio; NEVER widen into a broad wide villa!)`
+      : `${config.landWidth}m wide × ${config.landDepth}m deep`;
+
   return `ULTRA-PHOTOREALISTIC ARCHITECTURAL PHOTOGRAPHY COMPOSITING TASK:
 ${imageRolesBlock}
 
@@ -2048,9 +2066,9 @@ CRITICAL REALISM, GEOMETRY & COLOR-LOCK RULES (HIGHEST PRIORITY):
 7. FORBIDDEN EXTRAS: ${negativeConstraints || 'Do not invent extra structures, extra floors, or ornaments not present in the 3D model.'} Never leave any floating 3D edges, fake grass strips on asphalt, or CGI plastic sheen.
 
 Exact Synchronized House Specifications (matching the latest 3D model):
-- Plot: ${config.landWidth}m wide × ${config.landDepth}m deep, front yard setback ${config.frontSetback}m
+- Plot & Proportion (STRICT): ${proportionLock}, front yard setback ${config.frontSetback}m
 - Floors & Roof (STRICT): ${floorStructureDesc}${config.hasMezzanine ? ' Includes interior mezzanine.' : ''}${config.hasBasement ? ' Includes semi-basement with entry ramp.' : ''}
-- Footprint & Silhouette: ${config.houseShape === 'l-shape' ? 'L-shaped footprint' : 'rectangular footprint'} following the exact 3D geometry shown (facade archetype: "${config.facadeStyle || 'modern-box'}"; do NOT override the 3D geometry with generic "${STYLE_LABELS[config.style]}" templates or unrequested arches).
+- Footprint & Facade Silhouette (STRICT): ${config.houseShape === 'l-shape' ? 'L-shaped footprint' : 'rectangular footprint'} matching the exact 3D geometry shown (${facadeDesc}; do NOT invent unrelated shapes or replace the facade with a generic "${STYLE_LABELS[config.style]}" template).
 - Railing & Openings: ${railingDesc}; frame color ${config.interior?.windowFrameColor || '#26292E'}; ${
     isEnclosedTownhouse ? 'ZERO side windows' : `${config.sideWindowCount} side window(s) per enclosed floor`
   }${config.frontExtraWindows ? `; ${config.frontExtraWindows} front side window(s)` : ''}.
@@ -2103,12 +2121,18 @@ export async function generateLandComposite(
         parts.push({ inlineData: { mimeType: ref3DMatch[1], data: ref3DMatch[2] } });
       }
 
+      // Build a clean watermark-free 3D-on-land placement guide for single-image providers (Muse AI),
+      // while multi-image providers (Gemini) still receive clean land_photo_url (IMAGE 1) + house_snapshot_url (IMAGE 2).
+      const cleanPreCompositeUrl = has3DRef && houseSnapshotUrl
+        ? await composite3DOntoLandLocally(resolvedLandPhoto, houseSnapshotUrl, config, false)
+        : null;
+
       // 1. Ưu tiên gọi Backend Python (/api/v1/ai/composite) để bảo mật API key & lưu log vào PostgreSQL
       const backendComp = await callBackendAIComposite({
         prompt,
         land_photo_url: resolvedLandPhoto,
         house_snapshot_url: houseSnapshotUrl,
-        pre_composite_url: null,
+        pre_composite_url: cleanPreCompositeUrl,
         design_id: getSavedServerDesignId(),
       });
       if (backendComp) {
